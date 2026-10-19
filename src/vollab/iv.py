@@ -48,7 +48,7 @@ def _log_b_low(x, s):
 
 
 def solve_normalized(
-    x: ArrayLike, beta: ArrayLike, tol: float = 1e-14, max_iter: int = 100
+    x: ArrayLike, beta: ArrayLike, tol: float = 1e-12, max_iter: int = 100
 ) -> tuple[np.ndarray, np.ndarray]:
     """Total vol s with b(x, s) = beta, for x <= 0 and 0 < beta < e^{x/2}.
 

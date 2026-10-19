@@ -90,3 +90,14 @@ def test_arbitrage_violations():
     assert np.isnan(implied_vol(9.0, S, K, T, r, kind="call"))  # below intrinsic
     assert np.isnan(implied_vol(100.5, S, K, T, r, kind="call"))  # above the spot
     assert np.isnan(implied_vol(-0.1, S, 120.0, T, r, kind="call"))
+
+
+def test_iteration_count_on_wide_grid():
+    # Near the money, rounding noise in ln b once kept a converged iterate bouncing
+    # until max_iter; the step tolerance has to sit above that noise floor.
+    X, Sv = (a.ravel() for a in np.meshgrid(-np.geomspace(1e-6, 3, 60), np.geomspace(0.02, 4, 60)))
+    beta = normalized_call(X, Sv)
+    ok = (beta > 0) & (beta < np.exp(0.5 * X))
+    got, iters = solve_normalized(X[ok], beta[ok])
+    np.testing.assert_allclose(got, Sv[ok], rtol=1e-11)
+    assert iters.max() <= 12
