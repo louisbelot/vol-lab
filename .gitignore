@@ -11,4 +11,4 @@ build/
 *.so
 *.dll
 *.pyd
-data/
+/data/
