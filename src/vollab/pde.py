@@ -19,7 +19,7 @@ from typing import NamedTuple
 import numpy as np
 from scipy.linalg import solve_banded
 
-from vollab.bs import Kind, _sign
+from vollab.bs import Kind, payoff_sign
 
 
 class PDEResult(NamedTuple):
@@ -33,7 +33,7 @@ def cell_average_payoff(x: np.ndarray, h: float, K: float, kind: Kind) -> np.nda
     k = np.log(K)
     a, b = x - 0.5 * h, x + 0.5 * h
     m = np.clip(k, a, b)
-    if _sign(kind) > 0:
+    if payoff_sign(kind) > 0:
         integral = np.exp(b) - np.exp(m) - K * (b - m)
     else:
         integral = K * (m - a) - (np.exp(m) - np.exp(a))
@@ -82,7 +82,7 @@ def price(
     ``rannacher`` implicit Euler half steps (an even number) replace the first
     ``rannacher // 2`` Crank-Nicolson steps.
     """
-    w = _sign(kind)
+    w = payoff_sign(kind)
     nx += nx % 2
     if rannacher % 2:
         raise ValueError("rannacher must be an even number of half steps")

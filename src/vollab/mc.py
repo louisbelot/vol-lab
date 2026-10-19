@@ -13,7 +13,7 @@ from typing import NamedTuple
 import numpy as np
 from scipy.special import ndtr
 
-from vollab.bs import Kind, _sign
+from vollab.bs import Kind, payoff_sign
 
 Seed = int | np.random.Generator | None
 
@@ -47,7 +47,7 @@ def european(
     seed: Seed = None,
 ) -> MCResult:
     """European option from exact terminal draws. The control is the discounted S_T."""
-    w = _sign(kind)
+    w = payoff_sign(kind)
     rng = np.random.default_rng(seed)
     disc = np.exp(-r * T)
     n = n_paths // 2 if antithetic else n_paths
@@ -83,7 +83,7 @@ def geometric_asian(
     ln G is normal with mean ln S + (r - q - sigma^2/2) T (n+1)/(2n) and variance
     sigma^2 T (n+1)(2n+1)/(6n^2), from summing min(t_i, t_j) over all fixing pairs.
     """
-    w = _sign(kind)
+    w = payoff_sign(kind)
     n = n_fix
     mu = np.log(S) + (r - q - 0.5 * sigma**2) * T * (n + 1) / (2 * n)
     sd = sigma * np.sqrt(T * (n + 1) * (2 * n + 1) / (6 * n * n))
@@ -113,7 +113,7 @@ def arithmetic_asian(
     variate (Kemna and Vorst, 1990): it has a closed form and moves almost one for
     one with the arithmetic payoff.
     """
-    w = _sign(kind)
+    w = payoff_sign(kind)
     rng = np.random.default_rng(seed)
     n = n_paths // 2 if antithetic else n_paths
     dt = T / n_fix

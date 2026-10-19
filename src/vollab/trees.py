@@ -13,7 +13,7 @@ from typing import Literal
 
 import numpy as np
 
-from vollab.bs import Kind, _sign, d1_d2
+from vollab.bs import Kind, d1_d2, payoff_sign
 
 Method = Literal["crr", "lr"]
 
@@ -37,7 +37,7 @@ def binomial(
     method: Method = "crr",
 ) -> float:
     """Binomial tree price. Leisen-Reimer needs an odd n, so even n is bumped by one."""
-    w = _sign(kind)
+    w = payoff_sign(kind)
     if method == "lr":
         n += 1 - n % 2
     dt = T / n
@@ -83,7 +83,7 @@ def trinomial(
 
     The probabilities match the first two moments of the log-price increment.
     """
-    w = _sign(kind)
+    w = payoff_sign(kind)
     dt = T / n
     dx = sigma * np.sqrt(3.0 * dt)
     nu = r - q - 0.5 * sigma**2

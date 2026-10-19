@@ -18,7 +18,8 @@ Kind = Literal["call", "put"]
 _INV_SQRT_2PI = 1.0 / np.sqrt(2.0 * np.pi)
 
 
-def _sign(kind: Kind) -> float:
+def payoff_sign(kind: Kind) -> float:
+    """+1 for a call, -1 for a put, so the payoff is max(w (S - K), 0)."""
     if kind == "call":
         return 1.0
     if kind == "put":
@@ -47,7 +48,7 @@ def price(
     kind: Kind = "call",
 ) -> np.ndarray:
     """Black-Scholes-Merton price of a European call or put."""
-    w = _sign(kind)
+    w = payoff_sign(kind)
     d1, d2 = d1_d2(S, K, T, r, sigma, q)
     disc_S = np.asarray(S, dtype=float) * np.exp(-np.asarray(q, dtype=float) * T)
     disc_K = np.asarray(K, dtype=float) * np.exp(-np.asarray(r, dtype=float) * T)
@@ -76,7 +77,7 @@ def greeks(
     kind: Kind = "call",
 ) -> Greeks:
     """Analytic Greeks. Vega, vanna and volga are per unit of vol (not per vol point)."""
-    w = _sign(kind)
+    w = payoff_sign(kind)
     S, K, T, r, sigma, q = (np.asarray(a, dtype=float) for a in (S, K, T, r, sigma, q))
     d1, d2 = d1_d2(S, K, T, r, sigma, q)
     sqrt_T = np.sqrt(T)

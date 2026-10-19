@@ -19,7 +19,7 @@ import numpy as np
 from numpy.typing import ArrayLike
 from scipy.special import erfcx, erfinv, ndtr
 
-from vollab.bs import Kind, _sign
+from vollab.bs import Kind, payoff_sign
 
 _SQRT2 = np.sqrt(2.0)
 _SQRT_2_OVER_PI = np.sqrt(2.0 / np.pi)
@@ -137,7 +137,7 @@ def implied_vol(
     Deep in-the-money prices carry little time value, so their implied vol is only as
     accurate as price minus intrinsic value.
     """
-    w = _sign(kind)
+    w = payoff_sign(kind)
     price, S, K, T, r, q = np.broadcast_arrays(
         *(np.asarray(a, dtype=float) for a in (price, S, K, T, r, q))
     )
