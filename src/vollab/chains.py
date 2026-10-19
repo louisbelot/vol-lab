@@ -108,7 +108,7 @@ def load_snapshot(path: str | Path) -> Chain:
     return parse_cboe(json.loads(Path(path).read_text()))
 
 
-def _http_get(url: str) -> bytes:
+def http_get(url: str) -> bytes:
     # The CDN rejects urllib's default user agent.
     req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (vol-lab)"})
     with urllib.request.urlopen(req, timeout=30) as resp:
@@ -124,7 +124,7 @@ def fetch_cboe(
     symbol: str,
     cache_dir: str | Path = "data/cboe",
     max_age: float = 900.0,
-    get: Callable[[str], bytes] = _http_get,
+    get: Callable[[str], bytes] = http_get,
 ) -> Chain:
     """Latest chain for ``symbol``, downloading only if the newest snapshot is older
     than ``max_age`` seconds (by file time)."""
