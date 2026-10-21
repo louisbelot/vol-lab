@@ -2,9 +2,10 @@
 
 Options pricing and volatility research in Python: Black-Scholes and Greeks, an
 implied-vol solver, binomial and trinomial trees, a Crank-Nicolson PDE solver,
-Monte Carlo with variance reduction, and implied-vol smiles built from live SPY
-quotes. Stochastic volatility (Heston, SABR), surface fitting and hedging
-simulators come next.
+Monte Carlo with variance reduction, and implied-vol surfaces built from live SPY
+quotes: de-Americanized with a tree, fitted with arbitrage-free SVI per expiry and
+an SSVI surface, and turned into Dupire local vol. Stochastic volatility (Heston,
+SABR) and hedging simulators come next.
 
 ![SPY smiles](docs/spy_smile.png)
 
@@ -12,8 +13,8 @@ Smiles above come from CBOE's free delayed quotes for SPY on 2026-10-19, with
 forwards from put-call parity and discount factors from that day's Treasury bill
 curve. The short-dated put skew is steep (77% vol at 28% below the forward on the
 8-day expiry) and flattens with maturity. The small kink at k = 0 on the longest
-expiry is where the smile switches from puts to calls; SPY options are American,
-and the vols here treat them as European.
+expiry is where the smile switches from puts to calls. SPY options are American
+and this chart treats them as European; the de-Americanized version is below.
 
 ## Install
 
@@ -56,7 +57,21 @@ curve = rates.bill_curve(chain.time.date())  # Treasury bill curve, cached under
 smiles = surface.surface(chain, rate=curve)  # one Smile per expiry at least 7 days out
 ```
 
-`python examples/spy_smile.py` and `python examples/convergence.py` redraw the two charts.
+De-Americanized smiles and fitted surfaces:
+
+```python
+from vollab import localvol, ssvi, svi
+
+smiles = surface.surface(chain, rate=curve, american=True)  # tree-implied European quotes
+fits = [svi.fit_smile(s, no_butterfly=True) for s in smiles]  # raw SVI, g(k) >= 0 on [-8, 8]
+surf = ssvi.fit(smiles, fits)  # one (rho, eta, gamma) for the whole surface
+surf.w(k=-0.1, T=0.5)  # total implied variance
+localvol.local_variance(surf.w, k=-0.1, T=0.5)  # Dupire, through Gatheral's formula
+```
+
+`python examples/spy_smile.py`, `python examples/convergence.py` and
+`python examples/spy_svi.py` redraw the charts. The last one takes about 80 seconds,
+most of it de-Americanizing 5,000 strikes three times (bid, mid, ask).
 
 ## Notes
 
@@ -108,6 +123,83 @@ a butterfly bought at the asks for a credit, or a call spread outside [0, width]
 the SPY snapshot, the mid curve breaks convexity at 552 of 5004 strikes, nearly all
 in the far put wing where quotes sit at the one-cent tick. At executable prices
 there are none.
+
+**De-Americanization.** An American quote is turned into the European price with
+the same volatility. For a quote A, the fixed point E = A - (tree_amer(s) -
+tree_euro(s)), with s the Black-Scholes implied vol of E, gives an s at which
+A = tree_amer(s) + (BS(s) - tree_euro(s)). That is Hull's control-variate tree:
+the American and European prices come from the same Leisen-Reimer tree, so most of
+the discretization error cancels. The tree is vectorized across strikes and runs
+the American and European rollbacks side by side. On American prices from the
+Crank-Nicolson solver it recovers the true vol to 1e-4 (5e-5 against a 2001-step
+tree). Skipping it overstates a two-year put's vol by more than a vol point. The
+forward needs the same treatment: the VIX-style forward from American mids is
+biased low, because ITM puts carry early-exercise value. `american_forward`
+iterates de-Americanize, re-estimate F, until F stops moving, and on a synthetic
+American chain it lands within 0.01 of the true forward where plain parity is off
+by 1.2.
+
+The check on real data is whether calls and puts at the same strike agree on the
+vol, which they must for European options. On SPY they disagree by 0.7 to 5.7 vol
+points when the quotes are treated as European, growing with maturity. After
+de-Americanizing, the gap is 0.07 to 2.0:
+
+![call/put gap](docs/deamerican.png)
+
+What's left grows with maturity too, which points at the inputs rather than the
+tree. The rate comes from Treasury bills, the financing rate implied by the options
+is probably higher, and SPY's dividends are discrete while the tree uses a
+continuous yield. The forwards come out with an implied dividend yield near zero
+on the long expiries. Estimating the rate jointly from de-Americanized parity was
+unstable on SPY (it ran off to 20%), so the bill rate stays.
+
+**SVI.** Raw SVI is w(k) = a + b(rho(k - m) + sqrt((k - m)^2 + sigma^2)) in total
+variance. For fixed (m, sigma) it is linear in the other three parameters
+(Zeliade's quasi-explicit method). Rotating them to u = b sigma (1 + rho) and
+v = b sigma (1 - rho) turns the constraints b >= 0, |rho| <= 1 and Roger Lee's
+wing bound b(1 + |rho|) <= 2 into the box 0 <= u, v <= 2 sigma, so the inner step
+is a three-variable bounded least squares. A coarse grid plus Nelder-Mead handles
+(m, sigma). Residuals are weighted by one over the bid/ask spread in total
+variance.
+
+Butterfly arbitrage is checked with Gatheral and Jacquier's g(k), which is the
+risk-neutral density divided by a positive factor. The tests check g against a
+Breeden-Litzenberger second difference of call prices, and that the implied
+density integrates to 1 with mean F. Axel Vogt's parameters, their example of an
+SVI slice with arbitrage, give g down to -0.033 on k in [0.64, 1.26]. On SPY, 20 of 27
+unconstrained fits have g < 0, always in the right wing past the last quoted
+strike. `no_butterfly=True` then runs SLSQP on g >= 1e-4 over a wide grid, in
+coordinates where the minimum variance stays positive and Lee's bound holds
+automatically. It starts from both the unconstrained fit and an SSVI-shaped slice,
+which is butterfly-free by construction, so it always has a feasible point. Every
+constrained SPY fit has g > 0 on [-8, 8]. The vol RMSE over all strikes has a
+median of 0.38 vol points (0.05 to 1.5, including puts down to k = -2.8). SPY's
+quotes are 0.06 vol points wide at the median, and the fits land inside the spread
+at 7 to 41% of strikes (94% on the longest expiry, where quotes are wide).
+
+![SVI and SSVI fits](docs/spy_svi.png)
+
+**SSVI.** w(k, theta) = theta/2 (1 + rho phi k + sqrt((phi k + rho)^2 + 1 - rho^2))
+with phi(theta) = eta / (theta^gamma (1 + theta)^(1 - gamma)). theta_t is the ATM
+total variance from each SVI fit, made non-decreasing with pool-adjacent-violators.
+With eta(1 + |rho|) <= 2 and gamma <= 1/2 the surface has no butterfly arbitrage
+(Gatheral and Jacquier 2014), and with theta non-decreasing it has no calendar
+arbitrage, because d(theta phi)/d theta = (1 - gamma) phi / (1 + theta) stays inside
+their calendar bounds. The fit maps (rho, eta, gamma) through tanh and
+sigmoids so every candidate is admissible. Tests check both properties on a dense
+(k, T) grid. On SPY the fit sits at the boundary (rho = -0.60, eta(1 + |rho|) = 2,
+gamma = 1/2): one rho can't produce the steep short-dated put skew and the flatter
+long-dated one at once. Near the money it is within 0.35 to 0.66 vol points past
+two months, and 0.7 to 2.1 on the weeklies.
+
+**Local vol.** In total-variance coordinates Dupire's formula is
+sigma_loc^2(k, T) = (dw/dT) / g(k), with the same g as the butterfly check.
+`local_variance` takes any w(k, T) and uses finite differences. The tests compare
+it with Dupire's formula in call prices, 2 dC/dT / (K^2 d2C/dK^2), to 1e-4, and run
+a Monte Carlo of dY = -v/2 dt + sqrt(v) dW under the extracted local variance: it
+reprices the input SSVI smile within the Monte Carlo error. On the SPY surface the
+local-vol skew at the money is 1.8 to 2.3 times the implied skew, close to the
+short-maturity rule of two.
 
 ## Data
 
