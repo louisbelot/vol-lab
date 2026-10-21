@@ -9,7 +9,7 @@ from vollab.bs import Kind, d1_d2, payoff_sign
 Method = Literal["crr", "lr"]
 
 
-def _peizer_pratt(z: float, n: int) -> float:
+def peizer_pratt(z, n: int):
     a = z / (n + 1.0 / 3.0 + 0.1 / (n + 1))
     return 0.5 + np.copysign(0.5, z) * np.sqrt(1.0 - np.exp(-a * a * (n + 1.0 / 6.0)))
 
@@ -37,8 +37,8 @@ def binomial(
         p = (growth - d) / (u - d)
     elif method == "lr":
         d1, d2 = d1_d2(S, K, T, r, sigma, q)
-        p = _peizer_pratt(float(d2), n)
-        u = growth * _peizer_pratt(float(d1), n) / p
+        p = peizer_pratt(float(d2), n)
+        u = growth * peizer_pratt(float(d1), n) / p
         d = (growth - p * u) / (1.0 - p)
     else:
         raise ValueError(f"unknown method {method!r}")
