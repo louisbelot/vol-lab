@@ -143,7 +143,7 @@ def test_spy_sample_close_to_vendor_vols():
 
 
 def test_american_forward_removes_early_exercise_bias():
-    S, r, q, T = 100.0, 0.045, 0.012, 2.0
+    S, r, q = 100.0, 0.045, 0.012
     c, F, D = synthetic_chain(S, r, q, days=730, american=True)
     calls, puts = c.select(c.is_call), c.select(~c.is_call)
     naive = surface.parity_forward(calls.strike, calls.mid, puts.mid, D)
