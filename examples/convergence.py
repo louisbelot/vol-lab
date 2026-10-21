@@ -1,5 +1,3 @@
-"""Pricing error against Black-Scholes as the grids get finer. Writes docs/convergence.png."""
-
 from pathlib import Path
 
 import matplotlib.pyplot as plt

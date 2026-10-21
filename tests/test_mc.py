@@ -73,5 +73,4 @@ def test_kemna_vorst_control():
     cv = mc.arithmetic_asian(**kw, control=True, seed=2)
     assert cv.stderr < plain.stderr / 20
     assert abs(cv.price - plain.price) < 4 * np.hypot(cv.stderr, plain.stderr)
-    # AM >= GM path by path, so the arithmetic call is worth at least the geometric one
     assert cv.price > mc.geometric_asian(**ATM, kind="call", n_fix=52)

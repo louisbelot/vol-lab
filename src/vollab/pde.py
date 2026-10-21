@@ -1,17 +1,3 @@
-"""Crank-Nicolson finite differences for the Black-Scholes PDE in x = ln S.
-
-In log space the PDE has constant coefficients,
-
-    V_tau = sigma^2/2 V_xx + (r - q - sigma^2/2) V_x - r V,
-
-so one tridiagonal matrix serves every time step. Two things keep the scheme
-second order despite the kink in the payoff: the initial values are payoff
-averages over each grid cell (Pooley, Vetzal and Forsyth, 2003), and the first
-Crank-Nicolson steps are replaced by implicit Euler half steps (Rannacher, 1984),
-which damp the high-frequency error that Crank-Nicolson alone would carry along.
-American exercise is handled by the Brennan-Schwartz algorithm.
-"""
-
 from __future__ import annotations
 
 from typing import NamedTuple
@@ -29,7 +15,6 @@ class PDEResult(NamedTuple):
 
 
 def cell_average_payoff(x: np.ndarray, h: float, K: float, kind: Kind) -> np.ndarray:
-    """Exact average of the vanilla payoff over [x - h/2, x + h/2] in log-price."""
     k = np.log(K)
     a, b = x - 0.5 * h, x + 0.5 * h
     m = np.clip(k, a, b)
@@ -41,13 +26,6 @@ def cell_average_payoff(x: np.ndarray, h: float, K: float, kind: Kind) -> np.nda
 
 
 def brennan_schwartz(a, b, c, d, floor):
-    """Solve the tridiagonal LCP  A v >= d, v >= floor, complementarity, in one pass.
-
-    a, b, c are the sub-, main and super-diagonals. Valid when the exercise region
-    is a single block at the low-index end (the put case): eliminating from the top
-    leaves each row expressed through the rows above it, which are all continuation
-    rows, and the upward sweep can then apply the floor node by node.
-    """
     m = len(b)
     bp = np.empty(m)
     dp = np.empty(m)
@@ -77,11 +55,6 @@ def price(
     n_sd: float = 6.0,
     rannacher: int = 4,
 ) -> PDEResult:
-    """Price, delta and gamma on a uniform ln S grid centred on the spot.
-
-    ``rannacher`` implicit Euler half steps (an even number) replace the first
-    ``rannacher // 2`` Crank-Nicolson steps.
-    """
     w = payoff_sign(kind)
     nx += nx % 2
     if rannacher % 2:
@@ -129,7 +102,6 @@ def price(
             if w < 0:
                 inner = brennan_schwartz(sub, diag, sup, rhs, payoff[1:-1])
             else:
-                # Call exercise sits at the top of the grid: flip it into the put layout.
                 inner = brennan_schwartz(
                     sup[::-1], diag[::-1], sub[::-1], rhs[::-1], payoff[-2:0:-1]
                 )[::-1]

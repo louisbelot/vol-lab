@@ -15,7 +15,6 @@ def skew(K, F):
 
 
 def synthetic_chain(S=100.0, r=0.04, q=0.015, days=182, half_spread=0.02):
-    """European chain priced by Black-Scholes on a quadratic smile, one expiry."""
     expiry = np.datetime64(T0.replace(tzinfo=None), "s") + np.timedelta64(days * 86400, "s")
     T = days / 365
     F = S * np.exp((r - q) * T)
@@ -60,7 +59,6 @@ def test_smile_recovers_input_vols(given_rate):
     s = surface.smile(c, c.expiries()[0], r=r)
     assert s.F == pytest.approx(F, rel=1e-10)
     assert s.D == pytest.approx(D, rel=1e-10)
-    # quotes with mid under the 50% relative-spread filter drop out of the far wings
     assert 20 < len(s.K) <= 36
     np.testing.assert_allclose(s.iv, skew(s.K, F), rtol=1e-8)
     assert np.all((s.iv_bid < s.iv) & (s.iv < s.iv_ask))
@@ -97,7 +95,6 @@ def test_butterfly_detects_concavity_on_uneven_strikes():
     bumped = c.copy()
     bumped[3] += 1.0
     assert list(surface.butterfly_violations(K, bumped)) == [3]
-    # a 1.0 bump is no arbitrage if the spreads are wider than that
     assert len(surface.butterfly_violations(K, bumped - 1.0, bumped + 1.0)) == 0
 
 
@@ -106,7 +103,6 @@ def test_call_spread_bounds():
     assert list(surface.call_spread_violations(K, np.array([10.0, 10.5, 6.0]))) == [0]
     assert list(surface.call_spread_violations(K, np.array([10.0, 7.0, 1.0]))) == [1]
     assert list(surface.call_spread_violations(K, np.array([10.0, 7.0, 2.0]))) == []
-    # slope -1.2 on mids, but the bid/ask spreads cover it
     bid, ask = np.array([9.7, 6.3, 2.0]), np.array([10.3, 6.9, 2.1])
     assert list(surface.call_spread_violations(K, bid, ask)) == []
 
@@ -119,8 +115,8 @@ def flat_smile(T, vol, expiry):
 
 def test_calendar_violations():
     a = flat_smile(0.25, 0.20, "2026-04-01")
-    rising = flat_smile(0.5, 0.15, "2026-07-01")  # w: 0.0100 -> 0.01125
-    falling = flat_smile(0.5, 0.13, "2026-07-01")  # w: 0.0100 -> 0.00845
+    rising = flat_smile(0.5, 0.15, "2026-07-01")
+    falling = flat_smile(0.5, 0.13, "2026-07-01")
     assert surface.calendar_violations([a, rising]) == []
     assert len(surface.calendar_violations([a, falling], n_grid=11)) == 11
 
@@ -130,7 +126,7 @@ def test_spy_sample_close_to_vendor_vols():
     smiles = surface.surface(c, rate=lambda T: 0.041)
     assert len(smiles) == 2
     for s in smiles:
-        assert s.F > c.spot  # rates above the dividend yield
+        assert s.F > c.spot
         sub = c.select(c.expiry == s.expiry)
         for K, iv in zip(s.K, s.iv, strict=True):
             if abs(np.log(K / s.F)) < 0.03:

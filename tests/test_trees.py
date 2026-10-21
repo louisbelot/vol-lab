@@ -7,7 +7,6 @@ HULL_PUT = dict(S=50.0, K=50.0, T=5 / 12, r=0.1, sigma=0.4, kind="put")
 
 
 def test_hull_five_step_american_put():
-    # Hull's worked 5-step CRR tree for this put gives 4.49 (4.488459 to six places).
     assert trees.binomial(**HULL_PUT, n=5, american=True) == pytest.approx(4.488459, abs=1e-6)
 
 
@@ -38,7 +37,6 @@ def test_american_call_without_dividends_is_european():
 
 
 def test_put_call_symmetry_is_exact_on_crr():
-    # McDonald-Schroder: C(S, K, r, q) = P(K, S, q, r). The two CRR trees map node by node.
     c = trees.binomial(50, 45, 0.75, 0.02, 0.3, 0.08, kind="call", n=300, american=True)
     p = trees.binomial(45, 50, 0.75, 0.08, 0.3, 0.02, kind="put", n=300, american=True)
     assert c == pytest.approx(p, rel=1e-12)

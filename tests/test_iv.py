@@ -17,13 +17,13 @@ def mp_normalized_call(x, s):
 @pytest.mark.parametrize(
     "x, s",
     [
-        (-0.5, 0.05),  # b ~ 4e-26
-        (-2.0, 0.1),  # b ~ 1e-91
-        (-5.0, 0.15),  # b ~ 3e-246, still a normal double
+        (-0.5, 0.05),
+        (-2.0, 0.1),
+        (-5.0, 0.15),
         (-1e-3, 0.002),
         (-0.3, 0.5),
         (-1.0, 3.0),
-        (-0.01, 8.0),  # b within 0.01% of its upper bound e^{x/2}
+        (-0.01, 8.0),
     ],
 )
 def test_inverts_high_precision_prices(x, s):
@@ -71,7 +71,6 @@ def test_implied_vol_round_trip(kind):
     for sigma in (0.05, 0.2, 0.8):
         px = bs.price(S, K, T, r, sigma, q, kind)
         iv = implied_vol(px, S, K, T, r, q, kind)
-        # deep in the money with tiny time value is ill-conditioned: skip what parity erased
         w = 1.0 if kind == "call" else -1.0
         intrinsic = np.maximum(w * (S * np.exp(-q * T) - K * np.exp(-r * T)), 0)
         well_posed = (px - intrinsic) > 1e-8 * px
@@ -87,14 +86,12 @@ def test_call_and_put_agree():
 
 def test_arbitrage_violations():
     S, K, T, r = 100.0, 90.0, 1.0, 0.0
-    assert np.isnan(implied_vol(9.0, S, K, T, r, kind="call"))  # below intrinsic
-    assert np.isnan(implied_vol(100.5, S, K, T, r, kind="call"))  # above the spot
+    assert np.isnan(implied_vol(9.0, S, K, T, r, kind="call"))
+    assert np.isnan(implied_vol(100.5, S, K, T, r, kind="call"))
     assert np.isnan(implied_vol(-0.1, S, 120.0, T, r, kind="call"))
 
 
 def test_iteration_count_on_wide_grid():
-    # Near the money, rounding noise in ln b once kept a converged iterate bouncing
-    # until max_iter; the step tolerance has to sit above that noise floor.
     X, Sv = (a.ravel() for a in np.meshgrid(-np.geomspace(1e-6, 3, 60), np.geomspace(0.02, 4, 60)))
     beta = normalized_call(X, Sv)
     ok = (beta > 0) & (beta < np.exp(0.5 * X))

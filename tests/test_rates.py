@@ -19,7 +19,6 @@ def test_parse_coupon_equivalent_to_continuous():
 
 
 def test_missing_tenor_is_skipped():
-    # The 15 October row in the fixture has its 6-week column blanked.
     c = rates.parse_bill_rates(SAMPLE.read_text())[date(2026, 10, 15)]
     assert len(c.T) == 6
     assert 6 * 7 / 365 not in c.T
@@ -46,6 +45,6 @@ def test_bill_curve_uses_last_business_day(tmp_path):
     assert c.day == date(2026, 10, 16)
     assert "2026" in calls[0]
     rates.bill_curve(date(2026, 10, 19), cache_dir=tmp_path, get=fake_get)
-    assert len(calls) == 1  # second call served from the cached CSV
+    assert len(calls) == 1
     with pytest.raises(LookupError):
         rates.bill_curve(date(2026, 10, 1), cache_dir=tmp_path, get=fake_get)

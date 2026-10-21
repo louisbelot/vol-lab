@@ -1,8 +1,3 @@
-"""SPY implied-vol smiles from the latest CBOE snapshot. Writes docs/spy_smile.png.
-
-Downloads into data/ (gitignored) unless a snapshot under 15 minutes old is cached.
-"""
-
 from pathlib import Path
 
 import matplotlib.pyplot as plt
@@ -14,14 +9,13 @@ chain = chains.fetch_cboe("SPY")
 curve = rates.bill_curve(chain.time.date())
 smiles = surface.surface(chain, rate=curve)
 
-targets = [7, 30, 90, 180, 365, 730]  # days
+targets = [7, 30, 90, 180, 365, 730]
 picked = []
 for d in targets:
     s = min(smiles, key=lambda s: abs(s.T * 365 - d))
     if all(s is not p for p in picked):
         picked.append(s)
 
-# one hue, light to dark with maturity
 colors = ["#9ec5f4", "#6da7ec", "#3987e5", "#256abf", "#184f95", "#0d366b"]
 
 fig, ax = plt.subplots(figsize=(8, 5), dpi=150)

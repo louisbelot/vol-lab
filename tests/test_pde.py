@@ -36,8 +36,6 @@ def test_second_order_convergence():
 
 
 def test_rannacher_steps_fix_gamma():
-    # Big time steps against a fine grid: plain Crank-Nicolson leaves the payoff
-    # kink ringing, and gamma at the strike is off by two orders of magnitude.
     args = dict(S=100.0, K=100.0, T=0.25, r=0.05, sigma=0.2, kind="call")
     gamma = bs.greeks(**args).gamma
     plain = pde.price(**args, nx=1000, nt=25, rannacher=0)
@@ -69,8 +67,6 @@ def test_american_call_without_dividends_is_european():
 
 
 def test_brennan_schwartz_solves_the_lcp():
-    # One implicit step of an American put: European values as the right-hand side,
-    # the payoff as the obstacle.
     K, r, sigma, k = 100.0, 0.08, 0.3, 0.05
     x = np.linspace(np.log(40.0), np.log(250.0), 201)
     h = x[1] - x[0]
@@ -90,7 +86,7 @@ def test_brennan_schwartz_solves_the_lcp():
     np.testing.assert_allclose(resid * (v - floor), 0.0, atol=1e-12)
     exercised = v == floor
     assert 0 < exercised.sum() < m
-    assert not np.any(np.diff(exercised.astype(int)) > 0)  # a single block at low S
+    assert not np.any(np.diff(exercised.astype(int)) > 0)
 
 
 def test_rejects_odd_rannacher():

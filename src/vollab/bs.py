@@ -1,10 +1,3 @@
-"""Black-Scholes-Merton prices and Greeks for European options.
-
-Every function broadcasts over numpy arrays. ``q`` is a continuous dividend yield
-(or the foreign rate for FX, or ``r`` itself for options on futures). Expects
-``T > 0`` and ``sigma > 0``.
-"""
-
 from __future__ import annotations
 
 from typing import Literal, NamedTuple
@@ -19,7 +12,6 @@ _INV_SQRT_2PI = 1.0 / np.sqrt(2.0 * np.pi)
 
 
 def payoff_sign(kind: Kind) -> float:
-    """+1 for a call, -1 for a put, so the payoff is max(w (S - K), 0)."""
     if kind == "call":
         return 1.0
     if kind == "put":
@@ -47,7 +39,6 @@ def price(
     q: ArrayLike = 0.0,
     kind: Kind = "call",
 ) -> np.ndarray:
-    """Black-Scholes-Merton price of a European call or put."""
     w = payoff_sign(kind)
     d1, d2 = d1_d2(S, K, T, r, sigma, q)
     disc_S = np.asarray(S, dtype=float) * np.exp(-np.asarray(q, dtype=float) * T)
@@ -56,8 +47,6 @@ def price(
 
 
 class Greeks(NamedTuple):
-    """First and second order sensitivities. Theta is dV/dt per year of calendar time."""
-
     delta: np.ndarray
     gamma: np.ndarray
     vega: np.ndarray
@@ -76,7 +65,6 @@ def greeks(
     q: ArrayLike = 0.0,
     kind: Kind = "call",
 ) -> Greeks:
-    """Analytic Greeks. Vega, vanna and volga are per unit of vol (not per vol point)."""
     w = payoff_sign(kind)
     S, K, T, r, sigma, q = (np.asarray(a, dtype=float) for a in (S, K, T, r, sigma, q))
     d1, d2 = d1_d2(S, K, T, r, sigma, q)

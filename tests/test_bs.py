@@ -15,7 +15,6 @@ GRID = dict(
 
 
 def test_hull_example():
-    # Hull, Options Futures and Other Derivatives, Example 15.6: c = 4.76, p = 0.81
     c = bs.price(42, 40, 0.5, 0.1, 0.2, kind="call")
     p = bs.price(42, 40, 0.5, 0.1, 0.2, kind="put")
     assert c == pytest.approx(4.76, abs=5e-3)
@@ -78,7 +77,6 @@ def test_greeks_match_finite_differences(kind):
     assert g.delta == pytest.approx(_fd(px, kw, "S", 1e-4), rel=1e-7)
     assert g.vega == pytest.approx(_fd(px, kw, "sigma", 1e-6), rel=1e-7)
     assert g.rho == pytest.approx(_fd(px, kw, "r", 1e-6), rel=1e-7)
-    # theta is dV/dt, and time to expiry shrinks as t grows
     assert g.theta == pytest.approx(-_fd(px, kw, "T", 1e-6), rel=1e-6)
     assert g.gamma == pytest.approx(_fd(delta, kw, "S", 1e-4), rel=1e-7)
     assert g.vanna == pytest.approx(_fd(vega, kw, "S", 1e-4), rel=1e-6)

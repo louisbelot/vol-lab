@@ -1,11 +1,3 @@
-"""Monte Carlo pricing under geometric Brownian motion, with variance reduction.
-
-Antithetic pairs are averaged before computing the standard error: the two halves
-of a pair are negatively correlated, so treating 2n draws as independent would
-misstate the error. Control variates use the regression coefficient estimated on
-the same sample, which adds an O(1/n) bias that is negligible next to the noise.
-"""
-
 from __future__ import annotations
 
 from typing import NamedTuple
@@ -21,7 +13,7 @@ Seed = int | np.random.Generator | None
 class MCResult(NamedTuple):
     price: float
     stderr: float
-    n: int  # independent samples behind the estimate (pairs count once)
+    n: int
 
 
 def _estimate(y: np.ndarray, x: np.ndarray | None = None, x_mean: float = 0.0) -> MCResult:
@@ -46,7 +38,6 @@ def european(
     control: bool = False,
     seed: Seed = None,
 ) -> MCResult:
-    """European option from exact terminal draws. The control is the discounted S_T."""
     w = payoff_sign(kind)
     rng = np.random.default_rng(seed)
     disc = np.exp(-r * T)
@@ -78,11 +69,6 @@ def geometric_asian(
     kind: Kind = "call",
     n_fix: int = 252,
 ) -> float:
-    """Closed form for a geometric-average option with fixings at T/n, 2T/n, ..., T.
-
-    ln G is normal with mean ln S + (r - q - sigma^2/2) T (n+1)/(2n) and variance
-    sigma^2 T (n+1)(2n+1)/(6n^2), from summing min(t_i, t_j) over all fixing pairs.
-    """
     w = payoff_sign(kind)
     n = n_fix
     mu = np.log(S) + (r - q - 0.5 * sigma**2) * T * (n + 1) / (2 * n)
@@ -107,12 +93,6 @@ def arithmetic_asian(
     control: bool = False,
     seed: Seed = None,
 ) -> MCResult:
-    """Arithmetic-average Asian option, fixings at T/n, ..., T.
-
-    With ``control`` the geometric-average option on the same paths is the control
-    variate (Kemna and Vorst, 1990): it has a closed form and moves almost one for
-    one with the arithmetic payoff.
-    """
     w = payoff_sign(kind)
     rng = np.random.default_rng(seed)
     n = n_paths // 2 if antithetic else n_paths

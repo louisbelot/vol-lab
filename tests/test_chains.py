@@ -17,7 +17,6 @@ def test_parse_occ():
 
 
 def test_expiry_instant_follows_new_york_dst():
-    # 16:00 New York is 20:00 UTC in October (EDT) and 21:00 UTC after November 1 (EST).
     assert chains._expiry_instant(date(2026, 10, 30)) == np.datetime64("2026-10-30T20:00:00")
     assert chains._expiry_instant(date(2026, 11, 20)) == np.datetime64("2026-11-20T21:00:00")
 

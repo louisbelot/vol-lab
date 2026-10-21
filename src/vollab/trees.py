@@ -1,12 +1,3 @@
-"""Lattice pricers for European and American vanilla options.
-
-CRR converges at O(1/n) with an oscillating error, because the strike moves
-relative to the terminal nodes as n changes. Leisen-Reimer chooses the tree so
-that it matches the Black-Scholes d1 and d2 exactly (through Peizer-Pratt
-inversion of the binomial distribution) and gets O(1/n^2) for European options.
-The trinomial tree is the Boyle/Clewlow-Strickland log-space version.
-"""
-
 from __future__ import annotations
 
 from typing import Literal
@@ -19,7 +10,6 @@ Method = Literal["crr", "lr"]
 
 
 def _peizer_pratt(z: float, n: int) -> float:
-    """Peizer-Pratt method 2: binomial probability that matches N(z) for n steps."""
     a = z / (n + 1.0 / 3.0 + 0.1 / (n + 1))
     return 0.5 + np.copysign(0.5, z) * np.sqrt(1.0 - np.exp(-a * a * (n + 1.0 / 6.0)))
 
@@ -36,7 +26,6 @@ def binomial(
     american: bool = False,
     method: Method = "crr",
 ) -> float:
-    """Binomial tree price. Leisen-Reimer needs an odd n, so even n is bumped by one."""
     w = payoff_sign(kind)
     if method == "lr":
         n += 1 - n % 2
@@ -79,10 +68,6 @@ def trinomial(
     n: int = 500,
     american: bool = False,
 ) -> float:
-    """Trinomial tree in ln S with spacing dx = sigma*sqrt(3 dt).
-
-    The probabilities match the first two moments of the log-price increment.
-    """
     w = payoff_sign(kind)
     dt = T / n
     dx = sigma * np.sqrt(3.0 * dt)
