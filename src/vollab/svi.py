@@ -129,7 +129,7 @@ def _no_butterfly(k, w, wt, starts, k_check, margin=1e-4):
     for p in starts:
         x0 = _to_free(p)
         scale = cost(x0)
-        with np.errstate(over="ignore", invalid="ignore"):
+        with np.errstate(all="ignore"):
             res = minimize(
                 lambda x, scale=scale: cost(x) / scale,
                 x0,
