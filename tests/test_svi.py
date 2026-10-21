@@ -54,6 +54,16 @@ def test_vogt_example_has_butterfly_arbitrage():
     assert VOGT.density(k).min() < 0
 
 
+@pytest.mark.parametrize("theta", [1e-4, 0.01, 0.2, 1.5])
+@pytest.mark.parametrize("rho", [-0.95, -0.4, 0.0, 0.7])
+def test_ssvi_slice_at_the_bound_is_butterfly_free(theta, rho):
+    p = svi.SVI.from_ssvi(theta, svi.ssvi_phi_max(theta, rho), rho)
+    k = np.linspace(-6, 6, 24001)
+    assert p.w(0.0) == pytest.approx(theta)
+    assert p.g(k).min() > -1e-12
+    assert max(p.wings) <= 2.0 + 1e-12
+
+
 def test_fit_recovers_parameters():
     k = np.linspace(-0.6, 0.4, 41)
     p = svi.fit(k, SKEWED.w(k))
@@ -68,6 +78,21 @@ def test_fit_respects_lee_bound():
     assert max(p.wings) <= 2.0 + 1e-9
 
 
+def test_no_butterfly_fit_repairs_vogt():
+    k = np.linspace(-1.5, 1.5, 61)
+    plain = svi.fit(k, VOGT.w(k))
+    fixed = svi.fit(k, VOGT.w(k), no_butterfly=True)
+    grid = np.linspace(-8, 8, 32001)
+    assert plain.g(grid).min() < -0.03
+    assert fixed.g(grid).min() > 0
+    assert np.sqrt(np.mean((fixed.w(k) - VOGT.w(k)) ** 2)) < 5e-3
+
+
+def test_no_butterfly_leaves_clean_fits_alone():
+    k = np.linspace(-0.6, 0.4, 41)
+    assert svi.fit(k, SKEWED.w(k), no_butterfly=True) == svi.fit(k, SKEWED.w(k))
+
+
 def test_fit_needs_five_points():
     with pytest.raises(ValueError, match="five"):
         svi.fit([0.0, 0.1, 0.2, 0.3], [0.04, 0.041, 0.043, 0.046])
@@ -76,7 +101,8 @@ def test_fit_needs_five_points():
 def test_spy_sample_fits_inside_quotes():
     c = chains.load_snapshot(Path(__file__).parent / "data" / "spy_sample.json")
     for s in surface.surface(c, rate=lambda T: 0.041, american=True):
-        p = svi.fit_smile(s)
+        p = svi.fit_smile(s, no_butterfly=True)
         vol = np.sqrt(p.w(s.k) / s.T)
         assert np.sqrt(np.mean((vol - s.iv) ** 2)) < 0.01
         assert svi.inside_spread(s, p).mean() > 0.1
+        assert p.g(np.linspace(-6, 6, 12001)).min() > 0

@@ -37,6 +37,16 @@ class SVI:
     def density(self, k: ArrayLike) -> np.ndarray:
         return lognormal_density(k, self.w(k), self.g(k))
 
+    @classmethod
+    def from_ssvi(cls, theta: float, phi: float, rho: float) -> SVI:
+        return cls(
+            0.5 * theta * (1.0 - rho**2),
+            0.5 * theta * phi,
+            rho,
+            -rho / phi,
+            np.sqrt(1.0 - rho**2) / phi,
+        )
+
     @property
     def min_w(self) -> float:
         return self.a + self.b * self.sigma * np.sqrt(1.0 - self.rho**2)
@@ -69,6 +79,71 @@ def _inner(k, w, wt, m, sigma, w_max):
     return SVI(a, b, rho, m, sigma), 2.0 * res.cost
 
 
+def _to_free(p: SVI) -> np.ndarray:
+    lee = 2.0 / (1.0 + abs(p.rho))
+    frac = np.clip(p.b / lee, 1e-9, 1.0 - 1e-9)
+    return np.array(
+        [
+            np.log(max(p.min_w, 1e-12)),
+            np.log(frac / (1.0 - frac)),
+            np.arctanh(np.clip(p.rho, -0.999, 0.999)),
+            p.m,
+            np.log(p.sigma),
+        ]
+    )
+
+
+def _from_free(x) -> SVI:
+    rho = np.tanh(x[2])
+    b = 2.0 / (1.0 + abs(rho)) / (1.0 + np.exp(-x[1]))
+    sigma = np.exp(x[4])
+    return SVI(np.exp(x[0]) - b * sigma * np.sqrt(1.0 - rho**2), b, rho, x[3], sigma)
+
+
+def ssvi_phi_max(theta, rho):
+    lim = 4.0 / (theta * (1.0 + np.abs(rho)))
+    return np.minimum(lim, np.sqrt(lim))
+
+
+def _ssvi_slice(k, w, wt):
+    theta0 = float(np.interp(0.0, k, w)) if k.min() < 0 < k.max() else float(np.median(w))
+
+    def unpack(x):
+        theta, rho = np.exp(x[0]), np.tanh(x[1])
+        return SVI.from_ssvi(theta, ssvi_phi_max(theta, rho) / (1.0 + np.exp(-x[2])), rho)
+
+    res = minimize(
+        lambda x: np.sum((wt * (unpack(x).w(k) - w)) ** 2),
+        [np.log(theta0), -0.5, 0.0],
+        method="Nelder-Mead",
+        options={"xatol": 1e-8, "fatol": 1e-14, "maxiter": 4000},
+    )
+    return unpack(res.x)
+
+
+def _no_butterfly(k, w, wt, starts, k_check, margin=1e-4):
+    def cost(x):
+        return np.sum((wt * (_from_free(x).w(k) - w)) ** 2)
+
+    best, best_cost = None, np.inf
+    for p in starts:
+        x0 = _to_free(p)
+        scale = cost(x0)
+        with np.errstate(over="ignore", invalid="ignore"):
+            res = minimize(
+                lambda x, scale=scale: cost(x) / scale,
+                x0,
+                method="SLSQP",
+                constraints={"type": "ineq", "fun": lambda x: _from_free(x).g(k_check) - margin},
+                options={"maxiter": 1000, "ftol": 1e-14},
+            )
+        q = _from_free(res.x)
+        c = cost(res.x)
+        if q.g(k_check).min() >= 0 and c < best_cost:
+            best, best_cost = q, c
+    return best
+
+
 def fit(
     k: ArrayLike,
     w: ArrayLike,
@@ -76,6 +151,7 @@ def fit(
     sigma_bounds: tuple[float, float] = (1e-3, 2.0),
     n_grid: int = 7,
     n_polish: int = 3,
+    no_butterfly: bool = False,
 ) -> SVI:
     k, w = np.asarray(k, dtype=float), np.asarray(w, dtype=float)
     wt = np.ones_like(k) if weights is None else np.asarray(weights, dtype=float)
@@ -106,7 +182,14 @@ def fit(
         if best is None or res.fun < best.fun:
             best = res
     m, ls = best.x
-    return _inner(k, w, wt, m, np.exp(np.clip(ls, lo, hi)), w_max)[0]
+    p = _inner(k, w, wt, m, np.exp(np.clip(ls, lo, hi)), w_max)[0]
+    if no_butterfly:
+        L = max(3.0, 2.0 * np.abs(k).max())
+        k_check = np.linspace(-L, L, 1601)
+        if p.g(k_check).min() < 0:
+            safe = _ssvi_slice(k, w, wt)
+            p = _no_butterfly(k, w, wt, [p, safe], k_check) or safe
+    return p
 
 
 def smile_weights(s: Smile) -> np.ndarray:
