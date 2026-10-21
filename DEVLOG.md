@@ -80,3 +80,84 @@ Design notes and things that went wrong:
 Next: de-Americanize the SPY quotes with a tree, then SVI per
 expiry fitted to the bid/ask vols, using the arbitrage checks from
 today as acceptance tests.
+
+## 2026-10-21: De-Americanized quotes, SVI, SSVI and local vol
+
+The SPY smiles from the first day were American quotes read as European. Today
+they get converted properly, then fitted: raw SVI per expiry with a butterfly
+constraint, an SSVI surface on top, and Dupire local vol from that surface.
+
+Built:
+
+- `american.py`: a Leisen-Reimer tree vectorized across options that rolls back
+  the American and European values together (`lr_pair`), and
+  `european_equivalent`, the fixed point E = A - (amer(s) - euro(s)) with s the
+  Black-Scholes vol of E. It converges in 2 to 8 iterations.
+- `surface.american_forward` and `smile(..., american=True)`: the forward is
+  re-estimated from de-Americanized near-the-money pairs until it stops moving,
+  then the OTM bid, mid and ask are converted before inverting for vols.
+- `svi.py`: raw SVI with first and second derivatives, Gatheral-Jacquier g(k) and
+  the implied density, the quasi-explicit fit and an optional butterfly-free
+  polish.
+- `ssvi.py`: SSVI with the power-law phi, pool-adjacent-violators for theta, and
+  a global fit of (rho, eta, gamma) inside the no-arbitrage region.
+- `localvol.py`: local variance from any w(k, T) and an antithetic Monte Carlo of
+  the log-forward under it.
+- `examples/spy_svi.py` and two charts: the call/put vol gap before and after
+  de-Americanizing, and six SPY expiries with their SVI and SSVI fits.
+
+Checks (all measured today, on the CBOE snapshot from 2026-10-21 03:56 UTC, which
+holds the 2026-10-20 closing quotes):
+
+- `lr_pair` matches the scalar tree to 1e-12. De-Americanizing Crank-Nicolson
+  American prices (1500 x 1500 grid) gives back the input vol to 1e-4 for puts
+  and calls. The error halves with each doubling of tree steps (1.1e-4, 5.5e-5,
+  3.1e-5, 1.5e-5 at n = 51, 101, 201, 401), which is the O(1/n) you expect from an
+  American tree. Without the conversion a two-year 95-strike put reads 1.1 vol
+  points too high.
+- On a synthetic two-year American chain, `american_forward` is 0.006 off the
+  true forward and plain parity is 1.22 off. Smile vols come back within 1e-4,
+  against 1.2 vol points without de-Americanizing.
+- SPY call/put vol gap at the same strike: 0.7 to 5.7 vol points as European,
+  0.07 to 2.0 after.
+- SVI: the fit recovers known parameters to 1e-6. g(k) agrees with a
+  Breeden-Litzenberger second difference to 1e-5 relative, and the density
+  integrates to 1 with mean 1 to 1e-8. Vogt's slice has g down to -0.033.
+- On SPY, 20 of 27 unconstrained SVI fits have g < 0, all in the right wing past
+  the last strike. Constrained fits all have g >= 9.6e-5 on [-8, 8], with a median
+  vol RMSE of 0.38 points over every quoted strike.
+- SSVI static-arbitrage properties hold on a 4001 x 300 (k, T) grid for 12
+  parameter sets at the eta bound. The fit recovers synthetic parameters to 1e-3.
+  On SPY it is pinned at the boundary: rho = -0.60, eta(1 + |rho|) = 2, gamma = 1/2.
+- Local vol matches Dupire's call-price formula to 1e-4 relative. A 100k-path
+  Monte Carlo under it reprices the SSVI smile within 2.6 standard errors at four
+  strikes. On SPY the ATM local-vol skew is 1.84 to 2.34 times the implied skew
+  between 0.1 and 2 years.
+
+Design notes and things that went wrong:
+
+- The first plan was to estimate the rate as well, by running the parity
+  regression on de-Americanized quotes and iterating. On synthetic data it
+  recovered r to 5e-4, on SPY it diverged to r = 20%. The bill rate stays. The
+  implied dividend yield on long SPY expiries comes out near zero, which most
+  likely means the options are priced off a financing rate above bills.
+- The Zeliade bounds put a >= 0, and that pinned a at zero for every expiry
+  under a year, and most expiries had under 10% of strikes inside the spread. Short smiles
+  need negative a. Dropping the lower bound fixed it, and minimum variance stays
+  positive in every SPY fit.
+- Zeliade bound c by 4 sigma, which is a wing slope of 4. Lee's moment formula
+  caps the slope at 2, so the box here is [0, 2 sigma].
+- SLSQP on the raw parameters with g >= 0 failed on the short expiries. It
+  started far outside the feasible set and stepped into regions with w < 0,
+  where g isn't defined. Two fixes: optimize in coordinates where minimum
+  variance and Lee's bound can't be violated, and also start from an SSVI-shaped
+  slice, which is feasible by construction.
+- I first wrote the second SSVI bound as phi <= sqrt(theta * lim) instead of
+  sqrt(lim). Short slices became nearly flat and the fallback fits were 26 vol
+  points off on SPY, which is how it showed up. The bound test covers
+  theta = 1e-4 now.
+- In the example the first gap numbers were 45 vol points, because the put
+  vols were inverted as calls.
+
+Next: eSSVI, with rho depending on theta, so the surface can carry the steep
+weekly skew; then Heston through its characteristic function.
