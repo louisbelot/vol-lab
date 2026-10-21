@@ -5,6 +5,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from vollab.american import european_equivalent
 from vollab.chains import Chain
 from vollab.iv import implied_vol
 
@@ -53,8 +54,37 @@ def parity_forward(
     return float(np.median(K[near] + diff[near] / D))
 
 
+def american_forward(
+    S: float,
+    K: np.ndarray,
+    call_mid: np.ndarray,
+    put_mid: np.ndarray,
+    T: float,
+    r: float,
+    n: int = 3,
+    tol: float = 1e-12,
+    max_iter: int = 20,
+) -> float:
+    D = np.exp(-r * T)
+    near = np.argsort(np.abs(call_mid - put_mid))[: 2 * n]
+    K, call_mid, put_mid = K[near], call_mid[near], put_mid[near]
+    F = parity_forward(K, call_mid, put_mid, D, n)
+    for _ in range(max_iter):
+        q = r - np.log(F / S) / T
+        c, _ = european_equivalent(call_mid, S, K, T, r, q, "call")
+        p, _ = european_equivalent(put_mid, S, K, T, r, q, "put")
+        prev, F = F, parity_forward(K, c, p, D, n)
+        if abs(F - prev) <= tol * F:
+            break
+    return F
+
+
 def smile(
-    chain: Chain, expiry: np.datetime64, r: float | None = None, max_rel_spread: float = 0.5
+    chain: Chain,
+    expiry: np.datetime64,
+    r: float | None = None,
+    max_rel_spread: float = 0.5,
+    american: bool = False,
 ) -> Smile:
     c = chain.select(chain.expiry == expiry)
     good = (c.bid > 0) & (c.ask > c.bid) & ((c.ask - c.bid) < max_rel_spread * c.mid)
@@ -63,34 +93,46 @@ def smile(
 
     calls, puts = c.select(c.is_call), c.select(~c.is_call)
     common, ic, ip = np.intersect1d(calls.strike, puts.strike, return_indices=True)
+    if american and r is None:
+        raise ValueError("de-Americanizing needs a rate, not a parity regression")
     if r is None:
         F, D = parity_regression(common, calls.mid[ic], puts.mid[ip])
         r = -np.log(D) / T
     else:
         D = float(np.exp(-r * T))
-        F = parity_forward(common, calls.mid[ic], puts.mid[ip], D)
+        if american:
+            F = american_forward(chain.spot, common, calls.mid[ic], puts.mid[ip], T, r)
+        else:
+            F = parity_forward(common, calls.mid[ic], puts.mid[ip], D)
 
     otm = c.select(np.where(c.is_call, c.strike >= F, c.strike < F))
     otm = otm.select(np.argsort(otm.strike))
     K = otm.strike
+    quotes = np.stack([otm.bid, otm.mid, otm.ask])
+    if american:
+        q = r - np.log(F / chain.spot) / T
+        for kind, side in (("call", otm.is_call), ("put", ~otm.is_call)):
+            quotes[:, side], _ = european_equivalent(
+                quotes[:, side], chain.spot, K[side], T, r, q, kind
+            )
 
-    def vol(px):
-        call_iv = implied_vol(px, F, K, T, r, r, "call")
-        put_iv = implied_vol(px, F, K, T, r, r, "put")
-        return np.where(otm.is_call, call_iv, put_iv)
+    call_iv = implied_vol(quotes, F, K, T, r, r, "call")
+    put_iv = implied_vol(quotes, F, K, T, r, r, "put")
+    bid_iv, mid_iv, ask_iv = np.where(otm.is_call, call_iv, put_iv)
+    calls_px = quotes / D + np.where(otm.is_call, 0.0, F - K)
 
-    shift = np.where(otm.is_call, 0.0, F - K)
+    ok = np.isfinite(mid_iv)
     return Smile(
         expiry,
         T,
         F,
         D,
-        K,
-        vol(otm.mid),
-        vol(otm.bid),
-        vol(otm.ask),
-        otm.bid / D + shift,
-        otm.ask / D + shift,
+        K[ok],
+        mid_iv[ok],
+        bid_iv[ok],
+        ask_iv[ok],
+        calls_px[0, ok],
+        calls_px[2, ok],
     )
 
 

@@ -4,7 +4,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from vollab import bs, chains, surface
+from vollab import american, bs, chains, surface
 
 T0 = datetime(2026, 1, 5, 15, 0, tzinfo=timezone.utc)
 
@@ -14,14 +14,18 @@ def skew(K, F):
     return 0.2 - 0.15 * k + 0.4 * k**2
 
 
-def synthetic_chain(S=100.0, r=0.04, q=0.015, days=182, half_spread=0.02):
+def synthetic_chain(S=100.0, r=0.04, q=0.015, days=182, half_spread=0.02, american=False):
     expiry = np.datetime64(T0.replace(tzinfo=None), "s") + np.timedelta64(days * 86400, "s")
     T = days / 365
     F = S * np.exp((r - q) * T)
     K = np.arange(60.0, 150.0, 2.5)
     vol = skew(K, F)
-    call = bs.price(S, K, T, r, vol, q, "call")
-    put = bs.price(S, K, T, r, vol, q, "put")
+    if american:
+        call, _ = american_prices(S, K, T, r, vol, q, "call")
+        put, _ = american_prices(S, K, T, r, vol, q, "put")
+    else:
+        call = bs.price(S, K, T, r, vol, q, "call")
+        put = bs.price(S, K, T, r, vol, q, "put")
     n = len(K)
     mid = np.r_[call, put]
     return (
@@ -41,6 +45,10 @@ def synthetic_chain(S=100.0, r=0.04, q=0.015, days=182, half_spread=0.02):
         F,
         np.exp(-r * T),
     )
+
+
+def american_prices(*args):
+    return american.lr_pair(*args, n=1601)
 
 
 def test_parity_regression_on_european_quotes():
@@ -132,3 +140,32 @@ def test_spy_sample_close_to_vendor_vols():
             if abs(np.log(K / s.F)) < 0.03:
                 j = np.flatnonzero((sub.strike == K) & (sub.is_call == (K >= s.F)))[0]
                 assert iv == pytest.approx(sub.vendor_iv[j], abs=5e-3)
+
+
+def test_american_forward_removes_early_exercise_bias():
+    S, r, q, T = 100.0, 0.045, 0.012, 2.0
+    c, F, D = synthetic_chain(S, r, q, days=730, american=True)
+    calls, puts = c.select(c.is_call), c.select(~c.is_call)
+    naive = surface.parity_forward(calls.strike, calls.mid, puts.mid, D)
+    fixed = surface.american_forward(S, calls.strike, calls.mid, puts.mid, c.T[0], r)
+    assert F - naive > 1.0
+    assert fixed == pytest.approx(F, abs=0.01)
+
+
+def test_american_smile_recovers_input_vols():
+    r = 0.045
+    c, F, _ = synthetic_chain(r=r, q=0.012, days=730, american=True)
+    e = c.expiries()[0]
+    s = surface.smile(c, e, r=r, american=True)
+    naive = surface.smile(c, e, r=r)
+    assert s.F == pytest.approx(F, abs=0.01)
+    assert np.max(np.abs(s.iv - skew(s.K, F))) < 2e-4
+    assert np.max(np.abs(naive.iv - skew(naive.K, F))) > 5e-3
+    assert np.all((s.iv_bid < s.iv) & (s.iv < s.iv_ask))
+    assert len(surface.butterfly_violations(s.K, s.call_mid)) == 0
+
+
+def test_american_smile_needs_a_rate():
+    c, _, _ = synthetic_chain(american=True)
+    with pytest.raises(ValueError, match="rate"):
+        surface.smile(c, c.expiries()[0], american=True)
