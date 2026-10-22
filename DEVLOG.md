@@ -161,3 +161,83 @@ Design notes and things that went wrong:
 
 Next: eSSVI, with rho depending on theta, so the surface can carry the steep
 weekly skew; then Heston through its characteristic function.
+
+## 2026-10-22: eSSVI, Heston and Fourier pricing
+
+Two things today. The surface gets a correlation per expiry (eSSVI), built so
+that every candidate the optimizer tries is free of static arbitrage. Then Heston:
+the characteristic function, three Fourier pricers, and a calibration to the same
+SPY quotes.
+
+Built:
+
+- `essvi.py`: eSSVI slices in (theta, psi, rho), Hendriks-Martini interpolation
+  between expiries and extrapolation at both ends, and Mingone's global
+  parametrization (`build`, `to_free`, `from_free`), in which a box of free
+  coordinates maps onto surfaces that satisfy the butterfly and calendar
+  conditions. `fit` starts from SSVI and runs one bounded least squares over all
+  3N coordinates on the spread-weighted vol error.
+- `fourier.py`: Lewis's single integral (adaptive quadrature, the reference),
+  Carr-Madan FFT, the COS method, the Fang-Oosterlee truncation range and a
+  numerical fourth cumulant.
+- `heston.py`: the characteristic function in the "little Heston trap" form, c1
+  and c2 in closed form, COS pricing, model implied vols, and `calibrate`.
+- `surface.vol_weights`, shared by both fits.
+- `examples/spy_essvi.py` and `examples/spy_heston.py`, with two charts.
+
+Checks (all measured today, on CBOE's SPY snapshot from 2026-10-22 20:12 UTC):
+
+- Twelve random points of the eSSVI box give g(k) > -1e-10 on k in [-4, 4] and
+  w non-decreasing in T, over 400 maturities between and on the knots. On the SPY
+  fit, min g over [-6, 6] x [0.002, 3] is 0.25. The fit recovers a synthetic
+  surface with rho moving from -0.85 to -0.5 to 1e-4, where SSVI can't.
+- eSSVI on SPY: median spread-weighted vol RMSE per expiry 1.83 (SSVI) to 1.30,
+  better on 24 of 28 expiries. Fitted rho is between -0.48 and -0.64 with no
+  trend, and phi runs 9 to 30% above the SSVI power law.
+- Lewis, COS and Carr-Madan reproduce Black-Scholes to 1e-10, 1e-12 and 1e-6.
+  COS on Black-Scholes reaches 1e-12 by N = 64.
+- Heston: 5.7851554340 and 22.3189457912 against Fang and Oosterlee's published
+  5.785155450 and 22.318945791475, and 7.27423 against NAG's 7.2743. COS agrees
+  with Lewis to 1e-9 at N = 2048 on four parameter sets. A 100k-path Euler
+  simulation agrees within four standard errors. With xi at 0.04, 0.02 and 0.01,
+  the gap to Black-Scholes at the average variance halves each step.
+- Speed for 1000 strikes at T = 1: COS (N = 512) 16.5 ms at 4e-10, Carr-Madan
+  0.9 ms at 3e-7, Lewis 1.4 ms per strike.
+- Calibration on SPY: 2.1 s, v0 = 0.0276, kappa = 3.55, theta = 0.0505, xi = 1.48,
+  rho = -0.67. Per-expiry vol RMSE between 5 and 95 delta is 0.17 to 0.87 vol
+  points. On synthetic Heston smiles it recovers the parameters to 1e-4, also with
+  the wing vols halved.
+
+Design notes and things that went wrong:
+
+- The first eSSVI objective was the SSVI one, error in total variance over theta.
+  It halved the weighted cost on an earlier SPY snapshot but beat SSVI in vol
+  terms on only 11 of 29 expiries, because total variance weights the wings by sigma squared. Switching
+  to the vol error weighted by one over the spread fixed the comparison and is
+  what the chart reports.
+- I tried pinning theta to the market ATM variance (rho then lives in an interval
+  set by theta_i / theta_{i-1}, which is also a box). It didn't help the ATM fit,
+  so the ATM loss is the SSVI shape and not theta. Free theta stayed.
+- With xtol = ftol = 1e-12, least_squares was still running on SPY after ten
+  minutes. 1e-8 stops after 70 Jacobians in about 6 seconds, at the same cost to
+  seven digits as 1e-10.
+- The c2 formula I copied for the COS range was wrong, 1% off at T = 2 and
+  negative for xi = 1. I derived it from Var(X) = Var(I)/4 + E[I] - Cov(I, M),
+  checked it against numerical integrals of the CIR moments and against
+  finite differences of log cf, and replaced it. My first derivation used the CIR
+  variance with v0 - theta in place of v0, and the finite differences caught
+  that too.
+- Even with the right c2, COS at T = 1 was 4e-5 off for every N. The range was
+  too narrow for Heston's exponential tail. Adding sqrt(c4) fixed it, with c4
+  from a fourth difference of log cf.
+- Carr-Madan with alpha = 1.5 was 13 off for xi = 1, rho = 0.3, T = 5: E[S^2.5]
+  is infinite there (moment explosion). The tests run it only on parameter sets
+  where that moment exists. COS needs no damping, so it is the default.
+- In the calibration test I first corrupted the wings by doubling their vols, and
+  the fit broke. Doubling a wing vol moves its delta back inside the 5-95 band,
+  since the band is computed from the market vol. Halving keeps them outside.
+- Heston can't reach the short-dated skew: on the 8-day expiry it gives 42% vol at
+  the lowest strike against 83% in the market.
+
+Next: Heston Monte Carlo with Andersen's QE scheme, checked against the COS
+prices from today, then SABR.
