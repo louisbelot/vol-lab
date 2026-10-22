@@ -1,10 +1,14 @@
+from dataclasses import astuple, replace
 from functools import partial
 
 import numpy as np
 import pytest
+import synthetic
+from scipy.special import ndtr
 
-from vollab import bs, fourier
+from vollab import bs, fourier, heston
 from vollab.heston import Heston
+from vollab.iv import implied_vol
 
 FO = Heston(v0=0.0175, kappa=1.5768, theta=0.0398, xi=0.5751, rho=-0.5711)
 MODELS = [
@@ -112,3 +116,43 @@ def test_little_trap_is_continuous_where_the_original_jumps():
 
     assert np.abs(np.diff(h.cf(u, T))).max() < 1e-3
     assert np.abs(np.diff(original(u))).max() > 1.0
+
+
+def test_model_vols_invert_heston_prices():
+    h, T = MODELS[0], 0.5
+    K = np.array([70.0, 90.0, 100.0, 110.0, 140.0])
+    call = h.price(100.0, K, T, N=256)
+    put = call - (100.0 - K)
+    want = np.where(
+        K >= 100.0,
+        implied_vol(call, 100.0, K, T, 0.0, 0.0, "call"),
+        implied_vol(put, 100.0, K, T, 0.0, 0.0, "put"),
+    )
+    np.testing.assert_allclose(heston.model_vols(h, 100.0, K, T), want, rtol=1e-10)
+
+
+def heston_smiles(h, T=(0.1, 0.25, 0.5, 1.0, 2.0)):
+    def w(k, t):
+        return heston.model_vols(h, 100.0, 100.0 * np.exp(k), t) ** 2 * t
+
+    return synthetic.smiles(w, T)
+
+
+def test_calibration_recovers_parameters():
+    truth = Heston(v0=0.03, kappa=2.5, theta=0.05, xi=0.9, rho=-0.7)
+    got = heston.calibrate(heston_smiles(truth))
+    np.testing.assert_allclose(astuple(got), astuple(truth), rtol=1e-4)
+
+
+def test_calibration_ignores_quotes_outside_the_delta_band():
+    truth = Heston(v0=0.03, kappa=2.5, theta=0.05, xi=0.9, rho=-0.7)
+    smiles, n_bad = [], 0
+    for s in heston_smiles(truth):
+        sd = s.iv * np.sqrt(s.T)
+        delta = ndtr(-s.k / sd + 0.5 * sd)
+        tails = (delta < 0.05) | (delta > 0.95)
+        n_bad += tails.sum()
+        smiles.append(replace(s, iv=np.where(tails, 0.5 * s.iv, s.iv)))
+    assert n_bad > 20
+    got = heston.calibrate(smiles)
+    np.testing.assert_allclose(astuple(got), astuple(truth), rtol=1e-4)

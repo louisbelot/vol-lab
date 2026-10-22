@@ -7,7 +7,7 @@ from numpy.typing import ArrayLike
 from scipy.optimize import least_squares
 
 from vollab import ssvi, svi
-from vollab.surface import Smile
+from vollab.surface import Smile, vol_weights
 
 RHO_MAX = 0.999
 
@@ -99,10 +99,6 @@ def from_free(T: ArrayLike, x: ArrayLike) -> ESSVI:
 def from_ssvi(s: ssvi.SSVI) -> ESSVI:
     n = len(s.T)
     return ESSVI(s.T, s.theta, np.full(n, s.rho), s.theta * s.phi(s.theta))
-
-
-def vol_weights(s: Smile) -> np.ndarray:
-    return 1.0 / (s.iv_ask - np.nan_to_num(s.iv_bid))
 
 
 def weighted_rmse(s: Smile, w) -> float:

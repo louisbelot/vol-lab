@@ -36,6 +36,10 @@ class Smile:
         return self.iv**2 * self.T
 
 
+def vol_weights(s: Smile) -> np.ndarray:
+    return 1.0 / (s.iv_ask - np.nan_to_num(s.iv_bid))
+
+
 def parity_regression(
     K: np.ndarray, call_mid: np.ndarray, put_mid: np.ndarray
 ) -> tuple[float, float]:
