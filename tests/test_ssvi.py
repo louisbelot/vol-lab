@@ -2,8 +2,9 @@ from dataclasses import replace
 
 import numpy as np
 import pytest
+import synthetic
 
-from vollab import ssvi, surface
+from vollab import ssvi
 
 T_KNOTS = np.array([0.05, 0.1, 0.25, 0.5, 1.0, 2.0])
 THETA = np.array([0.0012, 0.0025, 0.006, 0.0125, 0.026, 0.055])
@@ -47,32 +48,9 @@ def test_power_law_at_the_bound_is_free_of_static_arbitrage(rho, gamma):
     assert np.diff(w, axis=0).min() >= -1e-15
 
 
-def synthetic_smiles(surf, half_spread=0.005):
-    out = []
-    for T in surf.T:
-        k = np.linspace(-0.4 - 0.4 * np.sqrt(T), 0.15 + 0.2 * np.sqrt(T), 40)
-        iv = np.sqrt(surf.w(k, T) / T)
-        K = 100.0 * np.exp(k)
-        out.append(
-            surface.Smile(
-                np.datetime64("2027-01-01"),
-                T,
-                100.0,
-                1.0,
-                K,
-                iv,
-                iv - half_spread,
-                iv + half_spread,
-                K,
-                K,
-            )
-        )
-    return out
-
-
 def test_fit_recovers_parameters():
     truth = ssvi.SSVI(T_KNOTS, THETA, rho=-0.65, eta=0.9, gamma=0.35)
-    got = ssvi.fit(synthetic_smiles(truth))
+    got = ssvi.fit(synthetic.smiles(truth.w, truth.T))
     np.testing.assert_allclose(got.theta, THETA, rtol=1e-5)
     assert got.rho == pytest.approx(-0.65, abs=1e-4)
     assert got.eta == pytest.approx(0.9, rel=1e-3)
@@ -81,14 +59,14 @@ def test_fit_recovers_parameters():
 
 def test_fit_sorts_by_expiry():
     truth = ssvi.SSVI(T_KNOTS, THETA, rho=-0.65, eta=0.9, gamma=0.35)
-    got = ssvi.fit(synthetic_smiles(truth)[::-1])
+    got = ssvi.fit(synthetic.smiles(truth.w, truth.T)[::-1])
     np.testing.assert_array_equal(got.T, T_KNOTS)
     np.testing.assert_allclose(got.theta, THETA, rtol=1e-5)
 
 
 def test_fit_pools_decreasing_atm_variance():
     truth = ssvi.SSVI(T_KNOTS, THETA, rho=-0.65, eta=0.9, gamma=0.35)
-    smiles = synthetic_smiles(truth)
+    smiles = synthetic.smiles(truth.w, truth.T)
     smiles[3] = replace(smiles[3], iv=0.6 * smiles[3].iv)
     got = ssvi.fit(smiles)
     pooled = 0.5 * (THETA[2] + 0.36 * THETA[3])
