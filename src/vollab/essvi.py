@@ -101,21 +101,31 @@ def from_ssvi(s: ssvi.SSVI) -> ESSVI:
     return ESSVI(s.T, s.theta, np.full(n, s.rho), s.theta * s.phi(s.theta))
 
 
+def vol_weights(s: Smile) -> np.ndarray:
+    return 1.0 / (s.iv_ask - np.nan_to_num(s.iv_bid))
+
+
+def weighted_rmse(s: Smile, w) -> float:
+    wt = vol_weights(s)
+    ok = np.isfinite(wt) & np.isfinite(s.iv)
+    err = np.sqrt(w(s.k[ok], s.T) / s.T) - s.iv[ok]
+    return float(np.sqrt(np.sum(wt[ok] * err**2) / np.sum(wt[ok])))
+
+
 def fit(smiles: list[Smile], fits: list[svi.SVI] | None = None) -> ESSVI:
     start = from_ssvi(ssvi.fit(smiles, fits))
     T = start.T
     by_T = sorted(smiles, key=lambda s: s.T)
 
     data = []
-    for s, th in zip(by_T, start.theta, strict=True):
-        wt = svi.smile_weights(s)
-        ok = np.isfinite(wt) & np.isfinite(s.w)
-        wt = wt[ok] / wt[ok].mean()
-        data.append((s.k[ok], s.w[ok], np.sqrt(wt / ok.sum()) / th, s.T))
+    for s in by_T:
+        wt = vol_weights(s)
+        ok = np.isfinite(wt) & np.isfinite(s.iv)
+        data.append((s.k[ok], s.iv[ok], np.sqrt(wt[ok] / wt[ok].sum()), s.T))
 
     def residuals(x):
         surf = from_free(T, x)
-        return np.concatenate([sc * (surf.w(k, t) - w) for k, w, sc, t in data])
+        return np.concatenate([sc * (np.sqrt(surf.w(k, t) / t) - v) for k, v, sc, t in data])
 
     n = len(T)
     x0 = to_free(start)
@@ -123,5 +133,5 @@ def fit(smiles: list[Smile], fits: list[svi.SVI] | None = None) -> ESSVI:
     x0[n + 1 : 2 * n] = np.maximum(x0[n + 1 : 2 * n], 0.0)
     lo = np.concatenate([np.full(n, -RHO_MAX), [1e-10], np.zeros(n - 1), np.zeros(n)])
     hi = np.concatenate([np.full(n, RHO_MAX), [np.inf], np.full(n - 1, np.inf), np.ones(n)])
-    res = least_squares(residuals, x0, bounds=(lo, hi), x_scale="jac", xtol=1e-12, ftol=1e-12)
+    res = least_squares(residuals, x0, bounds=(lo, hi), x_scale="jac", xtol=1e-8, ftol=1e-8)
     return from_free(T, res.x)
