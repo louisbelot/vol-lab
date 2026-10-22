@@ -1,0 +1,114 @@
+from functools import partial
+
+import numpy as np
+import pytest
+
+from vollab import bs, fourier
+from vollab.heston import Heston
+
+FO = Heston(v0=0.0175, kappa=1.5768, theta=0.0398, xi=0.5751, rho=-0.5711)
+MODELS = [
+    FO,
+    Heston(v0=0.04, kappa=2.0, theta=0.04, xi=0.3, rho=-0.7),
+    Heston(v0=0.09, kappa=0.5, theta=0.04, xi=1.0, rho=0.3),
+    Heston(v0=0.01, kappa=4.0, theta=0.06, xi=0.8, rho=-0.95),
+]
+
+
+@pytest.mark.parametrize("h", MODELS)
+@pytest.mark.parametrize("T", [0.05, 1.0, 10.0])
+def test_cf_is_a_martingale_density(h, T):
+    np.testing.assert_allclose(h.cf(np.array([0.0, -1j]), T), [1.0, 1.0], atol=1e-13)
+
+
+@pytest.mark.parametrize("h", MODELS)
+@pytest.mark.parametrize("T", [0.05, 1.0, 10.0])
+def test_cumulants_match_the_cf(h, T):
+    def lp(u):
+        return np.log(h.cf(np.array(u, dtype=complex), T))
+
+    c1 = ((lp(1e-5) - lp(-1e-5)) / 2e-5j).real
+    c2 = -((lp(1e-3) - 2 * lp(0.0) + lp(-1e-3)) / 1e-6).real
+    got = h.cumulants(T)
+    assert got[0] == pytest.approx(c1, rel=1e-6)
+    assert got[1] == pytest.approx(c2, rel=1e-5)
+
+
+def test_fang_oosterlee_reference_prices():
+    assert FO.price(100.0, 100.0, 1.0)[0] == pytest.approx(5.785155450, abs=2e-8)
+    assert FO.price(100.0, 100.0, 10.0)[0] == pytest.approx(22.318945791474590, abs=1e-8)
+
+
+def test_nag_reference_price():
+    r = 0.025
+    F, D = 100.0 * np.exp(r), np.exp(-r)
+    assert FO.price(F, 100.0, 1.0, D)[0] == pytest.approx(7.2743, abs=5e-5)
+
+
+@pytest.mark.parametrize("h", MODELS)
+@pytest.mark.parametrize("T", [0.1, 1.0, 5.0])
+def test_cos_matches_lewis(h, T):
+    K = np.linspace(60.0, 160.0, 11)
+    lewis = fourier.lewis(partial(h.cf, T=T), 100.0, K)
+    np.testing.assert_allclose(h.price(100.0, K, T), lewis, atol=2e-5)
+    np.testing.assert_allclose(h.price(100.0, K, T, N=2048), lewis, atol=1e-9)
+
+
+@pytest.mark.parametrize("h", [MODELS[0], MODELS[1], MODELS[3]])
+@pytest.mark.parametrize("T", [0.1, 1.0, 5.0])
+def test_carr_madan_matches_lewis(h, T):
+    K = np.linspace(60.0, 160.0, 11)
+    cf = partial(h.cf, T=T)
+    np.testing.assert_allclose(
+        fourier.carr_madan(cf, 100.0, K), fourier.lewis(cf, 100.0, K), atol=2e-6
+    )
+
+
+def test_small_vol_of_vol_tends_to_black_scholes():
+    K = np.array([80.0, 100.0, 125.0])
+    T = 2.0
+    errs = []
+    for xi in (0.04, 0.02, 0.01):
+        h = Heston(v0=0.02, kappa=1.2, theta=0.05, xi=xi, rho=-0.6)
+        vol = np.sqrt(h.integrated_variance(T) / T)
+        errs.append(np.abs(h.price(100.0, K, T) - bs.price(100.0, K, T, 0.0, vol)).max())
+    assert errs[2] < 0.05
+    assert 1.8 < errs[0] / errs[1] < 2.2
+    assert 1.8 < errs[1] / errs[2] < 2.2
+
+
+def test_monte_carlo_agrees():
+    h = MODELS[1]
+    T, n_steps, n_paths = 1.0, 250, 100_000
+    rng = np.random.default_rng(11)
+    dt = T / n_steps
+    x = np.zeros(n_paths)
+    v = np.full(n_paths, h.v0)
+    for _ in range(n_steps):
+        z1 = rng.standard_normal(n_paths)
+        z2 = h.rho * z1 + np.sqrt(1.0 - h.rho**2) * rng.standard_normal(n_paths)
+        vp = np.maximum(v, 0.0)
+        x += -0.5 * vp * dt + np.sqrt(vp * dt) * z2
+        v += h.kappa * (h.theta - vp) * dt + h.xi * np.sqrt(vp * dt) * z1
+    K = np.array([80.0, 100.0, 120.0])
+    payoff = np.maximum(100.0 * np.exp(x)[:, None] - K, 0.0)
+    mc, se = payoff.mean(axis=0), payoff.std(axis=0) / np.sqrt(n_paths)
+    assert np.all(np.abs(h.price(100.0, K, T) - mc) < 4 * se)
+
+
+def test_little_trap_is_continuous_where_the_original_jumps():
+    h, T = FO, 10.0
+    u = np.linspace(1e-3, 40.0, 40001)
+
+    def original(u):
+        u = np.asarray(u, dtype=complex)
+        b = h.kappa - h.rho * h.xi * 1j * u
+        d = np.sqrt(b * b + h.xi**2 * (1j * u + u * u))
+        g = (b + d) / (b - d)
+        e = np.exp(d * T)
+        C = h.kappa * h.theta / h.xi**2 * ((b + d) * T - 2 * np.log((1 - g * e) / (1 - g)))
+        D = (b + d) / h.xi**2 * (1 - e) / (1 - g * e)
+        return np.exp(C + D * h.v0)
+
+    assert np.abs(np.diff(h.cf(u, T))).max() < 1e-3
+    assert np.abs(np.diff(original(u))).max() > 1.0

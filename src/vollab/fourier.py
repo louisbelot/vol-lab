@@ -35,8 +35,13 @@ def lewis(cf: CharFn, F: float, K: ArrayLike, D: float = 1.0, kind: str = "call"
     return _from_call(out, F, K, D, kind)
 
 
+def fourth_cumulant(cf: CharFn, h: float = 0.02) -> float:
+    lp = np.log(cf(np.array([-2 * h, -h, 0.0, h, 2 * h]))).real
+    return float((lp[0] - 4 * lp[1] + 6 * lp[2] - 4 * lp[3] + lp[4]) / h**4)
+
+
 def cos_interval(c1: float, c2: float, c4: float = 0.0, L: float = 12.0) -> tuple[float, float]:
-    half = L * np.sqrt(c2 + np.sqrt(c4))
+    half = L * np.sqrt(c2 + np.sqrt(abs(c4)))
     return c1 - half, c1 + half
 
 
