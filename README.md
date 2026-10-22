@@ -3,9 +3,10 @@
 Options pricing and volatility research in Python: Black-Scholes and Greeks, an
 implied-vol solver, binomial and trinomial trees, a Crank-Nicolson PDE solver,
 Monte Carlo with variance reduction, and implied-vol surfaces built from live SPY
-quotes: de-Americanized with a tree, fitted with arbitrage-free SVI per expiry and
-an SSVI surface, and turned into Dupire local vol. Stochastic volatility (Heston,
-SABR) and hedging simulators come next.
+quotes: de-Americanized with a tree, fitted with arbitrage-free SVI per expiry, SSVI
+and eSSVI surfaces, and turned into Dupire local vol. Heston is priced through its
+characteristic function (COS, Carr-Madan and Lewis) and calibrated to the same
+quotes. SABR, Heston Monte Carlo and hedging simulators come next.
 
 ![SPY smiles](docs/spy_smile.png)
 
@@ -69,9 +70,27 @@ surf.w(k=-0.1, T=0.5)  # total implied variance
 localvol.local_variance(surf.w, k=-0.1, T=0.5)  # Dupire, through Gatheral's formula
 ```
 
-`python examples/spy_smile.py`, `python examples/convergence.py` and
-`python examples/spy_svi.py` redraw the charts. The last one takes about 80 seconds,
-most of it de-Americanizing 5,000 strikes three times (bid, mid, ask).
+eSSVI and Heston:
+
+```python
+from vollab import essvi, heston
+from vollab.heston import Heston
+
+ext = essvi.fit(smiles, fits)  # (theta, psi, rho) per expiry, free of static arbitrage
+ext.w(k=-0.1, T=0.5)
+
+h = Heston(v0=0.0175, kappa=1.5768, theta=0.0398, xi=0.5751, rho=-0.5711)
+h.price(100.0, [90.0, 100.0, 110.0], T=1.0)  # COS, undiscounted calls on F = 100
+# array([12.70953177,  5.78515543,  1.787135  ])
+heston.model_vols(h, 100.0, [90.0, 100.0, 110.0], T=1.0)
+# array([0.17258899, 0.14513964, 0.1283755 ])
+heston.calibrate(smiles)  # one Heston for every expiry, fitted between 5 and 95 delta
+```
+
+`python examples/spy_smile.py`, `python examples/convergence.py`,
+`python examples/spy_svi.py`, `python examples/spy_essvi.py` and
+`python examples/spy_heston.py` redraw the charts. The SPY ones take 50 to 80 seconds
+each, most of it de-Americanizing 5,000 strikes three times (bid, mid, ask).
 
 ## Notes
 
@@ -200,6 +219,88 @@ a Monte Carlo of dY = -v/2 dt + sqrt(v) dW under the extracted local variance: i
 reprices the input SSVI smile within the Monte Carlo error. On the SPY surface the
 local-vol skew at the money is 1.8 to 2.3 times the implied skew, close to the
 short-maturity rule of two.
+
+**eSSVI.** SSVI has one rho for the whole surface. Hendriks and Martini let rho
+depend on the expiry and write each slice in terms of theta, psi = theta phi and rho:
+w(k) = (theta + rho psi k + sqrt((psi k + theta rho)^2 + theta^2 (1 - rho^2))) / 2.
+A slice has no butterfly arbitrage when psi (1 + |rho|) <= 4 and
+psi^2 (1 + |rho|) <= 4 theta (Gatheral and Jacquier). Two consecutive slices have no
+calendar arbitrage when psi_i >= p psi_{i-1}, with
+p = max((1 + rho_{i-1}) / (1 + rho_i), (1 - rho_{i-1}) / (1 - rho_i)), and
+psi_i / theta_i <= psi_{i-1} / theta_{i-1}. Mingone turned those conditions into a
+box. The free coordinates are rho_i in (-1, 1), theta_1 > 0,
+a_i = theta_i - p_i theta_{i-1} >= 0 and c_i in [0, 1], where c_i puts psi_i between
+its lower bound and an upper bound that also looks ahead, so later slices always have
+room. `essvi.build` maps a point of the box to a surface and `to_free` maps back, so
+the fit is one bounded least squares over all 3N coordinates. Between expiries theta,
+psi and rho psi are interpolated linearly in T. Before the first expiry the first
+slice is scaled down towards zero, and after the last one theta grows at the last ATM
+vol with psi and rho frozen. The tests draw random points of the box and check
+g(k) >= 0 and dw/dT >= 0 on a dense grid, between the knots as well as on them.
+
+The fit minimizes the vol error weighted by one over the bid/ask spread in vol, and
+starts from the SSVI fit, which is a point of the box. On SPY's closing quotes on
+2026-10-22 it brings the median per-expiry error from 1.83 to 1.30 vol points and
+does better on 24 of 28 expiries. The four it loses all stop at k >= -0.41 while their
+neighbours are quoted down to k = -1.1 to -2.4, and the calendar conditions tie them
+to those neighbours. I expected rho to get more negative at the short end, and it
+didn't: fitted rho stays between -0.48 and -0.64 with no clear trend. The extra skew
+comes from phi instead, 9 to 30% above the SSVI power law. The steep put wing on
+8 to 30 day expiries is still beyond what this family can draw.
+
+![SSVI and eSSVI](docs/spy_essvi.png)
+
+**Heston and Fourier pricing.** With X = ln(F_T / F), Heston's characteristic
+function is exp(C + D v0) with closed-form C and D. The textbook form takes a complex
+log whose argument winds around the origin. For Fang and Oosterlee's parameters at
+T = 10 it first jumps at u = 0.76, by up to 1.6. `Heston.cf` uses the equivalent form
+from Albrecher et al. ("the little Heston trap"), which stays on the principal
+branch, and a test checks both. `fourier` has three pricers that take any
+characteristic function:
+
+- `lewis`: one integral per strike along Im u = -1/2, with adaptive quadrature. It
+  takes 1.4 ms per strike and serves as the reference.
+- `carr_madan`: the damped call price on an FFT grid of 4096 log-strikes, Simpson
+  weights, cubic interpolation. 1000 strikes take 0.9 ms, accurate to about 3e-7. The
+  damping alpha = 1.5 needs E[S_T^2.5] to be finite. Heston moments explode at a
+  finite time, and with xi = 1, rho = 0.3 and T = 5 they already have, so the price
+  comes out 13 off.
+- `cos`: Fang and Oosterlee's cosine expansion of the density on [a, b]. Puts are
+  priced directly and calls by parity, so the payoff coefficients stay bounded. The
+  error falls exponentially in N.
+
+Fang and Oosterlee size [a, b] from the cumulants: c1 +- L sqrt(c2 + sqrt(c4)) with
+L = 12. I derived c2 myself, as Var(I)/4 + E[I] - Cov(I, M) with I the integrated
+variance and M the martingale part of X, because the expression I first copied went
+negative for some parameters. The tests check c1 and c2 against finite differences
+of log cf. c4 comes from a fourth difference of log cf. It matters: without it the
+range at T = 1 is about +-2.1, too narrow for Heston's exponential left tail, and the
+ATM price is off by 4e-5 no matter how large N gets. With it, `Heston.price` (N = 512)
+gives 5.7851554340 and 22.3189457912 for Fang and Oosterlee's T = 1 and T = 10 cases
+(published: 5.785155450 and 22.318945791475), matches NAG's 7.2743 with r = 2.5%, and
+prices 1000 strikes in 16.5 ms. COS also agrees with Lewis to 1e-9 at N = 2048 for
+four parameter sets, including rho = -0.95 and xi = 1. A 100k-path Euler simulation
+lands within four standard errors. As xi goes to zero the price tends to
+Black-Scholes at the average variance, and the gap halves each time xi does.
+
+**Heston on SPY.** `heston.calibrate` fits (v0, kappa, theta, xi, rho) to every
+expiry at once by bounded least squares on the vol error, again weighted by one over
+the spread, using only quotes between 5 and 95 delta. Model vols come from COS prices
+of the out-of-the-money option, inverted with the same normalized solver as `iv`. On
+the 2026-10-22 close it takes 2.1 seconds and gives v0 = 0.0276, kappa = 3.55,
+theta = 0.0505, xi = 1.48 and rho = -0.67. That makes 2 kappa theta - xi^2 = -1.83,
+far from the Feller condition, which is usual for an index. On an earlier snapshot
+the same day, five different starting points ended within 0.02% of the same cost,
+with kappa between 3.74 and 3.79 and xi moving with it: the flat valley Heston fits
+are known for. Inside the band the per-expiry error is 0.17 to 0.87 vol points.
+Outside it the model gives up. At the lowest 8-day strike, 31% below the forward,
+it has 42% vol where the market has 83%. One diffusive variance factor can't build
+that much skew in a week, which is the usual argument for jumps or rough
+volatility. On
+synthetic Heston smiles the calibration recovers the parameters to 1e-4, and still
+does with every vol outside the band halved.
+
+![Heston on SPY](docs/spy_heston.png)
 
 ## Data
 
