@@ -7,6 +7,8 @@ from numpy.typing import ArrayLike
 from scipy.integrate import quad
 from scipy.interpolate import CubicSpline
 
+from vollab.bs import payoff_sign
+
 CharFn = Callable[[np.ndarray], np.ndarray]
 
 
@@ -19,7 +21,7 @@ def bs_cf(sigma: float, T: float) -> CharFn:
 
 
 def _from_call(call, F, K, D, kind):
-    return call if kind == "call" else call - D * (F - K)
+    return call if payoff_sign(kind) > 0 else call - D * (F - K)
 
 
 def lewis(cf: CharFn, F: float, K: ArrayLike, D: float = 1.0, kind: str = "call") -> np.ndarray:
@@ -70,7 +72,7 @@ def cos(
         psi = np.where(u > 0, np.sin(ud) / u, span)
     V = np.where(span > 0, 2.0 / (b - a) * K[:, None] * (psi - chi), 0.0)
     put = D * (V @ terms)
-    return put if kind == "put" else put + D * (F - K)
+    return put if payoff_sign(kind) < 0 else put + D * (F - K)
 
 
 def carr_madan(

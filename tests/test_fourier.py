@@ -11,8 +11,8 @@ def black(K, kind):
     return D * bs.price(F, K, T, 0.0, SIGMA, kind=kind)
 
 
-def bs_interval(L=12.0):
-    return fourier.cos_interval(-0.5 * SIGMA**2 * T, SIGMA**2 * T, L=L)
+def bs_interval():
+    return fourier.cos_interval(-0.5 * SIGMA**2 * T, SIGMA**2 * T)
 
 
 def test_bs_cf_is_a_martingale_density():
@@ -65,3 +65,11 @@ def test_put_call_parity_for_every_method():
         lambda kind: fourier.carr_madan(cf, F, K, D, kind),
     ):
         np.testing.assert_allclose(price("call") - price("put"), D * (F - K), atol=1e-11)
+
+
+def test_unknown_kind_is_rejected():
+    cf = fourier.bs_cf(SIGMA, T)
+    with pytest.raises(ValueError):
+        fourier.cos(cf, F, K, bs_interval(), D, "Call")
+    with pytest.raises(ValueError):
+        fourier.carr_madan(cf, F, K, D, "straddle")

@@ -111,10 +111,8 @@ def weighted_rmse(s: Smile, w) -> float:
 def fit(smiles: list[Smile], fits: list[svi.SVI] | None = None) -> ESSVI:
     start = from_ssvi(ssvi.fit(smiles, fits))
     T = start.T
-    by_T = sorted(smiles, key=lambda s: s.T)
-
     data = []
-    for s in by_T:
+    for s in sorted(smiles, key=lambda s: s.T):
         wt = vol_weights(s)
         ok = np.isfinite(wt) & np.isfinite(s.iv)
         data.append((s.k[ok], s.iv[ok], np.sqrt(wt[ok] / wt[ok].sum()), s.T))
