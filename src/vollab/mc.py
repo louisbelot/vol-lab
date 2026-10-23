@@ -16,7 +16,7 @@ class MCResult(NamedTuple):
     n: int
 
 
-def _estimate(y: np.ndarray, x: np.ndarray | None = None, x_mean: float = 0.0) -> MCResult:
+def estimate(y: np.ndarray, x: np.ndarray | None = None, x_mean: float = 0.0) -> MCResult:
     if x is not None:
         xc = x - x.mean()
         b = np.dot(xc, y - y.mean()) / np.dot(xc, xc)
@@ -55,8 +55,8 @@ def european(
         y2, x2 = sample(-z)
         y, x = 0.5 * (y + y2), 0.5 * (x + x2)
     if control:
-        return _estimate(y, x, S * np.exp(-q * T))
-    return _estimate(y)
+        return estimate(y, x, S * np.exp(-q * T))
+    return estimate(y)
 
 
 def geometric_asian(
@@ -115,6 +115,6 @@ def arithmetic_asian(
 
     y = (disc * np.maximum(w * (arith - K), 0.0)).mean(axis=0)
     if not control:
-        return _estimate(y)
+        return estimate(y)
     x = (disc * np.maximum(w * (geo - K), 0.0)).mean(axis=0)
-    return _estimate(y, x, geometric_asian(S, K, T, r, sigma, q, kind, n_fix))
+    return estimate(y, x, geometric_asian(S, K, T, r, sigma, q, kind, n_fix))
