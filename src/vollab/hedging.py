@@ -25,6 +25,10 @@ def gbm(
     return S0 * np.exp(x)
 
 
+def leland_vol(sigma: float, cost: float, dt: float, side: float = -1.0) -> float:
+    return sigma * np.sqrt(1.0 - side * 2.0 * cost * np.sqrt(2.0 / np.pi) / (sigma * np.sqrt(dt)))
+
+
 def hedge(
     S: np.ndarray,
     K: float,

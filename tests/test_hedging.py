@@ -66,3 +66,25 @@ def test_costs_come_off_the_pnl():
     paid = hedging.hedge(S, K, T, 0.01, 0.2, side=-1.0, cost=0.001)
     np.testing.assert_allclose(paid.pnl, free.pnl - paid.cost, atol=1e-12)
     assert np.all(free.cost == 0.0) and np.all(paid.cost > 0.0)
+
+
+def test_leland_vol():
+    assert hedging.leland_vol(0.2, 0.0, 0.01) == 0.2
+    short = hedging.leland_vol(0.2, 0.001, 1 / 252)
+    long = hedging.leland_vol(0.2, 0.001, 1 / 252, side=1.0)
+    lel = 2 * 0.001 * np.sqrt(2 / np.pi) / (0.2 * np.sqrt(1 / 252))
+    assert short**2 == pytest.approx(0.04 * (1 + lel))
+    assert long**2 == pytest.approx(0.04 * (1 - lel))
+
+
+@pytest.mark.parametrize("cost", [0.0005, 0.002])
+def test_leland_vol_pays_for_the_rebalancing(cost):
+    n, dt = 252, T / 252
+    S = hedging.gbm(S0, 0.0, 0.2, T, n, 20_000, seed=7)
+    naive = hedging.hedge(S, K, T, 0.0, 0.2, side=-1.0, cost=cost)
+    sigma = hedging.leland_vol(0.2, cost, dt)
+    h = hedging.hedge(S, K, T, 0.0, sigma, side=-1.0, cost=cost)
+    setup = cost * S0 * bs.greeks(S0, K, T, 0.0, sigma).delta
+    se = h.pnl.std() / np.sqrt(len(h.pnl))
+    assert naive.pnl.mean() < -50 * se
+    assert h.pnl.mean() + setup == pytest.approx(0.0, abs=4 * se)
