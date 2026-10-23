@@ -241,3 +241,82 @@ Design notes and things that went wrong:
 
 Next: Heston Monte Carlo with Andersen's QE scheme, checked against the COS
 prices from today, then SABR.
+
+## 2026-10-23: Heston QE Monte Carlo and SABR
+
+Two models today. Heston gets a simulator that is unbiased at realistic step
+sizes, checked against Andersen's own tables. Then SABR, with Hagan's and Obloj's
+formulas, checked against QuantLib and two numerical references, and fitted to SPY.
+
+Built:
+
+- `heston_mc.py`: Andersen's QE scheme for the variance (quadratic branch for
+  psi <= 1.5, exponential with a mass at zero above), the log-price step from the
+  exact integral relation with trapezoid weights, the martingale correction, and
+  full-truncation Euler for comparison. `terminal` returns S_T and v_T, `european`
+  prices one strike with optional antithetic pairs and the forward as a control.
+- `sabr.py`: `SABR.vol` with `formula="hagan"` or `"obloj"`, a stable z / x(z),
+  `alpha_from_atm` (the cubic for alpha given the ATM vol) and `calibrate`.
+- `Heston.price` now picks N itself unless told: it doubles from 128 until two
+  passes agree to 1e-11 F.
+- `mc._estimate` became `mc.estimate` so other modules can share it.
+- `examples/heston_qe.py` and `examples/spy_sabr.py`, three charts.
+
+Checks (all measured today):
+
+- QE on Andersen's case I with a yearly step, 1M paths: bias -1.033 (paper -1.022),
+  QE-M -0.245 (paper -0.233), Euler -6.362 (paper -6.394), all three strikes within
+  four combined standard errors. Down to 1/32 the table matches his to within noise
+  except Euler at 1/32 (-0.280 against -0.243, 1.9 combined standard errors).
+- QE converges to the COS price within four standard errors for all three of
+  Andersen's cases at four steps a year, 200k paths. Euler's bias halves when the
+  step does (ratio 1.7 to 2.2 between 40 and 80 steps).
+- The repo's tests passed with four different seeds for every Monte Carlo test.
+- SABR: Hagan equals QuantLib 1.44's `sabrVolatility` to 1e-13. Against a
+  conditional Black-Scholes mixing simulation for beta = 1 (nu = 0.3, T = 1): within
+  7 bp from 67% to 135% of the forward, 1 bp at the money. Against QuantLib's
+  finite-difference SABR engine for beta = 1/2 (grid 800 x 1600 x 200, converged to
+  1e-4): 1.1 bp at the money, 14 bp at 60% of the forward.
+- SPY, 2026-10-23 02:06 UTC: 56 SABR fits in 0.6 s. rho between -0.60 and -0.71,
+  nu sqrt(T) between 0.83 and 1.01. Weighted vol RMSE 0.05 to 0.50 past one month,
+  1.0 to 1.5 on the weeklies (SVI: 0.2 to 0.3).
+
+Design notes and things that went wrong:
+
+- The QE variance step uses one uniform per path: inverted directly in the
+  exponential branch, through `ndtri` in the quadratic one. That keeps antithetic
+  pairs simple (U and 1 - U). `ndtri` is most of why a QE step costs 1.8 Euler steps
+  in numpy, where Andersen measured close to 1 in compiled code.
+- Antithetic pairs only took about 10% off the standard error on these cases. The
+  payoff is far from linear in the uniforms. The forward as a control variate does
+  4x on deep in-the-money calls, and with it put-call parity holds exactly, because
+  the regression coefficients for the call and the put differ by exactly one.
+- My first test expected antithetic sampling to cut the error by 20%. It doesn't,
+  so the test now asks for a smaller gain and leans on the control variate.
+- While checking QE against COS I found the old default N = 512 was 0.08 off on case
+  I. The Fang-Oosterlee interval with the c4 term is +-43 in log space there, and the
+  cosine series needs 4096 terms. Doubling N until the price stops moving costs 3.5x
+  on short maturities (57 ms for 1000 strikes) and is right on long ones. The
+  calibration still passes N = 256 explicitly.
+- Andersen defines bias as exact minus Monte Carlo. I had it the other way round at
+  first and spent a minute thinking every sign in his table was flipped.
+- The Obloj leading term, nu ln(F/K) / x(zeta), is 0/0 at the money and has a
+  1/(1 - beta) at beta = 1. Rewriting the integral as K^(1 - beta) expm1(u) / u with
+  u = (1 - beta) ln(F/K) removes both. The textbook x(z) loses digits when z is far
+  below rho and rho is near 1; the reciprocal form fixes it, and a test
+  differentiates x numerically against 1 / sqrt(1 - 2 rho z + z^2) out to |z| = 50.
+- The first calibration took the ATM vol by linear interpolation, which misses the
+  smile's curvature: alpha came out 6e-4 off on a synthetic smile. A quadratic
+  through the three nearest strikes brings that to 1e-4. The remaining error is the
+  cubic term on a grid spaced 0.024 in log strike; real SPY strikes are closer.
+- Obloj was not better than Hagan against the finite-difference prices (15 bp
+  against 14 at 60%). His correction is about the short-maturity limit and helps
+  most at small T and far strikes, which is not where I could get a converged FD
+  reference.
+- SABR with beta = 1 fits the weeklies much better than Heston did (75% vol at the
+  lowest 8-day strike, against Heston's 42% and the market's 83%), but it still
+  falls short.
+
+Next: the Hagan density problem in practice (arbitrage-free SABR via its PDE, or at
+least a check that flags negative density on fitted smiles), then interactive 3D
+surface plots and the first delta-hedging simulator.
