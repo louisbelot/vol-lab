@@ -358,9 +358,9 @@ Checks (all measured today):
 - SPY, 2026-10-23 20:00 UTC: no negative Hagan density on any of 27 expiries, beta 1
   or 1/2.
 - Hedging: mean P&L equals V(sigma_r) - V(sigma_i) when the drift is r (1.992 against
-  1.982, within 2 standard errors); the P&L tracks the gamma P&L with correlation
+  1.982, within one standard error); the P&L tracks the gamma P&L with correlation
   0.9955 at daily rebalancing; the hedging error matches Derman and Kamal's
-  sqrt(pi/4) vega sigma / sqrt(N) to 1.6% at daily and 1.4% at four times a day;
+  sqrt(pi/4) vega sigma / sqrt(N) to 1.6% at daily and 1.0% at four times a day;
   call and put hedges give the same P&L to 1e-13 on every path. The tests pass with
   three other seed sets.
 - Leland: at a 10 bp cost, selling at 20% and hedging daily loses 0.555 on average.
