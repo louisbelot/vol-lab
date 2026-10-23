@@ -271,7 +271,7 @@ Checks (all measured today):
 - QE converges to the COS price within four standard errors for all three of
   Andersen's cases at four steps a year, 200k paths. Euler's bias halves when the
   step does (ratio 1.7 to 2.2 between 40 and 80 steps).
-- The repo's tests passed with four different seeds for every Monte Carlo test.
+- The QE tests also pass with three other seeds.
 - SABR: Hagan equals QuantLib 1.44's `sabrVolatility` to 1e-13. Against a
   conditional Black-Scholes mixing simulation for beta = 1 (nu = 0.3, T = 1): within
   7 bp from 67% to 135% of the forward, 1 bp at the money. Against QuantLib's
@@ -296,7 +296,7 @@ Design notes and things that went wrong:
 - While checking QE against COS I found the old default N = 512 was 0.08 off on case
   I. The Fang-Oosterlee interval with the c4 term is +-43 in log space there, and the
   cosine series needs 4096 terms. Doubling N until the price stops moving costs 3.5x
-  on short maturities (57 ms for 1000 strikes) and is right on long ones. The
+  at T = 1 (57 ms for 1000 strikes) and is right on long maturities. The
   calibration still passes N = 256 explicitly.
 - Andersen defines bias as exact minus Monte Carlo. I had it the other way round at
   first and spent a minute thinking every sign in his table was flipped.
