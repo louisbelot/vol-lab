@@ -7,7 +7,9 @@ quotes: de-Americanized with a tree, fitted with arbitrage-free SVI per expiry, 
 and eSSVI surfaces, and turned into Dupire local vol. Heston is priced through its
 characteristic function (COS, Carr-Madan and Lewis), calibrated to the same
 quotes, and simulated with Andersen's QE scheme. SABR is fitted per expiry with
-Hagan's and Obloj's formulas. Hedging simulators come next.
+Hagan's and Obloj's formulas, and through Hagan's arbitrage-free density PDE where
+the formulas break. A delta-hedging simulator checks the gamma P&L identity, Derman
+and Kamal's hedging error and Leland's transaction-cost vol.
 
 ![SPY smiles](docs/spy_smile.png)
 
@@ -106,10 +108,30 @@ p.vol(100.0, [80.0, 100.0, 125.0], T=1.0)  # Hagan, or formula="obloj"
 sabr.calibrate(smiles[0], beta=1.0)  # (rho, nu) by least squares, alpha from the ATM vol
 ```
 
+Arbitrage-free SABR and delta hedging:
+
+```python
+from vollab import hedging, sabr_pde
+
+p = SABR(alpha=0.026, beta=0.5, rho=-0.1, nu=0.4)
+sabr.arbitrage_strike(p, 0.0488, T=10.0)  # Hagan's density is negative below this strike
+# 0.008994766545912794
+d = sabr_pde.solve(p, 0.0488, T=10.0)  # density on 400 nodes, mass absorbed at F = 0
+d.m[0]  # 0.04431070265055113
+d.vol([0.005, 0.0488, 0.1])  # array([0.3972691 , 0.13107409, 0.16007343])
+p.vol(0.0488, [0.005, 0.0488, 0.1], T=10.0)  # array([0.46082521, 0.13263115, 0.17263872])
+
+S = hedging.gbm(100.0, 0.05, 0.25, T=1.0, n_steps=252, n_paths=10_000, seed=1)
+h = hedging.hedge(S, K=100.0, T=1.0, r=0.0, sigma_price=0.2)  # long call bought at 20% vol
+h.pnl.mean(), h.pnl.std()  # (1.9866865190018064, 0.9955183867024189)
+hedging.leland_vol(0.2, cost=0.001, dt=1 / 252)  # 0.21228850627100307, for a short option
+```
+
 `python examples/spy_smile.py`, `python examples/convergence.py`,
 `python examples/spy_svi.py`, `python examples/spy_essvi.py`,
 `python examples/spy_heston.py`, `python examples/heston_qe.py` and
-`python examples/spy_sabr.py` redraw the charts. The SPY ones take 50 to 80 seconds
+`python examples/spy_sabr.py`, `python examples/sabr_arbfree.py` and
+`python examples/delta_hedging.py` redraw the charts. The SPY ones take 50 to 80 seconds
 each, most of it de-Americanizing 5,000 strikes three times (bid, mid, ask).
 
 ## Notes
@@ -399,8 +421,8 @@ there (15 bp).
 Both formulas share a known flaw. With F = 4.88%, alpha = 0.026, beta = 1/2,
 rho = -0.1, nu = 0.4 and T = 10 (a rates-like smile), the density implied by the vols
 (second difference of call prices) goes negative for strikes below about 0.9%, down
-to -41 for Hagan and -111 for Obloj. Hagan's 2014 arbitrage-free SABR fixes that by
-solving a PDE for the density instead.
+to -41 for Hagan and -111 for Obloj. `sabr.arbitrage_strike` finds the highest strike
+below the forward where that happens. The fix comes after the SPY charts.
 
 `sabr.calibrate` fixes beta, takes the ATM vol from a quadratic through the three
 nearest strikes, and solves the cubic in alpha that makes the model hit it (West's
@@ -420,6 +442,101 @@ nu sqrt(T) drift with maturity instead of staying flat, so beta = 1 is the defau
 ![SABR on SPY](docs/spy_sabr.png)
 
 ![SABR parameters](docs/spy_sabr_terms.png)
+
+**Arbitrage-free SABR.** Hagan, Kumar, Lesniewski and Woodward (2014) write down a
+one-dimensional forward equation whose solution matches the SABR expansion to the
+order the formula is good for, but is a genuine density:
+
+```
+dQ/dT = d^2/dF^2 ( 1/2 D(F)^2 E(T, F) Q )
+z = (F^(1 - beta) - f^(1 - beta)) / (1 - beta)
+D(F) = sqrt(alpha^2 + 2 alpha rho nu z + nu^2 z^2) F^beta
+E(T, F) = exp(rho nu alpha Gamma(F) T),  Gamma(F) = (F^beta - f^beta) / (F - f)
+```
+
+with absorbing boundaries that collect probability mass at F = 0 and at the top of
+the grid. The E term is what lines up the ATM vol: at F = f, sqrt(E) averaged over
+time gives the rho beta nu alpha T / 4 term in Hagan's formula. The grid is uniform
+in y = int dz / sqrt(alpha^2 + 2 alpha rho nu z + nu^2 z^2), in which the forward has
+roughly unit local vol, and z(y) has a closed form,
+(alpha / nu)(sinh(nu y) + rho (cosh(nu y) - 1)). For beta < 1 the left edge is the y
+of F = 0 when that lies within five standard deviations.
+
+`sabr_pde.solve` discretizes in finite-volume form: each node carries the mass of
+its cell and the flux between cells is the difference of M Q over the gap. The
+matrix is tridiagonal with the two boundary masses as extra unknowns, and its
+columns sum to zero against both (1, w_j, 1) and (F_0, w_j F_j, F_n), so any linear
+time step conserves total mass and the forward exactly: both come out at 1e-14 on
+every test case, T = 10 included. Time stepping is TR-BDF2 (a trapezoid stage to
+t + 0.59 dt, then BDF2), which Le Floc'h and Kennedy single out for this problem.
+Plain Crank-Nicolson rings on the initial delta: with 10 steps over 10 years it
+leaves node masses as low as -0.2, where TR-BDF2 stays positive at every step count
+I tried. The delta is split between the two nodes around f so that mass and mean
+are exact from the start. Calls are sums over the node masses, so prices are convex
+and decreasing by construction, and linear between nodes. On a lognormal case that
+interpolation costs under 0.1 bp of vol at 800 nodes.
+
+Checks: with nu = 0 the equation is CEV with absorption, which has a closed form
+(non-central chi-square, Schroder 1989). Prices converge to it at second order
+(error 1.4e-4, 3.5e-5, 8.6e-6 of the forward at 100, 200, 400 nodes), and the mass
+absorbed at zero converges to the incomplete gamma formula, 0.209612 against
+0.209611 at T = 8. With beta = 1 and nu = 0 it is Black-Scholes to 0.07 bp. At
+T = 0.5 it agrees with Hagan's formula to 0.14 bp at the money and 1.7 bp one
+standard deviation out. The 400 x 100 solve takes 10 ms.
+
+![Arbitrage-free SABR](docs/sabr_arbfree.png)
+
+On the rates-like example above, Hagan's density reaches -65 near zero and the PDE
+density stays positive, with 4.4% of the mass absorbed at F = 0. Neither is exact
+SABR, so the green points are a direct simulation (Euler for F with absorption,
+exact lognormal steps for sigma, 2000 steps, 200k paths). At 10% of the forward the
+simulation gives 37.7% vol, the PDE 40.0% and Hagan 46.4%; at the money 12.5%, 13.1%
+and 13.3%. The PDE is closer at every strike, but both sit above the simulation:
+nu sqrt(T) = 1.26 is far outside where the expansion is accurate, and the
+simulation absorbs less mass (3.0%). With alpha = 0.0873, beta = 0.7, rho = -0.48,
+nu = 0.47, f = 3.25% the picture is the same: simulation 21.5% at the money, PDE
+24.3%, Hagan 25.1%.
+
+On the 2026-10-23 20:00 UTC SPY fits, none of the 27 expiries has a negative Hagan
+density within six standard deviations below the forward, with beta = 1 or 1/2. The
+problem needs a forward that is close to zero relative to its vol, as with low
+rates. An equity forward sits many standard deviations above zero.
+
+**Delta hedging.** `hedging.hedge` buys (or sells) an option at one vol, holds
+-delta shares computed at a hedge vol, rebalances at every step of the given paths,
+finances everything at r and charges a proportional cost on each trade (the initial
+hedge included, the final unwind not). It returns the discounted P&L per path, the
+cost paid, and the gamma P&L, the sum of 1/2 gamma S^2 (R^2 - sigma_h^2 dt) with R
+the discounted return over each step.
+
+![Delta hedging](docs/delta_hedging.png)
+
+Four results come out of it, each one a test:
+
+- If the stock drifts at r, the hedge gains have mean zero step by step, so the
+  mean P&L of an option bought at sigma_i and hedged at sigma_i is exactly
+  V(sigma_r) - V(sigma_i) at any rebalancing frequency. Bought at 20% with 25%
+  realized: 1.992 simulated against 1.982.
+- Path by path, the P&L is the gamma P&L: correlation 0.9955 with daily
+  rebalancing (right panel). Hedging at the implied vol makes the P&L depend on
+  where the gamma was when the variance arrived. Hedging at the realized vol locks
+  in V(sigma_r) - V(sigma_i) up to discretization noise (sd 0.55 against 0.99 on the
+  same paths).
+- Hedged at the true vol, the P&L sd of an at-the-money option is about
+  sqrt(pi/4) vega sigma / sqrt(N) (Derman and Kamal). The error is a sum of
+  1/2 gamma S^2 sigma^2 (Z^2 - 1) dt terms with variance
+  (dt / 2) int E[(gamma S^2 sigma^2)^2] dt. For an ATM option the integral is
+  S^2 sigma^2 / 4 (the time integral is int dt / sqrt(T^2 - t^2) = pi/2), so the sd
+  is S sigma sqrt(T / 8N), which is the formula since vega = S sqrt(T / 2 pi). Simulated against formula: 0.950 and
+  0.976 weekly, 0.436 and 0.443 daily, 0.219 and 0.222 four times a day. It is an
+  asymptotic result and runs 4% high with monthly rebalancing.
+- With a cost of c per unit of value traded, the expected cost per step is
+  c S E|d delta| = c gamma S^2 sigma sqrt(dt) sqrt(2/pi), the same order as a gamma
+  P&L term. Leland folds it into the vol: sigma_L^2 = sigma^2 (1 + 2 c sqrt(2/pi) /
+  (sigma sqrt(dt))) for a short option. Selling an ATM call at 20% and hedging daily
+  at c = 10 bp loses 0.555 on average. Selling and hedging at Leland's 21.23% loses
+  0.053, and 0.054 of that is the cost of buying the initial delta, which Leland's
+  argument leaves out.
 
 ## Data
 
