@@ -1,0 +1,122 @@
+import numpy as np
+import pytest
+from scipy.stats import ncx2
+
+from vollab import heston_mc as hm
+from vollab.heston import Heston
+from vollab.mc import estimate
+
+CASES = {
+    "I": (Heston(v0=0.04, kappa=0.5, theta=0.04, xi=1.0, rho=-0.9), 10.0),
+    "II": (Heston(v0=0.04, kappa=0.3, theta=0.04, xi=0.9, rho=-0.5), 15.0),
+    "III": (Heston(v0=0.09, kappa=1.0, theta=0.09, xi=1.0, rho=-0.3), 5.0),
+}
+STRIKES = np.array([70.0, 100.0, 140.0])
+
+ANDERSEN_CASE_I_DT_1 = {
+    ("euler", False): ([-3.955, -6.394, -4.273], [0.038, 0.029, 0.019]),
+    ("qe", False): ([-0.853, -1.022, 0.077], [0.023, 0.013, 0.002]),
+    ("qe", True): ([-0.114, -0.233, 0.086], [0.022, 0.013, 0.002]),
+}
+
+
+def calls(ST, K):
+    return [estimate(np.maximum(ST - k, 0.0)) for k in K]
+
+
+@pytest.mark.parametrize("v", [0.001, 0.04, 0.3])
+@pytest.mark.parametrize("dt", [0.01, 0.5, 2.0])
+def test_variance_moments_match_noncentral_chi_square(v, dt):
+    h = CASES["I"][0]
+    e = np.exp(-h.kappa * dt)
+    n = 4 * h.kappa * e / (h.xi**2 * (1 - e))
+    exact = ncx2(4 * h.kappa * h.theta / h.xi**2, v * n, scale=e / n)
+    m, s2 = hm.variance_moments(h, np.array([v]), dt)
+    assert m[0] == pytest.approx(exact.mean(), rel=1e-12)
+    assert s2[0] == pytest.approx(exact.var(), rel=1e-10)
+
+
+@pytest.mark.parametrize("v, dt", [(0.04, 0.05), (0.002, 0.5)])
+def test_qe_sample_has_the_exact_mean_and_variance(v, dt):
+    h = CASES["I"][0]
+    n = 400_000
+    m, s2 = hm.variance_moments(h, np.array([v]), dt)
+    psi = s2[0] / m[0] ** 2
+    rng = np.random.default_rng(3)
+    out, _ = hm.qe_variance(h, np.full(n, v), dt, rng.random(n))
+    assert (psi <= 1.5) == (v == 0.04)
+    assert abs(out.mean() - m[0]) < 4 * out.std() / np.sqrt(n)
+    assert out.var() == pytest.approx(s2[0], rel=0.03)
+    assert out.min() >= 0.0
+
+
+def test_reproduces_andersen_table_2():
+    h, T = CASES["I"]
+    exact = h.price(100.0, STRIKES, T, N=4096)
+    for (scheme, mart), (bias, se) in ANDERSEN_CASE_I_DT_1.items():
+        ST, _ = hm.terminal(h, 100.0, T, 10, 1_000_000, scheme, mart, seed=1)
+        for r, c, b, s in zip(calls(ST, STRIKES), exact, bias, se, strict=True):
+            assert abs((c - r.price) - b) < 4 * np.hypot(r.stderr, s)
+
+
+@pytest.mark.parametrize("case", CASES)
+def test_qe_converges_to_the_cos_price(case):
+    h, T = CASES[case]
+    exact = h.price(100.0, STRIKES, T, N=4096)
+    ST, _ = hm.terminal(h, 100.0, T, round(4 * T), 200_000, seed=7)
+    for r, c in zip(calls(ST, STRIKES), exact, strict=True):
+        assert abs(r.price - c) < 4 * r.stderr
+
+
+def test_euler_bias_is_first_order():
+    h, T = CASES["I"]
+    exact = h.price(100.0, 100.0, T)[0]
+    bias = []
+    for n_steps in (40, 80):
+        ST, _ = hm.terminal(h, 100.0, T, n_steps, 200_000, "euler", seed=5)
+        bias.append(calls(ST, [100.0])[0].price - exact)
+    assert 1.7 < bias[0] / bias[1] < 2.2
+
+
+def test_martingale_correction_keeps_the_forward():
+    h, T = CASES["I"]
+    plain, _ = hm.terminal(h, 100.0, T, 10, 400_000, martingale=False, seed=2)
+    fixed, _ = hm.terminal(h, 100.0, T, 10, 400_000, seed=2)
+    se = fixed.std() / np.sqrt(len(fixed))
+    assert abs(fixed.mean() - 100.0) < 4 * se
+    assert plain.mean() - 100.0 > 6 * se
+
+
+def test_control_variate_makes_parity_exact():
+    h, T = CASES["III"]
+    D, K = 0.97, 90.0
+    args = dict(D=D, n_steps=10, n_paths=20_000, control=True, seed=4)
+    call = hm.european(h, 100.0, K, T, kind="call", **args)
+    put = hm.european(h, 100.0, K, T, kind="put", **args)
+    assert call.price - put.price == pytest.approx(D * (100.0 - K), abs=1e-9)
+
+
+def test_antithetic_and_control_shrink_the_error():
+    h, T = CASES["III"]
+    args = dict(n_steps=10, n_paths=100_000, seed=8)
+    plain = hm.european(h, 100.0, 70.0, T, **args)
+    anti = hm.european(h, 100.0, 70.0, T, antithetic=True, **args)
+    cv = hm.european(h, 100.0, 70.0, T, control=True, **args)
+    assert anti.n == 50_000
+    assert anti.stderr < 0.95 * plain.stderr
+    assert cv.stderr < 0.3 * plain.stderr
+    assert abs(cv.price - plain.price) < 4 * plain.stderr
+
+
+def test_variance_never_goes_negative_under_qe():
+    h, T = CASES["I"]
+    _, v = hm.terminal(h, 100.0, T, 10, 50_000, seed=6)
+    assert v.min() >= 0.0
+    assert np.mean(v == 0.0) > 0.05
+
+
+def test_correction_undefined_for_extreme_positive_rho():
+    h = Heston(v0=0.04, kappa=4.0, theta=0.04, xi=4.0, rho=0.9)
+    with pytest.raises(ValueError, match="martingale"):
+        hm.terminal(h, 100.0, 4.0, 1, 1000, seed=0)
+    hm.terminal(h, 100.0, 4.0, 16, 1000, seed=0)
