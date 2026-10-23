@@ -40,7 +40,10 @@ class Density:
 
     def put(self, K: ArrayLike) -> np.ndarray:
         K = np.asarray(K, dtype=float)
-        return self.call(K) - self.forward + K * self.mass
+        head_m = np.append(0.0, np.cumsum(self.m))
+        head_mf = np.append(0.0, np.cumsum(self.m * self.F))
+        i = np.searchsorted(self.F, K, side="right")
+        return K * head_m[i] - head_mf[i]
 
     def vol(self, K: ArrayLike) -> np.ndarray:
         K = np.asarray(K, dtype=float)
