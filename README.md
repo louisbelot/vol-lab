@@ -5,8 +5,9 @@ implied-vol solver, binomial and trinomial trees, a Crank-Nicolson PDE solver,
 Monte Carlo with variance reduction, and implied-vol surfaces built from live SPY
 quotes: de-Americanized with a tree, fitted with arbitrage-free SVI per expiry, SSVI
 and eSSVI surfaces, and turned into Dupire local vol. Heston is priced through its
-characteristic function (COS, Carr-Madan and Lewis) and calibrated to the same
-quotes. SABR, Heston Monte Carlo and hedging simulators come next.
+characteristic function (COS, Carr-Madan and Lewis), calibrated to the same
+quotes, and simulated with Andersen's QE scheme. SABR is fitted per expiry with
+Hagan's and Obloj's formulas. Hedging simulators come next.
 
 ![SPY smiles](docs/spy_smile.png)
 
@@ -87,9 +88,28 @@ heston.model_vols(h, 100.0, [90.0, 100.0, 110.0], T=1.0)
 heston.calibrate(smiles)  # one Heston for every expiry, fitted between 5 and 95 delta
 ```
 
+Heston Monte Carlo and SABR:
+
+```python
+from vollab import heston_mc, sabr
+from vollab.sabr import SABR
+
+h = Heston(v0=0.04, kappa=0.5, theta=0.04, xi=1.0, rho=-0.9)  # Andersen's case I
+h.price(100.0, 100.0, T=10.0)  # array([13.08467013])
+heston_mc.european(h, 100.0, 100.0, T=10.0, n_steps=40, n_paths=200_000, seed=1, control=True)
+# MCResult(price=13.08757900825045, stderr=0.019169523780282277, n=200000)
+ST, vT = heston_mc.terminal(h, 100.0, T=10.0, n_steps=40, n_paths=200_000)  # QE-M
+
+p = SABR(alpha=0.2, beta=1.0, rho=-0.5, nu=0.6)
+p.vol(100.0, [80.0, 100.0, 125.0], T=1.0)  # Hagan, or formula="obloj"
+# array([0.24020629, 0.20075   , 0.18069712])
+sabr.calibrate(smiles[0], beta=1.0)  # (rho, nu) by least squares, alpha from the ATM vol
+```
+
 `python examples/spy_smile.py`, `python examples/convergence.py`,
-`python examples/spy_svi.py`, `python examples/spy_essvi.py` and
-`python examples/spy_heston.py` redraw the charts. The SPY ones take 50 to 80 seconds
+`python examples/spy_svi.py`, `python examples/spy_essvi.py`,
+`python examples/spy_heston.py`, `python examples/heston_qe.py` and
+`python examples/spy_sabr.py` redraw the charts. The SPY ones take 50 to 80 seconds
 each, most of it de-Americanizing 5,000 strikes three times (bid, mid, ask).
 
 ## Notes
@@ -275,10 +295,13 @@ variance and M the martingale part of X, because the expression I first copied w
 negative for some parameters. The tests check c1 and c2 against finite differences
 of log cf. c4 comes from a fourth difference of log cf. It matters: without it the
 range at T = 1 is about +-2.1, too narrow for Heston's exponential left tail, and the
-ATM price is off by 4e-5 no matter how large N gets. With it, `Heston.price` (N = 512)
-gives 5.7851554340 and 22.3189457912 for Fang and Oosterlee's T = 1 and T = 10 cases
-(published: 5.785155450 and 22.318945791475), matches NAG's 7.2743 with r = 2.5%, and
-prices 1000 strikes in 16.5 ms. COS also agrees with Lewis to 1e-9 at N = 2048 for
+ATM price is off by 4e-5 no matter how large N gets. With it, `Heston.price` gives
+5.7851554340 and 22.3189457912 for Fang and Oosterlee's T = 1 and T = 10 cases
+(published: 5.785155450 and 22.318945791475) and matches NAG's 7.2743 with r = 2.5%.
+The same rule makes the range very wide for long, high vol-of-vol cases: +-43 in log
+space for Andersen's case I below, where N = 512 is 0.08 off and N = 2048 still
+1.5e-5 off. So unless N is given, `price` doubles it from 128 until two passes agree
+to 1e-11 F. 1000 strikes at T = 1 take 57 ms that way, 16 ms with N = 512 fixed. COS also agrees with Lewis to 1e-9 at N = 2048 for
 four parameter sets, including rho = -0.95 and xi = 1. A 100k-path Euler simulation
 lands within four standard errors. As xi goes to zero the price tends to
 Black-Scholes at the average variance, and the gap halves each time xi does.
@@ -301,6 +324,102 @@ synthetic Heston smiles the calibration recovers the parameters to 1e-4, and sti
 does with every vol outside the band halved.
 
 ![Heston on SPY](docs/spy_heston.png)
+
+**Heston Monte Carlo.** Euler with full truncation (negative variance floored at
+zero in the drift and diffusion) is the usual baseline. Its bias is first order in
+the step and large: on Andersen's case I (kappa = 0.5, xi = 1, rho = -0.9, T = 10) a
+yearly step overprices the ATM call by 6.4 out of 13.08. The variance has an atom
+near zero and a long right tail, and a Gaussian step fits that badly. Andersen's QE
+scheme samples the next variance from a distribution that matches the exact
+conditional mean m and variance s^2 of the CIR transition (a scaled noncentral
+chi-square). When psi = s^2 / m^2 is at most 1.5 it draws a(b + Z)^2. Above that it
+uses a mass p at zero plus an exponential tail, sampled by inverting the CDF at one
+uniform. The log price follows the exact relation
+ln S_{t+dt} = ln S_t + (rho / xi)(v_{t+dt} - v_t - kappa theta dt) + ..., with the
+integrated variance replaced by the trapezoid. The martingale correction (QE-M)
+swaps the constant K0 for -ln E[exp(A v_{t+dt})] - (K1 + K3/2) v_t, which has a
+closed form in both branches, so E[S_{t+dt} | S_t] is exactly S_t. For rho > 0 that
+expectation can be infinite at large steps, and `terminal` raises instead of
+returning nonsense.
+
+The tests check m and s^2 against scipy's noncentral chi-square, check that QE
+samples hit them in both branches, and reproduce Andersen's Table 2: with a yearly
+step and 1M paths, the biases at K = 70, 100 and 140 land within four combined
+standard errors of his for Euler, QE and QE-M. `examples/heston_qe.py` reruns his
+convergence study for the ATM call:
+
+| 1/dt | Euler | QE | QE-M | Andersen's QE-M |
+|---:|---:|---:|---:|---:|
+| 1 | -6.362 | -1.033 | -0.245 | -0.233 |
+| 2 | -3.708 | -0.355 | -0.142 | -0.133 |
+| 4 | -2.031 | -0.052 | -0.006 | -0.002 |
+| 8 | -1.094 | -0.000 | 0.007 | 0.006 |
+| 16 | -0.533 | 0.006 | 0.006 | 0.005 |
+| 32 | -0.280 | 0.019 | 0.019 | -0.009 |
+
+Bias is exact minus Monte Carlo (Andersen's sign). The standard error is 0.013 for
+QE and 0.014 to 0.029 for Euler. QE-M is unbiased within the noise from four steps
+a year and plain QE from eight, while Euler at 32 steps is still 20 standard errors
+out. In numpy a QE step
+costs 1.8 Euler steps (42 s against 23 s for all six rows), mostly the `ndtri` call.
+Antithetic pairs (U and 1 - U for the variance, Z and -Z for the price) only cut the
+error by about 10% on these cases. The forward as a control variate does better, 4x
+on a deep in-the-money call, and it makes put-call parity hold exactly, which a test
+checks.
+
+![QE bias](docs/heston_qe.png)
+
+**SABR.** dF = sigma F^beta dW, dsigma = nu sigma dZ, d<W, Z> = rho dt. Hagan's 2002
+formula gives the Black vol as a leading term times
+1 + T [(1 - beta)^2 alpha^2 / (24 (FK)^(1 - beta)) + rho beta nu alpha /
+(4 (FK)^((1 - beta)/2)) + (2 - 3 rho^2) nu^2 / 24]. The leading term contains
+z / x(z), with z = (nu / alpha)(FK)^((1 - beta)/2) ln(F/K) and
+x(z) = ln((sqrt(1 - 2 rho z + z^2) + z - rho) / (1 - rho)). At the money that is
+0/0, so below |z| = 1e-7 the code uses the series 1 - rho z / 2 + (2 - 3 rho^2) z^2 / 12.
+For z well below rho with rho near 1 the log's argument cancels, and there x is
+computed as ln((1 + rho) / (sqrt(...) - z + rho)), the same number because the two
+arguments multiply to (1 + rho) / (1 - rho). Obloj (2008) replaces the leading term
+with nu ln(F/K) / x(zeta), zeta = (nu / alpha)(F^(1 - beta) - K^(1 - beta)) / (1 - beta),
+which is the correct short-maturity limit. Writing F^(1 - beta) - K^(1 - beta) as
+K^(1 - beta) expm1((1 - beta) ln(F/K)) gives one expression that holds at the money
+and at beta = 1, where it reduces to Hagan's.
+
+Hagan's vols match QuantLib's `sabrVolatility` to 1e-13 on four parameter sets,
+beta = 0 included. That checks the transcription, not the approximation, so there
+are two numerical references as well. For beta = 1, the log forward is Gaussian
+given the vol path, so a call is the average of Black-Scholes prices over simulated
+(sigma_T, integrated variance) pairs (Romano and Touzi's mixing). With the forward as
+a control, 100k paths pin vols to about 1 bp near the money. At nu = 0.3, T = 1
+Hagan is within 7 bp from 67% to 135% of the forward. At nu = 0.6 it is 6.5 bp off at
+the money and 48 bp at 67%: the formula is an expansion in nu^2 T. For beta = 1/2
+the reference is QuantLib's finite-difference SABR engine, converged to 1e-4 in price.
+Hagan is 1.1 bp off at the money and 14 bp at 60% of the forward. Obloj does no better
+there (15 bp).
+
+Both formulas share a known flaw. With F = 4.88%, alpha = 0.026, beta = 1/2,
+rho = -0.1, nu = 0.4 and T = 10 (a rates-like smile), the density implied by the vols
+(second difference of call prices) goes negative for strikes below about 0.9%, down
+to -41 for Hagan and -111 for Obloj. Hagan's 2014 arbitrage-free SABR fixes that by
+solving a PDE for the density instead.
+
+`sabr.calibrate` fixes beta, takes the ATM vol from a quadratic through the three
+nearest strikes, and solves the cubic in alpha that makes the model hit it (West's
+method), so the least squares only runs over (rho, nu), from three starting points.
+On SPY's 2026-10-23 02:06 UTC snapshot, 56 fits (28 expiries, beta = 1 and 1/2) take
+0.6 s. With beta = 1, rho sits between -0.60 and -0.71 on every expiry and nu falls
+like 1/sqrt(T): nu sqrt(T) stays between 0.83 and 1.01 from 8 days to two years
+(an expiry with only 23 strikes gives 0.74), the same square-root
+skew decay that SSVI builds in. The spread-weighted vol RMSE is 0.05 to 0.50 vol
+points past one month, close to SVI's 0.01 to 0.56 with two free parameters against
+five. On the weeklies it is 1.0 to 1.5 against SVI's 0.2 to 0.3. At the lowest 8-day
+strike, 31% below the forward, SABR has 75% vol where the market has 83% (Heston: 42%).
+Per-expiry parameters buy a lot of skew, but not all of it.
+beta = 1/2 fits the short end slightly better and the long end worse, and its rho and
+nu sqrt(T) drift with maturity instead of staying flat, so beta = 1 is the default.
+
+![SABR on SPY](docs/spy_sabr.png)
+
+![SABR parameters](docs/spy_sabr_terms.png)
 
 ## Data
 
