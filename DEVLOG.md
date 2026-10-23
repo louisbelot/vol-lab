@@ -320,3 +320,82 @@ Design notes and things that went wrong:
 Next: the Hagan density problem in practice (arbitrage-free SABR via its PDE, or at
 least a check that flags negative density on fitted smiles), then interactive 3D
 surface plots and the first delta-hedging simulator.
+
+## 2026-10-23 (evening): arbitrage-free SABR and delta hedging
+
+Two pieces. SABR gets Hagan's arbitrage-free density PDE for the cases where his
+formula implies a negative density, plus a check that finds those cases on a fitted
+smile. Then the first hedging simulator, checked against four known results.
+
+Built:
+
+- `sabr.SABR.density` (second difference of out-of-the-money prices) and
+  `sabr.arbitrage_strike`, the highest strike below the forward where it goes negative.
+- `sabr_pde.py`: the effective forward equation of Hagan, Kumar, Lesniewski and
+  Woodward on a grid uniform in the unit-vol variable y, finite volumes with the two
+  absorbed masses as unknowns, TR-BDF2 in time. `solve` returns a `Density` with
+  node masses, call and put prices and implied vols.
+- `hedging.py`: `gbm` paths, `hedge` (long or short, priced at one vol, hedged at
+  another, proportional costs, discounted P&L and the gamma P&L sum), `leland_vol`.
+- `examples/sabr_arbfree.py` and `examples/delta_hedging.py`, one chart each.
+
+Checks (all measured today):
+
+- Mass and forward are conserved to 1e-14 on five parameter sets, T = 10 included.
+  That holds by construction: the tridiagonal operator's columns sum to zero against
+  both the mass weights and the first-moment weights.
+- nu = 0 is CEV with absorption. Prices converge to Schroder's non-central chi-square
+  formula at second order (1.4e-4, 3.5e-5, 8.6e-6 of the forward at 100, 200, 400
+  nodes) and the absorbed mass to the incomplete gamma formula (0.209612 against
+  0.209611). beta = 1, nu = 0 is Black-Scholes to 0.07 bp.
+- At T = 0.5 the PDE agrees with Hagan's formula to 0.14 bp at the money and 1.7 bp
+  one standard deviation out.
+- Low-rate case (f = 4.88%, alpha 0.026, beta 1/2, rho -0.1, nu 0.4, T = 10): Hagan's
+  density is negative below K = 0.90% and reaches -65. Against a 200k-path, 2000-step
+  simulation with absorption, at 10% of the forward: simulation 37.7%, PDE 40.0%,
+  Hagan 46.4%. At the money 12.5%, 13.1%, 13.3%. The PDE absorbs 4.4% of the mass,
+  the simulation 3.0%.
+- SPY, 2026-10-23 20:00 UTC: no negative Hagan density on any of 27 expiries, beta 1
+  or 1/2.
+- Hedging: mean P&L equals V(sigma_r) - V(sigma_i) when the drift is r (1.992 against
+  1.982, within 2 standard errors); the P&L tracks the gamma P&L with correlation
+  0.9955 at daily rebalancing; the hedging error matches Derman and Kamal's
+  sqrt(pi/4) vega sigma / sqrt(N) to 1.6% at daily and 1.4% at four times a day;
+  call and put hedges give the same P&L to 1e-13 on every path. The tests pass with
+  three other seed sets.
+- Leland: at a 10 bp cost, selling at 20% and hedging daily loses 0.555 on average.
+  At Leland's 21.23% it loses 0.053, of which 0.054 is the initial hedge.
+
+Design notes and things that went wrong:
+
+- Node masses instead of a piecewise-constant density. On a grid that is not uniform
+  in F, a constant density over [F_j-1/2, F_j+1/2] has its centroid off F_j, so the
+  forward is only right to O(h^2). Point masses keep it exact, and prices that are
+  piecewise linear in K are still convex. The cost is the linear interpolation between
+  nodes, h^2 q / 8, which on the lognormal test is under 0.1 bp at 800 nodes.
+- The initial delta goes to the two nodes around f with weights that preserve both
+  mass and mean. Putting f exactly on a node would tie the grid to f; this does not.
+- I checked Crank-Nicolson before settling on TR-BDF2. With 10 time steps over 10
+  years it produces node masses down to -0.2 on all three test cases; TR-BDF2 never
+  went negative at any step count.
+- In y, the left edge for beta < 1 is y(z0) with z0 = -f^(1-beta)/(1-beta). The textbook
+  log form of y loses everything for large negative z. Multiplying by the conjugate
+  (root - u)(root + u) = alpha^2 (1 - rho^2) gives a form that is stable on both sides.
+  My first version divided by root - u inside np.where and threw a divide-by-zero
+  warning from the branch it didn't use.
+- When I tidied `grid` I wrote `lo = y0 = -hi`, which made the beta = 1 grid start at
+  F = 0. The forward was still conserved (the operator is consistent with whatever
+  grid it gets), so no conservation test caught it. The lognormal test now pins F_0.
+- I first misread a table and thought the low-rate case absorbed 4% of the mass in one
+  year. It was T = 10. The simulation is what convinced me the number is reasonable.
+- `Density.put` went through parity first and returned 6e-14 for strikes below every
+  node; summing the lower tail directly returns 0.
+- Leland's mean P&L was 10% of the naive loss at every cost level, which looked like
+  a bias in the formula. It is exactly the cost of buying the first delta: Leland
+  prices the rebalancing, not the setup.
+- Derman and Kamal is asymptotic. The test first checked it at N = 50, where the
+  simulated sd is 4% below the formula, and failed at a 3% tolerance. It now runs at
+  N = 100 and 400.
+
+Next: interactive 3D surface plots, then gamma scalping on historical SPY data and
+vega, vanna and volga hedging. Rough Bergomi after that.
