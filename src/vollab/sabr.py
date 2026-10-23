@@ -7,6 +7,7 @@ import numpy as np
 from numpy.typing import ArrayLike
 from scipy.optimize import least_squares
 
+from vollab import bs
 from vollab.surface import Smile, vol_weights
 
 Formula = Literal["hagan", "obloj"]
@@ -63,6 +64,19 @@ class SABR:
             raise ValueError(f"formula must be 'hagan' or 'obloj', got {formula!r}")
         return lead * self.correction(F, K, T)
 
+    def density(
+        self, F: float, K: ArrayLike, T: float, formula: Formula = "hagan", h: float = 1e-4
+    ) -> np.ndarray:
+        K = np.asarray(K, dtype=float)
+        put = K < F
+
+        def otm(k):
+            vol = self.vol(F, k, T, formula)
+            return np.where(put, bs.price(F, k, T, 0, vol, kind="put"), bs.price(F, k, T, 0, vol))
+
+        lo, mid, hi = (otm(k) for k in (K * (1.0 - h), K, K * (1.0 + h)))
+        return (lo - 2.0 * mid + hi) / (h * K) ** 2
+
 
 def alpha_from_atm(F: float, T: float, atm: float, beta: float, rho: float, nu: float) -> float:
     f = F ** (1.0 - beta)
@@ -75,6 +89,15 @@ def alpha_from_atm(F: float, T: float, atm: float, beta: float, rho: float, nu: 
     roots = np.roots(np.trim_zeros(coeffs, "f"))
     real = roots[(np.abs(roots.imag) < 1e-12) & (roots.real > 0.0)].real
     return float(real.min()) if real.size else np.nan
+
+
+def arbitrage_strike(
+    p: SABR, F: float, T: float, formula: Formula = "hagan", n_sd: float = 6.0, n: int = 2001
+) -> float:
+    sd = float(p.vol(F, F, T, formula)) * np.sqrt(T)
+    K = F * np.exp(np.linspace(-n_sd * sd, 0.0, n))
+    bad = K[p.density(F, K, T, formula) < 0.0]
+    return float(bad.max()) if bad.size else 0.0
 
 
 def calibrate(

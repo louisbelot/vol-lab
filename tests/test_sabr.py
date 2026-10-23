@@ -1,6 +1,7 @@
 import numpy as np
 import pytest
 import synthetic
+from scipy.stats import lognorm
 
 from vollab import bs, sabr
 from vollab.iv import implied_vol
@@ -178,11 +179,27 @@ def test_hagan_against_mixing_simulation_for_beta_one():
 def test_density_goes_negative_at_low_strikes():
     p, F, T = SABR(0.026, 0.5, -0.1, 0.4), 0.0488, 10.0
     K = np.linspace(0.0005, 0.03, 600)
-    h = K[1] - K[0]
     for formula in ("hagan", "obloj"):
-        density = np.diff(bs.price(F, K, T, 0.0, p.vol(F, K, T, formula)), 2) / h**2
-        assert density[: len(K) // 10].min() < 0.0
-        assert density[K[1:-1] > 0.012].min() > 0.0
+        q = p.density(F, K, T, formula)
+        assert q[: len(K) // 10].min() < 0.0
+        assert q[K > 0.012].min() > 0.0
+
+
+def test_density_of_a_flat_smile_is_lognormal():
+    K = np.linspace(20.0, 400.0, 50)
+    q = SABR(0.25, 1.0, 0.0, 0.0).density(100.0, K, 2.0)
+    sd = 0.25 * np.sqrt(2.0)
+    expected = lognorm.pdf(K, sd, scale=100.0 * np.exp(-0.5 * sd * sd))
+    np.testing.assert_allclose(q, expected, rtol=1e-5)
+
+
+def test_arbitrage_strike():
+    assert sabr.arbitrage_strike(SABR(0.2, 1.0, -0.5, 0.3), 100.0, 1.0) == 0.0
+    p, F, T = SABR(0.026, 0.5, -0.1, 0.4), 0.0488, 10.0
+    k = sabr.arbitrage_strike(p, F, T)
+    assert 0.003 < k < 0.012
+    assert p.density(F, k, T) < 0.0
+    assert p.density(F, np.linspace(1.001 * k, F, 500), T).min() > 0.0
 
 
 @pytest.mark.parametrize("beta", [0.5, 1.0])
