@@ -58,6 +58,14 @@ def test_cos_matches_lewis(h, T):
     np.testing.assert_allclose(h.price(100.0, K, T, N=2048), lewis, atol=1e-9)
 
 
+def test_default_terms_follow_the_interval_width():
+    h, T = Heston(v0=0.04, kappa=0.5, theta=0.04, xi=1.0, rho=-0.9), 10.0
+    K = np.array([70.0, 100.0, 140.0])
+    lewis = fourier.lewis(partial(h.cf, T=T), 100.0, K)
+    assert np.abs(h.price(100.0, K, T, N=512) - lewis).max() > 0.01
+    np.testing.assert_allclose(h.price(100.0, K, T), lewis, atol=1e-8)
+
+
 @pytest.mark.parametrize("h", [MODELS[0], MODELS[1], MODELS[3]])
 @pytest.mark.parametrize("T", [0.1, 1.0, 5.0])
 def test_carr_madan_matches_lewis(h, T):

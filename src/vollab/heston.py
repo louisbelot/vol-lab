@@ -59,13 +59,22 @@ class Heston:
         T: float,
         D: float = 1.0,
         kind: str = "call",
-        N: int = 512,
+        N: int | None = None,
         L: float = 12.0,
+        tol: float = 1e-11,
     ) -> np.ndarray:
         cf = partial(self.cf, T=T)
         c1, c2 = self.cumulants(T)
         interval = fourier.cos_interval(c1, c2, fourier.fourth_cumulant(cf), L)
-        return fourier.cos(cf, F, K, interval, D, kind, N)
+        if N is not None:
+            return fourier.cos(cf, F, K, interval, D, kind, N)
+        prev = fourier.cos(cf, F, K, interval, D, kind, 128)
+        for n in 2 ** np.arange(8, 17):
+            cur = fourier.cos(cf, F, K, interval, D, kind, int(n))
+            if np.max(np.abs(cur - prev)) <= tol * F:
+                return cur
+            prev = cur
+        raise ValueError("COS did not converge with 65536 terms")
 
     @property
     def feller(self) -> float:
