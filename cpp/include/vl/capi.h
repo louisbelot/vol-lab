@@ -1,0 +1,37 @@
+#ifndef VL_CAPI_H
+#define VL_CAPI_H
+
+#include <stdint.h>
+
+#if defined(_WIN32)
+#define VL_API __declspec(dllexport)
+#else
+#define VL_API __attribute__((visibility("default")))
+#endif
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+VL_API int vl_abi_version(void);
+VL_API const char* vl_last_error(void);
+VL_API int vl_hardware_threads(void);
+
+VL_API void vl_ndtri(const double* p, double* z, int64_t n);
+
+VL_API int vl_heston_qe(double v0, double kappa, double theta, double xi, double rho, double F,
+                        double T, int n_steps, int martingale, double psi_c, int antithetic,
+                        uint64_t seed, int threads, int64_t n_out, double* S, double* v);
+
+VL_API int vl_gbm_averages(double S, double T, double r, double q, double sigma, int n_fix,
+                           int antithetic, uint64_t seed, int threads, int64_t n_out,
+                           double* arith, double* geo);
+
+VL_API int vl_pde_price(double S, double K, double T, double r, double sigma, double q, int call,
+                        int american, int nx, int nt, double n_sd, int rannacher, double* out);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

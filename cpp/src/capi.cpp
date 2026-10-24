@@ -1,0 +1,82 @@
+#include "vl/capi.h"
+
+#include <exception>
+#include <span>
+#include <stdexcept>
+#include <string>
+
+#include "vl/mc.hpp"
+#include "vl/normal.hpp"
+#include "vl/parallel.hpp"
+#include "vl/pde.hpp"
+
+namespace {
+
+thread_local std::string last_error;
+
+template <class F>
+int guarded(F&& f) noexcept {
+    try {
+        f();
+        return 0;
+    } catch (const std::exception& e) {
+        last_error = e.what();
+    } catch (...) {
+        last_error = "unknown error";
+    }
+    return 1;
+}
+
+unsigned threads_arg(int threads) { return threads > 0 ? static_cast<unsigned>(threads) : 0u; }
+
+std::size_t count(int64_t n) {
+    if (n < 0) throw std::invalid_argument("negative path count");
+    return static_cast<std::size_t>(n);
+}
+
+}
+
+extern "C" {
+
+int vl_abi_version(void) { return 1; }
+
+const char* vl_last_error(void) { return last_error.c_str(); }
+
+int vl_hardware_threads(void) { return static_cast<int>(vl::resolve_threads(0)); }
+
+void vl_ndtri(const double* p, double* z, int64_t n) {
+    for (int64_t i = 0; i < n; ++i) z[i] = vl::ndtri(p[i]);
+}
+
+int vl_heston_qe(double v0, double kappa, double theta, double xi, double rho, double F, double T,
+                 int n_steps, int martingale, double psi_c, int antithetic, uint64_t seed,
+                 int threads, int64_t n_out, double* S, double* v) {
+    return guarded([&] {
+        const vl::QEOptions opt{n_steps, martingale != 0, psi_c, antithetic != 0};
+        const auto n = count(n_out);
+        vl::heston_qe({v0, kappa, theta, xi, rho}, F, T, opt, seed, threads_arg(threads),
+                      std::span(S, n), std::span(v, n));
+    });
+}
+
+int vl_gbm_averages(double S, double T, double r, double q, double sigma, int n_fix,
+                    int antithetic, uint64_t seed, int threads, int64_t n_out, double* arith,
+                    double* geo) {
+    return guarded([&] {
+        const auto n = count(n_out);
+        vl::gbm_averages(S, T, r, q, sigma, n_fix, antithetic != 0, seed, threads_arg(threads),
+                         std::span(arith, n), std::span(geo, n));
+    });
+}
+
+int vl_pde_price(double S, double K, double T, double r, double sigma, double q, int call,
+                 int american, int nx, int nt, double n_sd, int rannacher, double* out) {
+    return guarded([&] {
+        const auto res = vl::pde_price(S, K, T, r, sigma, q, call != 0, american != 0,
+                                       {nx, nt, n_sd, rannacher});
+        out[0] = res.price;
+        out[1] = res.delta;
+        out[2] = res.gamma;
+    });
+}
+}

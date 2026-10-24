@@ -19,6 +19,18 @@ target_compile_options(vl PUBLIC -Wall -Wextra -Wpedantic $<$<BOOL:${VL_WERROR}>
 target_link_libraries(vl PUBLIC Threads::Threads)
 set_target_properties(vl PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
+add_library(vollab_core SHARED cpp/src/capi.cpp)
+target_link_libraries(vollab_core PRIVATE vl)
+set_target_properties(vollab_core PROPERTIES
+  PREFIX "lib"
+  CXX_VISIBILITY_PRESET hidden
+  LIBRARY_OUTPUT_DIRECTORY ${PROJECT_SOURCE_DIR}/src/vollab
+  RUNTIME_OUTPUT_DIRECTORY ${PROJECT_SOURCE_DIR}/src/vollab
+  ARCHIVE_OUTPUT_DIRECTORY ${PROJECT_BINARY_DIR})
+if(MINGW)
+  target_link_options(vollab_core PRIVATE -static)
+endif()
+
 if(VL_TESTS)
   include(FetchContent)
   FetchContent_Declare(googletest
@@ -29,7 +41,8 @@ if(VL_TESTS)
   FetchContent_MakeAvailable(googletest)
 
   enable_testing()
-  add_executable(vl_tests cpp/tests/test_rng.cpp cpp/tests/test_ziggurat.cpp cpp/tests/test_mc.cpp cpp/tests/test_pde.cpp)
+  add_executable(vl_tests cpp/tests/test_rng.cpp cpp/tests/test_ziggurat.cpp cpp/tests/test_mc.cpp
+    cpp/tests/test_pde.cpp)
   target_link_libraries(vl_tests PRIVATE vl GTest::gtest_main)
   if(MINGW)
     target_link_options(vl_tests PRIVATE -static)

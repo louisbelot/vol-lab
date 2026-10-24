@@ -12,3 +12,4 @@ build/
 *.dll
 *.pyd
 /data/
+*.dylib
