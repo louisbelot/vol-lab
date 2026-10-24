@@ -6,7 +6,7 @@ on:
   pull_request:
 
 jobs:
-  test:
+  python:
     runs-on: ubuntu-latest
     strategy:
       matrix:
@@ -18,4 +18,33 @@ jobs:
           python-version: ${{ matrix.python-version }}
       - run: pip install -e ".[dev]"
       - run: ruff check .
-      - run: pytest
+      - name: pytest without the C++ core
+        run: pytest
+      - name: build the C++ core
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DVL_TESTS=OFF
+          cmake --build build -j
+      - name: pytest with the C++ core
+        run: pytest
+        env:
+          VOLLAB_REQUIRE_CORE: "1"
+
+  cpp:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler:
+          - { cc: gcc, cxx: g++ }
+          - { cc: clang, cxx: clang++ }
+    name: cpp-${{ matrix.compiler.cc }}
+    env:
+      CC: ${{ matrix.compiler.cc }}
+      CXX: ${{ matrix.compiler.cxx }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y ninja-build
+      - run: $CXX --version
+      - run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DVL_WERROR=ON
+      - run: cmake --build build
+      - run: ctest --test-dir build --output-on-failure
