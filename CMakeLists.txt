@@ -13,7 +13,7 @@ option(VL_WERROR "treat warnings as errors" OFF)
 
 find_package(Threads REQUIRED)
 
-add_library(vl STATIC cpp/src/pde.cpp)
+add_library(vl STATIC cpp/src/mc.cpp cpp/src/pde.cpp)
 target_include_directories(vl PUBLIC cpp/include)
 target_compile_options(vl PUBLIC -Wall -Wextra -Wpedantic $<$<BOOL:${VL_WERROR}>:-Werror>)
 target_link_libraries(vl PUBLIC Threads::Threads)
@@ -29,7 +29,7 @@ if(VL_TESTS)
   FetchContent_MakeAvailable(googletest)
 
   enable_testing()
-  add_executable(vl_tests cpp/tests/test_rng.cpp cpp/tests/test_ziggurat.cpp cpp/tests/test_pde.cpp)
+  add_executable(vl_tests cpp/tests/test_rng.cpp cpp/tests/test_ziggurat.cpp cpp/tests/test_mc.cpp cpp/tests/test_pde.cpp)
   target_link_libraries(vl_tests PRIVATE vl GTest::gtest_main)
   if(MINGW)
     target_link_options(vl_tests PRIVATE -static)
