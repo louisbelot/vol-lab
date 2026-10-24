@@ -5,12 +5,12 @@ build-backend = "hatchling.build"
 [project]
 name = "vol-lab"
 version = "0.1.0"
-description = "Options pricing and volatility research: Black-Scholes, trees, PDE and Monte Carlo pricers, SVI and SSVI surfaces, Heston, SABR and delta hedging."
+description = "Options pricing and volatility research: Black-Scholes, trees, PDE and Monte Carlo pricers, SVI and SSVI surfaces, Heston, SABR, rough Bergomi and delta hedging, with an optional C++ core."
 readme = "README.md"
 requires-python = ">=3.10"
 license = "MIT"
 authors = [{ name = "Louis Belot" }]
-keywords = ["options", "black-scholes", "implied-volatility", "heston", "sabr", "delta-hedging"]
+keywords = ["options", "black-scholes", "implied-volatility", "heston", "sabr", "rough-volatility", "delta-hedging"]
 dependencies = [
     "numpy>=1.24",
     "scipy>=1.10",

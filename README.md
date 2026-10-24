@@ -9,7 +9,10 @@ characteristic function (COS, Carr-Madan and Lewis), calibrated to the same
 quotes, and simulated with Andersen's QE scheme. SABR is fitted per expiry with
 Hagan's and Obloj's formulas, and through Hagan's arbitrage-free density PDE where
 the formulas break. A delta-hedging simulator checks the gamma P&L identity, Derman
-and Kamal's hedging error and Leland's transaction-cost vol.
+and Kamal's hedging error and Leland's transaction-cost vol. Rough Bergomi is simulated
+with the hybrid scheme and checked against exact Cholesky paths. The Heston QE
+simulator, the Asian path generator and the PDE solver also have a C++20 core, loaded
+through a small C ABI with ctypes, with numpy as the fallback.
 
 ![SPY smiles](docs/spy_smile.png)
 
@@ -30,6 +33,20 @@ python -m venv .venv
 
 Requires Python 3.10+, numpy and scipy. matplotlib is only needed for the examples,
 mpmath only for the tests.
+
+The C++ core is optional. It needs CMake and a C++20 compiler; CI builds it with gcc
+and clang on Ubuntu, and on Windows it builds with MSYS2's MinGW-w64 g++:
+
+```
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build
+ctest --test-dir build
+```
+
+That builds `libvollab_core` into `src/vollab/` (or point `VOLLAB_CORE` at it) and
+runs the GoogleTest suite. Functions that have a C++ version take `backend="cpp"`;
+the default stays `"numpy"`. Without the library the Python tests for it are skipped,
+unless `VOLLAB_REQUIRE_CORE=1` is set, which is how CI makes sure they run.
 
 ## Usage
 
@@ -127,11 +144,34 @@ h.pnl.mean(), h.pnl.std()  # (1.9866865190018064, 0.9955183867024189)
 hedging.leland_vol(0.2, cost=0.001, dt=1 / 252)  # 0.21228850627100307, for a short option
 ```
 
+The C++ backend and rough Bergomi:
+
+```python
+import numpy as np
+
+from vollab import core, rbergomi
+from vollab.rbergomi import RoughBergomi
+
+pde.price(50, 50, 5 / 12, 0.1, 0.4, kind="put", american=True, nx=800, nt=800, backend="cpp")
+# PDEResult(price=4.284110934882667, delta=-0.4139710802644474, gamma=0.03336178465419837)
+h = Heston(v0=0.04, kappa=0.5, theta=0.04, xi=1.0, rho=-0.9)
+heston_mc.european(
+    h, 100.0, 100.0, T=10.0, n_steps=40, n_paths=200_000, seed=1, control=True, backend="cpp"
+)
+# MCResult(price=13.082627431101287, stderr=0.019205570130650128, n=200000)
+core.heston_qe(h, 100.0, 10.0, 40, 1_000_000, seed=1, threads=4)  # (S_T, v_T) arrays
+
+m = RoughBergomi(xi=0.235**2, eta=1.9, H=0.07, rho=-0.9)
+r = rbergomi.smile(m, np.exp([-0.2, 0.0, 0.2]), T=1.0, n_steps=256, n_paths=200_000, seed=1)
+r.iv  # array([0.25272755, 0.19836382, 0.15385971]), strikes relative to S0 = 1
+```
+
 `python examples/spy_smile.py`, `python examples/convergence.py`,
 `python examples/spy_svi.py`, `python examples/spy_essvi.py`,
 `python examples/spy_heston.py`, `python examples/heston_qe.py` and
 `python examples/spy_sabr.py`, `python examples/sabr_arbfree.py` and
-`python examples/delta_hedging.py` redraw the charts. The SPY ones take 50 to 80 seconds
+`python examples/delta_hedging.py`, `python examples/rbergomi_smile.py` and
+`python examples/bench_core.py` redraw the charts. The SPY ones take 50 to 80 seconds
 each, most of it de-Americanizing 5,000 strikes three times (bid, mid, ask).
 
 ## Notes
@@ -537,6 +577,85 @@ Four results come out of it, each one a test:
   at c = 10 bp loses 0.555 on average. Selling and hedging at Leland's 21.23% loses
   0.053, and 0.054 of that is the cost of buying the initial delta, which Leland's
   argument leaves out.
+
+**C++ core.** `cpp/` has three kernels behind a C ABI (`vl_heston_qe`,
+`vl_gbm_averages`, `vl_pde_price`), compiled into one shared library and loaded with
+ctypes. The Windows Python is built with MSVC and the C++ with MinGW, and a plain C
+interface over numpy buffers is the one thing both sides agree on without a binding
+generator. The MinGW build links its runtime statically, so the DLL only imports
+the Windows CRT. Errors come back as a return code plus a thread-local message, which
+`vollab.core` turns into `ValueError`.
+
+The PDE is a line-for-line port and agrees with the numpy solver to 1e-11 on 24
+combinations of option, exercise style and grid (on Hull's American put above the
+two give the same digits). The Monte Carlo kernels can't match numpy path for path
+(different generator), so they run through the same statistical tests as the numpy
+versions: the C++ QE reproduces Andersen's Table 2 biases and the COS prices within
+four standard errors.
+
+Random numbers come from xoshiro256**. Paths are cut into blocks of 1024, and block b
+gets the generator advanced by b jumps of 2^128 draws, so streams never overlap and
+the output depends only on the seed: 1, 3 or 16 threads give bit-identical paths,
+and the first 1500 paths are the same whether 1500 or 9000 are asked for. A test
+checks the jump polynomial by building the 256 x 256 transition matrix of the
+generator over GF(2), squaring it 128 times and comparing with `jump()`. Normals for
+the price come from a 256-layer ziggurat (3.1 ns a draw against 7.4 ns for inverting
+the CDF), checked with Kolmogorov-Smirnov, a 100-bin chi-square, tail counts past
+3.65 and 4.5, and the equal-area condition of its layers (top layer to 1.4e-13).
+QE's variance step needs the inverse normal CDF of a uniform, so that part keeps
+Wichura's AS241, which matches scipy's `ndtri` to 8e-16 relative down to p = 1e-300.
+
+`examples/bench_core.py` on a 16-thread desktop (best of 3, milliseconds):
+
+| | numpy | C++, 1 thread | C++, 16 threads |
+|---|---:|---:|---:|
+| Heston QE, 500k paths x 32 steps | 1218 | 305 | 30.4 |
+| Arithmetic Asian, 100k paths x 252 fixings | 304 | 161 | 19.9 |
+| European put PDE, 400 x 200 | 7.26 | 0.502 | |
+| American put PDE, 400 x 200 | 65.9 | 0.841 | |
+
+![C++ speedups](docs/core_speed.png)
+
+The Asian kernel started out slower than numpy on one thread (342 ms against 253):
+each step paid 6.6 ns for the inverse CDF, while numpy draws normals with a ziggurat
+and runs exp vectorized. Switching to the ziggurat halved it. The American PDE gains
+the most because numpy runs Brennan-Schwartz as a Python loop.
+
+**Rough Bergomi.** The variance is V_t = xi exp(eta Y_t - eta^2 var(Y_t) / 2), with
+Y_t = sqrt(2H) int_0^t (t - s)^(H - 1/2) dW_s, and the log price follows
+d ln S = sqrt(V) dZ - V dt / 2 with Z = rho W + sqrt(1 - rho^2) W'. Y is a Volterra
+integral with a singular kernel, so a plain Riemann sum gets it badly wrong for small
+H. The hybrid scheme of Bennedsen, Lunde and Pakkanen (2017) with kappa = 1 treats
+the most recent step exactly: the pair (dW_i, integral over the step of
+(t_{i+1} - s)^(H - 1/2) dW_s) is Gaussian with a closed-form 2 x 2 covariance. Older
+steps use the kernel evaluated at b*_k, the point where the kernel equals its own
+average over cell k, and that sum is a convolution done with an FFT. The `exact`
+scheme simulates the same grid by Cholesky on the 2n x 2n covariance of (Y, W). Its
+Y-Y block uses Cov(Y_s, Y_t) = 2H s^(2H) x^(H - 1/2) 2F1(1, 1/2 - H; H + 3/2; 1/x) /
+(H + 1/2) with x = t/s, which follows from Euler's integral for 2F1 and matches
+quadrature to 1e-14.
+
+Under the hybrid scheme Var(Y_t) comes out up to 0.08% below t^(2H) for H = 0.07.
+The compensator uses the scheme's own variance, so E[V_t] = xi holds exactly on the
+grid, and a test checks it at three dates for both schemes. With BLP's parameters
+(xi = 0.235^2, eta = 1.9, H = 0.07, rho = -0.9, from Bayer, Friz and Gatheral) the
+two schemes give the same smiles, as in BLP's Figure 4. Over 1M paths each, the
+largest gap is 1.5 standard errors on the 15-day expiry. At T = 1 the hybrid smile
+sits 0.07 vol points above the exact one between k = 0 and 0.2, 2.0 to 2.3 standard
+errors; a 400k-path run with other seeds had it below there, so I read it as noise
+(T = 1: 34.94% exact and 34.90% hybrid at k = -0.6, 19.76% and 19.83% at the money).
+
+![rough Bergomi](docs/rbergomi.png)
+
+The right panel is the point of the model. The ATM skew follows a power law in T from
+one day to one year, with a fitted slope of -0.461 where the short-time theory says
+H - 1/2 = -0.430. The dashed line is the leading-order limit of Bayer, Friz,
+Gulisashvili, Horvath and Stemper, rho eta sqrt(2H) / (2 (H + 1/2)(H + 3/2))
+T^(H - 1/2). The simulation sits 10% under it at T = 0.002 and 26% under at T = 1,
+which is not surprising with a vol of vol as large as eta = 1.9. With eta = 0.5 and
+H = 0.1 the fitted slope is -0.39 to -0.42 across seeds against -0.40, and that is
+the case the tests use. Heston's skew, by contrast, tends to a constant as T goes to
+zero, which is part of why it could not fit the 8-day SPY smile above.
 
 ## Data
 
