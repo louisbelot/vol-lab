@@ -399,3 +399,100 @@ Design notes and things that went wrong:
 
 Next: interactive 3D surface plots, then gamma scalping on historical SPY data and
 vega, vanna and volga hedging. Rough Bergomi after that.
+
+## 2026-10-23 (night): C++ core and rough Bergomi
+
+The first C++ in the repo: Heston QE, the GBM path averages behind the Asian pricer
+and the Crank-Nicolson solver, behind a C ABI that Python loads with ctypes. Then a
+first rough volatility model, rough Bergomi with the hybrid scheme, checked against
+exact Cholesky simulation.
+
+Built:
+
+- `cpp/`: `rng.hpp` (xoshiro256**, its 2^128 jump, one stream per block of 1024
+  paths), `normal.hpp` (Wichura's AS241), `ziggurat.hpp` (256 layers),
+  `parallel.hpp` (atomic counter over blocks), `mc.cpp` (QE with the martingale
+  correction and antithetic pairs, GBM arithmetic and geometric averages), `pde.cpp`
+  (the numpy solver ported: Rannacher start, Thomas, Brennan-Schwartz), `capi.cpp`.
+- CMake builds a static library, the shared `libvollab_core` (written next to the
+  Python package) and a GoogleTest binary with 30 tests. CI builds the C++ with gcc
+  and clang under `-Werror` and runs pytest twice, without the library and with it.
+- `vollab.core` (ctypes wrapper) and a `backend="cpp"` option on
+  `heston_mc.terminal`, `heston_mc.european`, `mc.arithmetic_asian` and `pde.price`.
+  `mc.gbm_averages` is the old Asian loop pulled out so both backends share the
+  payoff and control-variate code.
+- `rbergomi.py`: `volterra` (hybrid or exact), `simulate`, `smile`, plus the pieces
+  the tests check on their own (`bstar`, `pair_cov`, `hybrid_variance`,
+  `volterra_cov`, `exact_cov`).
+- `examples/bench_core.py` and `examples/rbergomi_smile.py`, one chart each.
+
+Checks (all measured today):
+
+- The C++ PDE matches the numpy one to 1e-11 on 24 cases (call/put, European/American,
+  two grids, three parameter sets); on Hull's American put both print
+  4.284110934882667.
+- The Heston Monte Carlo tests now run on both backends. The C++ QE lands within four
+  standard errors of Andersen's Table 2 biases and of the COS prices on all three of
+  his cases, keeps the forward, and raises when the martingale correction is undefined.
+- RNG: the first six xoshiro256** outputs from state (1, 2, 3, 4) match the reference
+  generator; `jump()` equals the 256 x 256 GF(2) transition matrix raised to 2^128 by
+  repeated squaring; paths are bit-identical on 1, 2, 3 and 16 threads.
+- AS241 against scipy's `ndtri`: 8.3e-16 relative at worst over p from 1e-300 to
+  1 - 1e-15. Phi(ndtri(p)) / p - 1 is within 1e-15 (1 + z^2) down to p = 1e-300,
+  which is what a few ulps of error in z turns into in the far tail.
+- Ziggurat: KS statistic times sqrt(n) under 1.63 on 1M draws, 100-bin chi-square
+  under its 4-sigma bound on 4M, tail counts past 3.65 and 4.5 within 4 sigma, top
+  layer area equal to the others to 1.4e-13.
+- Speed, best of 3 on this machine (16 threads): Heston QE 500k x 32 in 1218 ms with
+  numpy, 305 ms in C++ on one thread, 30.4 ms on sixteen. Asian 100k x 252: 304, 161,
+  19.9 ms. PDE 400 x 200: European 7.26 against 0.502 ms, American 65.9 against
+  0.841 ms.
+- Rough Bergomi: the closed-form Volterra covariance matches quadrature with an
+  algebraic weight to 1e-14; b*_k is the cell average of the kernel to 1e-12;
+  simulated Var(Y), Cov(Y_T, W_T) and Cov(Y_s, Y_T) match their formulas for both
+  schemes; E[V_t] = xi at three dates and E[S_T] = 1; eta = 0 gives Black-Scholes.
+  With BLP's parameters and 1M paths, hybrid and exact smiles differ by at most 1.5
+  standard errors at T = 0.041 and 2.3 at T = 1 (0.07 vol points). ATM skew from
+  T = 0.002 to 1 has a fitted slope of -0.461 against H - 1/2 = -0.430, and sits 10 to
+  26% under the leading-order formula. With eta = 0.5 and H = 0.1 the slope is -0.39
+  to -0.42 over four seeds against -0.40.
+
+Design notes and things that went wrong:
+
+- ctypes over a C ABI instead of pybind11 or nanobind. The Windows Python is MSVC and
+  the compiler here is MinGW; a C interface on numpy buffers needs nothing else, and
+  `-static` on the DLL removes the libstdc++ and winpthread dependencies, which
+  Python 3.8+ would not find on PATH anyway. `objdump -p` shows only the UCRT imports
+  and the seven `vl_` exports.
+- Reproducibility comes from tying random streams to blocks of paths, not to threads.
+  The block size is part of the definition of a seed, so changing it changes every
+  result; the thread count never does.
+- My first Asian kernel used AS241 for every normal and was slower than numpy on one
+  thread (342 ms against 253). A micro-benchmark put the inverse CDF at 6.6 ns and
+  exp at 3 ns per step. numpy uses a ziggurat for `standard_normal`, so I wrote one.
+  The Asian step went to 6.3 ns and QE from 384 to 305 ms. QE keeps AS241 for the
+  variance step: its uniform needs to stay a uniform so the antithetic pair can use
+  1 - U.
+- `apply(M, v)` in the jump test compiled to `std::apply` through argument-dependent
+  lookup, because the arguments are std containers. Renamed it.
+- I started with `std::jthread` and switched to `std::thread` with an RAII join, so
+  the build does not depend on jthread support in whatever clang and libstdc++ CI
+  pairs together, which I can't test here.
+- The skew in rough Bergomi comes from the kernel's singularity, so the simulation
+  cannot treat the most recent step like the others; that is what the hybrid scheme's
+  exact first step is for. Using the scheme's own Var(Y_t) in the compensator, rather
+  than t^(2H), keeps E[V_t] = xi exact on the grid. The difference is at most 0.08%
+  of the variance for H = 0.07, but it is free.
+- My first `volterra` test failed one seed in eight on Var(W_T) with a 1% tolerance.
+  The relative standard error of a variance from 200k draws is 0.32%, so 1% was a
+  3-sigma bound checked many times over. The tolerances are now set from the actual
+  standard errors, and the rough Bergomi tests pass on eight seed sets.
+- The level of the ATM skew is noisy (plus or minus 25% between seeds at 200k paths)
+  while its slope across maturities is stable to about 0.03, because with a fixed number of
+  steps every maturity reuses the same normals rescaled. The test checks the slope.
+
+Next: rough Bergomi in the C++ core (the convolution is the expensive part, so
+probably a direct O(n^2) sum for small n and an FFT above it), a turbocharged
+estimator with the mixed control variate of McCrickerd and Pakkanen, and a
+calibration of rough Bergomi to the short end of the SPY surface where Heston failed.
+Barriers and Asians in the core after that.
