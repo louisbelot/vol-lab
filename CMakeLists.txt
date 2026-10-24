@@ -29,7 +29,7 @@ if(VL_TESTS)
   FetchContent_MakeAvailable(googletest)
 
   enable_testing()
-  add_executable(vl_tests cpp/tests/test_pde.cpp)
+  add_executable(vl_tests cpp/tests/test_rng.cpp cpp/tests/test_pde.cpp)
   target_link_libraries(vl_tests PRIVATE vl GTest::gtest_main)
   if(MINGW)
     target_link_options(vl_tests PRIVATE -static)
