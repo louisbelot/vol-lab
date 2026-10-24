@@ -1,5 +1,6 @@
 import numpy as np
 import pytest
+from backends import BACKENDS
 
 from vollab import bs, mc
 
@@ -62,13 +63,15 @@ def test_geometric_asian_closed_form_vs_simulation(kind):
     assert abs(est - closed) < 4 * se
 
 
-def test_arithmetic_asian_single_fixing_is_european():
-    res = mc.arithmetic_asian(**ATM, n_fix=1, n_paths=200_000, seed=4)
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_arithmetic_asian_single_fixing_is_european(backend):
+    res = mc.arithmetic_asian(**ATM, n_fix=1, n_paths=200_000, seed=4, backend=backend)
     assert abs(res.price - bs.price(**ATM)) < 4 * res.stderr
 
 
-def test_kemna_vorst_control():
-    kw = dict(**ATM, kind="call", n_fix=52, n_paths=40_000)
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_kemna_vorst_control(backend):
+    kw = dict(**ATM, kind="call", n_fix=52, n_paths=40_000, backend=backend)
     plain = mc.arithmetic_asian(**kw, antithetic=True, seed=1)
     cv = mc.arithmetic_asian(**kw, control=True, seed=2)
     assert cv.stderr < plain.stderr / 20

@@ -1,0 +1,152 @@
+from __future__ import annotations
+
+import ctypes
+import os
+import sys
+from functools import cache
+from pathlib import Path
+from typing import Literal
+
+import numpy as np
+
+from vollab.heston import Heston
+
+Backend = Literal["numpy", "cpp"]
+
+ABI = 1
+_LIBS = {"win32": "libvollab_core.dll", "darwin": "libvollab_core.dylib"}
+_F64 = np.ctypeslib.ndpointer(np.float64, flags="C_CONTIGUOUS")
+
+
+def library_path() -> Path:
+    env = os.environ.get("VOLLAB_CORE")
+    if env:
+        return Path(env)
+    return Path(__file__).with_name(_LIBS.get(sys.platform, "libvollab_core.so"))
+
+
+@cache
+def _lib() -> ctypes.CDLL | None:
+    path = library_path()
+    if not path.is_file():
+        return None
+    lib = ctypes.CDLL(str(path))
+    if lib.vl_abi_version() != ABI:
+        raise RuntimeError(f"{path} has ABI {lib.vl_abi_version()}, expected {ABI}; rebuild it")
+    d, i, u64, i64 = ctypes.c_double, ctypes.c_int, ctypes.c_uint64, ctypes.c_int64
+    lib.vl_last_error.restype = ctypes.c_char_p
+    lib.vl_ndtri.argtypes = [_F64, _F64, i64]
+    lib.vl_ndtri.restype = None
+    lib.vl_heston_qe.argtypes = [d] * 7 + [i, i, d, i, u64, i, i64, _F64, _F64]
+    lib.vl_gbm_averages.argtypes = [d] * 5 + [i, i, u64, i, i64, _F64, _F64]
+    lib.vl_pde_price.argtypes = [d] * 6 + [i, i, i, i, d, i, _F64]
+    return lib
+
+
+def available() -> bool:
+    return _lib() is not None
+
+
+def use_cpp(backend: Backend) -> bool:
+    if backend not in ("numpy", "cpp"):
+        raise ValueError(f"backend must be 'numpy' or 'cpp', got {backend!r}")
+    return backend == "cpp"
+
+
+def _require() -> ctypes.CDLL:
+    lib = _lib()
+    if lib is None:
+        raise RuntimeError(
+            f"C++ core not found at {library_path()}; build it with "
+            "cmake -S . -B build -G Ninja && cmake --build build"
+        )
+    return lib
+
+
+def _check(lib: ctypes.CDLL, code: int) -> None:
+    if code:
+        raise ValueError(lib.vl_last_error().decode())
+
+
+def hardware_threads() -> int:
+    return _require().vl_hardware_threads()
+
+
+def seed64(seed: int | np.random.Generator | None) -> int:
+    if isinstance(seed, np.random.Generator):
+        return int(seed.integers(2**64, dtype=np.uint64))
+    return int(np.random.SeedSequence(seed).generate_state(1, np.uint64)[0])
+
+
+def ndtri(p) -> np.ndarray:
+    p = np.array(p, dtype=np.float64, order="C")
+    z = np.empty_like(p)
+    _require().vl_ndtri(p.ravel(), z.ravel(), p.size)
+    return z
+
+
+def heston_qe(
+    h: Heston,
+    F: float,
+    T: float,
+    n_steps: int,
+    n_paths: int,
+    martingale: bool = True,
+    psi_c: float = 1.5,
+    antithetic: bool = False,
+    seed: int | np.random.Generator | None = None,
+    threads: int = 0,
+) -> tuple[np.ndarray, np.ndarray]:
+    lib = _require()
+    n = 2 * (n_paths // 2) if antithetic else n_paths
+    S, v = np.empty(n), np.empty(n)
+    params = (h.v0, h.kappa, h.theta, h.xi, h.rho)
+    code = lib.vl_heston_qe(
+        *params, F, T, n_steps, martingale, psi_c, antithetic, seed64(seed), threads, n, S, v
+    )
+    _check(lib, code)
+    return S, v
+
+
+def gbm_averages(
+    S: float,
+    T: float,
+    r: float,
+    q: float,
+    sigma: float,
+    n_fix: int,
+    n_paths: int,
+    antithetic: bool = False,
+    seed: int | np.random.Generator | None = None,
+    threads: int = 0,
+) -> tuple[np.ndarray, np.ndarray]:
+    lib = _require()
+    k = 2 if antithetic else 1
+    n = n_paths // k
+    arith, geo = np.empty(k * n), np.empty(k * n)
+    code = lib.vl_gbm_averages(
+        S, T, r, q, sigma, n_fix, antithetic, seed64(seed), threads, k * n, arith, geo
+    )
+    _check(lib, code)
+    return arith.reshape(k, n), geo.reshape(k, n)
+
+
+def pde_price(
+    S: float,
+    K: float,
+    T: float,
+    r: float,
+    sigma: float,
+    q: float,
+    call: bool,
+    american: bool,
+    nx: int,
+    nt: int,
+    n_sd: float,
+    rannacher: int,
+) -> tuple[float, float, float]:
+    lib = _require()
+    out = np.empty(3)
+    code = lib.vl_pde_price(S, K, T, r, sigma, q, call, american, nx, nt, n_sd, rannacher, out)
+    _check(lib, code)
+    return float(out[0]), float(out[1]), float(out[2])

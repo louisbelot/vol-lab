@@ -1,5 +1,6 @@
 import numpy as np
 import pytest
+from backends import BACKENDS
 from scipy.stats import ncx2
 
 from vollab import heston_mc as hm
@@ -50,20 +51,24 @@ def test_qe_sample_has_the_exact_mean_and_variance(v, dt):
     assert out.min() >= 0.0
 
 
-def test_reproduces_andersen_table_2():
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_reproduces_andersen_table_2(backend):
     h, T = CASES["I"]
     exact = h.price(100.0, STRIKES, T, N=4096)
     for (scheme, mart), (bias, se) in ANDERSEN_CASE_I_DT_1.items():
-        ST, _ = hm.terminal(h, 100.0, T, 10, 1_000_000, scheme, mart, seed=1)
+        if backend == "cpp" and scheme == "euler":
+            continue
+        ST, _ = hm.terminal(h, 100.0, T, 10, 1_000_000, scheme, mart, seed=1, backend=backend)
         for r, c, b, s in zip(calls(ST, STRIKES), exact, bias, se, strict=True):
             assert abs((c - r.price) - b) < 4 * np.hypot(r.stderr, s)
 
 
+@pytest.mark.parametrize("backend", BACKENDS)
 @pytest.mark.parametrize("case", CASES)
-def test_qe_converges_to_the_cos_price(case):
+def test_qe_converges_to_the_cos_price(case, backend):
     h, T = CASES[case]
     exact = h.price(100.0, STRIKES, T, N=4096)
-    ST, _ = hm.terminal(h, 100.0, T, round(4 * T), 200_000, seed=7)
+    ST, _ = hm.terminal(h, 100.0, T, round(4 * T), 200_000, seed=7, backend=backend)
     for r, c in zip(calls(ST, STRIKES), exact, strict=True):
         assert abs(r.price - c) < 4 * r.stderr
 
@@ -78,27 +83,30 @@ def test_euler_bias_is_first_order():
     assert 1.7 < bias[0] / bias[1] < 2.2
 
 
-def test_martingale_correction_keeps_the_forward():
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_martingale_correction_keeps_the_forward(backend):
     h, T = CASES["I"]
-    plain, _ = hm.terminal(h, 100.0, T, 10, 400_000, martingale=False, seed=2)
-    fixed, _ = hm.terminal(h, 100.0, T, 10, 400_000, seed=2)
+    plain, _ = hm.terminal(h, 100.0, T, 10, 400_000, martingale=False, seed=2, backend=backend)
+    fixed, _ = hm.terminal(h, 100.0, T, 10, 400_000, seed=2, backend=backend)
     se = fixed.std() / np.sqrt(len(fixed))
     assert abs(fixed.mean() - 100.0) < 4 * se
     assert plain.mean() - 100.0 > 6 * se
 
 
-def test_control_variate_makes_parity_exact():
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_control_variate_makes_parity_exact(backend):
     h, T = CASES["III"]
     D, K = 0.97, 90.0
-    args = dict(D=D, n_steps=10, n_paths=20_000, control=True, seed=4)
+    args = dict(D=D, n_steps=10, n_paths=20_000, control=True, seed=4, backend=backend)
     call = hm.european(h, 100.0, K, T, kind="call", **args)
     put = hm.european(h, 100.0, K, T, kind="put", **args)
     assert call.price - put.price == pytest.approx(D * (100.0 - K), abs=1e-9)
 
 
-def test_antithetic_and_control_shrink_the_error():
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_antithetic_and_control_shrink_the_error(backend):
     h, T = CASES["III"]
-    args = dict(n_steps=10, n_paths=100_000, seed=8)
+    args = dict(n_steps=10, n_paths=100_000, seed=8, backend=backend)
     plain = hm.european(h, 100.0, 70.0, T, **args)
     anti = hm.european(h, 100.0, 70.0, T, antithetic=True, **args)
     cv = hm.european(h, 100.0, 70.0, T, control=True, **args)
@@ -108,15 +116,17 @@ def test_antithetic_and_control_shrink_the_error():
     assert abs(cv.price - plain.price) < 4 * plain.stderr
 
 
-def test_variance_never_goes_negative_under_qe():
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_variance_never_goes_negative_under_qe(backend):
     h, T = CASES["I"]
-    _, v = hm.terminal(h, 100.0, T, 10, 50_000, seed=6)
+    _, v = hm.terminal(h, 100.0, T, 10, 50_000, seed=6, backend=backend)
     assert v.min() >= 0.0
     assert np.mean(v == 0.0) > 0.05
 
 
-def test_correction_undefined_for_extreme_positive_rho():
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_correction_undefined_for_extreme_positive_rho(backend):
     h = Heston(v0=0.04, kappa=4.0, theta=0.04, xi=4.0, rho=0.9)
     with pytest.raises(ValueError, match="martingale"):
-        hm.terminal(h, 100.0, 4.0, 1, 1000, seed=0)
-    hm.terminal(h, 100.0, 4.0, 16, 1000, seed=0)
+        hm.terminal(h, 100.0, 4.0, 1, 1000, seed=0, backend=backend)
+    hm.terminal(h, 100.0, 4.0, 16, 1000, seed=0, backend=backend)

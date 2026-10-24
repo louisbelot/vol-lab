@@ -5,7 +5,9 @@ from typing import Literal
 import numpy as np
 from scipy.special import ndtri
 
+from vollab import core
 from vollab.bs import Kind, payoff_sign
+from vollab.core import Backend
 from vollab.heston import Heston
 from vollab.mc import MCResult, Seed, estimate
 
@@ -77,7 +79,12 @@ def terminal(
     psi_c: float = 1.5,
     antithetic: bool = False,
     seed: Seed = None,
+    backend: Backend = "numpy",
 ) -> tuple[np.ndarray, np.ndarray]:
+    if core.use_cpp(backend):
+        if scheme != "qe":
+            raise ValueError(f"the C++ core only has the QE scheme, got {scheme!r}")
+        return core.heston_qe(h, F, T, n_steps, n_paths, martingale, psi_c, antithetic, seed)
     rng = np.random.default_rng(seed)
     n = n_paths // 2 if antithetic else n_paths
     dt = T / n_steps
@@ -115,10 +122,20 @@ def european(
     antithetic: bool = False,
     control: bool = False,
     seed: Seed = None,
+    backend: Backend = "numpy",
 ) -> MCResult:
     w = payoff_sign(kind)
     ST, _ = terminal(
-        h, F, T, n_steps, n_paths, scheme, martingale, antithetic=antithetic, seed=seed
+        h,
+        F,
+        T,
+        n_steps,
+        n_paths,
+        scheme,
+        martingale,
+        antithetic=antithetic,
+        seed=seed,
+        backend=backend,
     )
     y, x = D * np.maximum(w * (ST - K), 0.0), D * ST
     if antithetic:

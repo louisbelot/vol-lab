@@ -5,7 +5,9 @@ from typing import NamedTuple
 import numpy as np
 from scipy.linalg import solve_banded
 
+from vollab import core
 from vollab.bs import Kind, payoff_sign
+from vollab.core import Backend
 
 
 class PDEResult(NamedTuple):
@@ -54,8 +56,12 @@ def price(
     nt: int = 200,
     n_sd: float = 6.0,
     rannacher: int = 4,
+    backend: Backend = "numpy",
 ) -> PDEResult:
     w = payoff_sign(kind)
+    if core.use_cpp(backend):
+        res = core.pde_price(S, K, T, r, sigma, q, w > 0, american, nx, nt, n_sd, rannacher)
+        return PDEResult(*res)
     nx += nx % 2
     if rannacher % 2:
         raise ValueError("rannacher must be an even number of half steps")
