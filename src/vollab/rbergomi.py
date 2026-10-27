@@ -7,6 +7,7 @@ from typing import Literal, NamedTuple
 import numpy as np
 from numpy.typing import ArrayLike
 from scipy.linalg import cholesky
+from scipy.optimize import least_squares
 from scipy.signal import fftconvolve
 from scipy.special import hyp2f1
 
@@ -15,9 +16,11 @@ from vollab.bs import black_otm, norm_pdf
 from vollab.core import Backend, use_cpp
 from vollab.iv import implied_vol
 from vollab.mc import Seed
+from vollab.surface import Smile, delta_band, vol_weights
 
 Scheme = Literal["hybrid", "exact"]
 Estimator = Literal["base", "mixed"]
+BOUNDS = ([0.01, 0.05, -0.999], [0.49, 6.0, 0.999])
 
 
 @dataclass(frozen=True)
@@ -264,3 +267,44 @@ def smile(
     vega = norm_pdf(-k / sd + 0.5 * sd) * np.sqrt(T)
     return SmileMC(K, price, stderr, iv, stderr / vega)
 
+
+def calibrate(
+    smiles: list[Smile],
+    xi: float | Callable[[np.ndarray], np.ndarray],
+    start: tuple[float, float, float] = (0.1, 1.5, -0.7),
+    delta: tuple[float, float] = (0.05, 0.95),
+    n_steps: int = 64,
+    n_paths: int = 20_000,
+    seed: int = 0,
+    backend: Backend = "numpy",
+    threads: int = 0,
+) -> RoughBergomi:
+    data = []
+    for s in smiles:
+        wt = vol_weights(s)
+        ok = np.isfinite(wt) & delta_band(s, delta)
+        data.append((s.K[ok] / s.F, s.T, s.iv[ok], np.sqrt(wt[ok] / wt[ok].sum())))
+
+    def residuals(x):
+        m = RoughBergomi(xi, eta=x[1], H=x[0], rho=x[2])
+        out = []
+        for i, (K, T, iv, sc) in enumerate(data):
+            r = smile(
+                m,
+                K,
+                T,
+                n_steps,
+                n_paths,
+                seed=seed + i,
+                estimator="mixed",
+                antithetic=True,
+                backend=backend,
+                threads=threads,
+            )
+            out.append(sc * (np.nan_to_num(r.iv) - iv))
+        return np.concatenate(out)
+
+    x0 = np.clip(start, *BOUNDS)
+    res = least_squares(residuals, x0, bounds=BOUNDS, x_scale="jac", diff_step=1e-4)
+    H, eta, rho = (float(v) for v in res.x)
+    return RoughBergomi(xi, eta=eta, H=H, rho=rho)

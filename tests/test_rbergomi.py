@@ -4,7 +4,7 @@ from backends import BACKENDS, needs_core
 from scipy.integrate import quad
 
 from vollab import rbergomi as rb
-from vollab import varswap
+from vollab import surface, varswap
 
 BLP = rb.RoughBergomi(xi=0.235**2, eta=1.9, H=0.07, rho=-0.9)
 
@@ -161,6 +161,48 @@ def test_cpp_and_numpy_smiles_agree():
     a = rb.smile(BLP, K, 0.5, 128, 100_000, **kw)
     b = rb.smile(BLP, K, 0.5, 128, 100_000, backend="cpp", **kw)
     assert np.all(np.abs(a.iv - b.iv) < 4 * np.hypot(a.iv_stderr, b.iv_stderr))
+
+
+def synthetic_smiles(m, n_paths, seed, backend):
+    out = []
+    for i, T in enumerate((0.05, 0.15, 0.4)):
+        k = np.linspace(-2.0, 1.5, 9) * 0.2 * np.sqrt(T)
+        K = 100.0 * np.exp(k)
+        iv = rb.smile(
+            m,
+            np.exp(k),
+            T,
+            32,
+            n_paths,
+            seed=seed + i,
+            estimator="mixed",
+            antithetic=True,
+            backend=backend,
+        ).iv
+        out.append(
+            surface.Smile(
+                np.datetime64("2027-01-01"), T, 100.0, 1.0, K, iv, iv - 0.005, iv + 0.005, K, K
+            )
+        )
+    return out
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_calibration_recovers_parameters_on_common_random_numbers(backend):
+    truth = rb.RoughBergomi(xi=0.04, eta=1.5, H=0.1, rho=-0.8)
+    smiles = synthetic_smiles(truth, 20_000, 0, backend)
+    got = rb.calibrate(smiles, 0.04, n_steps=32, n_paths=20_000, seed=0, backend=backend)
+    assert (got.H, got.eta, got.rho) == pytest.approx((truth.H, truth.eta, truth.rho), abs=1e-4)
+
+
+@needs_core
+def test_calibration_with_fresh_paths_lands_near_the_truth():
+    truth = rb.RoughBergomi(xi=0.04, eta=1.5, H=0.1, rho=-0.8)
+    smiles = synthetic_smiles(truth, 400_000, 100, "cpp")
+    got = rb.calibrate(smiles, 0.04, n_steps=32, n_paths=40_000, seed=0, backend="cpp")
+    assert got.H == pytest.approx(truth.H, abs=0.01)
+    assert got.eta == pytest.approx(truth.eta, abs=0.05)
+    assert got.rho == pytest.approx(truth.rho, abs=0.02)
 
 
 def test_rejects_bad_input():
