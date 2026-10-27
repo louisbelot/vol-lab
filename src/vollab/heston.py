@@ -6,11 +6,10 @@ from functools import partial
 import numpy as np
 from numpy.typing import ArrayLike
 from scipy.optimize import least_squares
-from scipy.special import ndtr
 
 from vollab import fourier
 from vollab.iv import solve_normalized
-from vollab.surface import Smile, vol_weights
+from vollab.surface import Smile, delta_band, vol_weights
 
 
 @dataclass(frozen=True)
@@ -100,10 +99,8 @@ def calibrate(
 ) -> Heston:
     data = []
     for s in smiles:
-        sd = s.iv * np.sqrt(s.T)
-        call_delta = ndtr(-s.k / sd + 0.5 * sd)
         wt = vol_weights(s)
-        ok = np.isfinite(wt) & (call_delta >= delta[0]) & (call_delta <= delta[1])
+        ok = np.isfinite(wt) & delta_band(s, delta)
         data.append((s.F, s.K[ok], s.T, s.iv[ok], np.sqrt(wt[ok] / wt[ok].sum())))
 
     def residuals(x):

@@ -4,6 +4,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 import numpy as np
+from scipy.special import ndtr
 
 from vollab.american import european_equivalent
 from vollab.chains import Chain
@@ -38,6 +39,12 @@ class Smile:
 
 def vol_weights(s: Smile) -> np.ndarray:
     return 1.0 / (s.iv_ask - np.nan_to_num(s.iv_bid))
+
+
+def delta_band(s: Smile, delta: tuple[float, float]) -> np.ndarray:
+    sd = s.iv * np.sqrt(s.T)
+    call_delta = ndtr(-s.k / sd + 0.5 * sd)
+    return (call_delta >= delta[0]) & (call_delta <= delta[1])
 
 
 def parity_regression(
