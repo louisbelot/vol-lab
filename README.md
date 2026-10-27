@@ -10,9 +10,11 @@ quotes, and simulated with Andersen's QE scheme. SABR is fitted per expiry with
 Hagan's and Obloj's formulas, and through Hagan's arbitrage-free density PDE where
 the formulas break. A delta-hedging simulator checks the gamma P&L identity, Derman
 and Kamal's hedging error and Leland's transaction-cost vol. Rough Bergomi is simulated
-with the hybrid scheme and checked against exact Cholesky paths. The Heston QE
-simulator, the Asian path generator and the PDE solver also have a C++20 core, loaded
-through a small C ABI with ctypes, with numpy as the fallback.
+with the hybrid scheme, checked against exact Cholesky paths, priced with McCrickerd and
+Pakkanen's turbocharged estimator, and calibrated to the short end of the SPY surface
+on a forward variance curve read off variance swaps. The Heston QE simulator, the Asian
+path generator, the rough Bergomi simulator and the PDE solver also have a C++20 core,
+loaded through a small C ABI with ctypes, with numpy as the fallback.
 
 ![SPY smiles](docs/spy_smile.png)
 
@@ -149,7 +151,7 @@ The C++ backend and rough Bergomi:
 ```python
 import numpy as np
 
-from vollab import core, rbergomi
+from vollab import core, rbergomi, varswap
 from vollab.rbergomi import RoughBergomi
 
 pde.price(50, 50, 5 / 12, 0.1, 0.4, kind="put", american=True, nx=800, nt=800, backend="cpp")
@@ -164,15 +166,26 @@ core.heston_qe(h, 100.0, 10.0, 40, 1_000_000, seed=1, threads=4)  # (S_T, v_T) a
 m = RoughBergomi(xi=0.235**2, eta=1.9, H=0.07, rho=-0.9)
 r = rbergomi.smile(m, np.exp([-0.2, 0.0, 0.2]), T=1.0, n_steps=256, n_paths=200_000, seed=1)
 r.iv  # array([0.25272755, 0.19836382, 0.15385971]), strikes relative to S0 = 1
+r = rbergomi.smile(
+    m, np.exp([-0.2, 0.0, 0.2]), T=0.25, n_steps=312, n_paths=100_000, seed=1,
+    estimator="mixed", antithetic=True, backend="cpp",
+)
+r.iv, r.iv_stderr  # [0.3074, 0.2069, 0.1472] +- [0.0007, 0.0004, 0.0005]
+
+fv = varswap.ForwardVariance(T=[0.1, 0.5], W=[0.003, 0.019])  # variance swap total variances
+fv.xi  # array([0.03, 0.04]), piecewise-constant forward variance
+rbergomi.calibrate(smiles, xi=fv, backend="cpp")  # fits H, eta and rho with xi held fixed
 ```
 
 `python examples/spy_smile.py`, `python examples/convergence.py`,
 `python examples/spy_svi.py`, `python examples/spy_essvi.py`,
 `python examples/spy_heston.py`, `python examples/heston_qe.py` and
 `python examples/spy_sabr.py`, `python examples/sabr_arbfree.py` and
-`python examples/delta_hedging.py`, `python examples/rbergomi_smile.py` and
-`python examples/bench_core.py` redraw the charts. The SPY ones take 50 to 80 seconds
-each, most of it de-Americanizing 5,000 strikes three times (bid, mid, ask).
+`python examples/delta_hedging.py`, `python examples/rbergomi_smile.py`,
+`python examples/spy_rbergomi.py` and `python examples/bench_core.py` redraw the charts,
+and `python examples/rbergomi_turbo.py` prints the estimator comparison below. The SPY
+ones take 50 to 80 seconds each, most of it de-Americanizing 5,000 strikes three times
+(bid, mid, ask).
 
 ## Notes
 
@@ -578,13 +591,13 @@ Four results come out of it, each one a test:
   0.053, and 0.054 of that is the cost of buying the initial delta, which Leland's
   argument leaves out.
 
-**C++ core.** `cpp/` has three kernels behind a C ABI (`vl_heston_qe`,
-`vl_gbm_averages`, `vl_pde_price`), compiled into one shared library and loaded with
-ctypes. The Windows Python is built with MSVC and the C++ with MinGW, and a plain C
-interface over numpy buffers is the one thing both sides agree on without a binding
-generator. The MinGW build links its runtime statically, so the DLL only imports
-the Windows CRT. Errors come back as a return code plus a thread-local message, which
-`vollab.core` turns into `ValueError`.
+**C++ core.** `cpp/` has five kernels behind a C ABI (`vl_heston_qe`,
+`vl_gbm_averages`, `vl_rbergomi`, `vl_mixed_otm`, `vl_pde_price`), compiled into one
+shared library and loaded with ctypes. The Windows Python is built with MSVC and the
+C++ with MinGW, and a plain C interface over numpy buffers is the one thing both sides
+agree on without a binding generator. The MinGW build links its runtime statically, so
+the DLL only imports the Windows CRT. Errors come back as a return code plus a
+thread-local message, which `vollab.core` turns into `ValueError`.
 
 The PDE is a line-for-line port and agrees with the numpy solver to 1e-11 on 24
 combinations of option, exercise style and grid (on Hull's American put above the
@@ -609,10 +622,11 @@ Wichura's AS241, which matches scipy's `ndtri` to 8e-16 relative down to p = 1e-
 
 | | numpy | C++, 1 thread | C++, 16 threads |
 |---|---:|---:|---:|
-| Heston QE, 500k paths x 32 steps | 1218 | 305 | 30.4 |
-| Arithmetic Asian, 100k paths x 252 fixings | 304 | 161 | 19.9 |
-| European put PDE, 400 x 200 | 7.26 | 0.502 | |
-| American put PDE, 400 x 200 | 65.9 | 0.841 | |
+| Heston QE, 500k paths x 32 steps | 1204 | 305 | 30.2 |
+| Arithmetic Asian, 100k paths x 252 fixings | 254 | 157 | 19.9 |
+| Rough Bergomi, 50k paths x 256 steps | 830 | 332 | 44.3 |
+| European put PDE, 400 x 200 | 7.20 | 0.502 | |
+| American put PDE, 400 x 200 | 65.8 | 0.837 | |
 
 ![C++ speedups](docs/core_speed.png)
 
@@ -620,6 +634,17 @@ The Asian kernel started out slower than numpy on one thread (342 ms against 253
 each step paid 6.6 ns for the inverse CDF, while numpy draws normals with a ziggurat
 and runs exp vectorized. Switching to the ziggurat halved it. The American PDE gains
 the most because numpy runs Brennan-Schwartz as a Python loop.
+
+Rough Bergomi is dominated by the Volterra sum, n^2 / 2 multiply-adds per path against
+numpy's FFT convolution. Written as one dot product per date it was slower than numpy
+on one thread at 256 steps (887 ms against 825): each term waits on the previous add, a
+4-cycle chain. The kernel now runs 8 paths side by side with the increments stored
+[step][path], so the inner loop over paths has no dependency between iterations and
+compiles to packed SSE2 without `-ffast-math`. Every path still adds its terms in the
+same order, so the output is bit-for-bit what the scalar loop produced (checked on 5002
+antithetic paths, whose last group has 5 paths). One thread went from 887 to 332 ms.
+AVX2 would double the width again, but it needs `-march`, and the DLL has to run on any
+x86-64.
 
 **Rough Bergomi.** The variance is V_t = xi exp(eta Y_t - eta^2 var(Y_t) / 2), with
 Y_t = sqrt(2H) int_0^t (t - s)^(H - 1/2) dW_s, and the log price follows
@@ -656,6 +681,77 @@ which is not surprising with a vol of vol as large as eta = 1.9. With eta = 0.5 
 H = 0.1 the fitted slope is -0.39 to -0.42 across seeds against -0.40, and that is
 the case the tests use. Heston's skew, by contrast, tends to a constant as T goes to
 zero, which is part of why it could not fit the 8-day SPY smile above.
+
+**Turbocharged pricing.** Conditional on the Brownian motion W that drives the variance,
+the log price is Gaussian (Romano and Touzi). With S1 = exp(rho int sqrt(V) dW -
+rho^2 Q / 2) and the integrated variance Q = int V dt,
+ln S_T given W is N(ln S1 - (1 - rho^2) Q / 2, (1 - rho^2) Q). So the payoff can be
+replaced by its conditional expectation X = BS(S1, K, (1 - rho^2) Q), a Black-Scholes
+price with none of the W' noise left in it. The control variate is
+Y = BS(S1, K, rho^2 (Qmax - Q)), with Qmax the largest Q in the sample. Y is the time-T
+value of a timer option on S1 that expires once S1 has accumulated rho^2 Qmax of
+variance, so its mean is the known BS(1, K, rho^2 Qmax). The estimate is the mean of
+X + alpha Y minus alpha E[Y], with alpha fitted by regression, on antithetic pairs of
+(W, W'). At rho = 0 the control is a constant and only the conditioning helps; at
+rho = -1 the conditioning does nothing and Y carries it. `mixed_otm` has a numpy and a
+C++ version, which agree to 1e-11 on the same paths. Because the simulated grid is
+conditionally lognormal too (the scheme freezes V over each step), the estimator is
+unbiased for the discretized model, and a test checks it against plain payoffs on the
+same paths.
+
+With McCrickerd and Pakkanen's parameters (xi = 0.235^2, eta = 1.9, H = 0.07,
+T = 0.25, 312 steps) the mixed estimator reproduces their Table 2 to 0.05 vol points.
+`examples/rbergomi_turbo.py` repeats their variance experiment: 200 estimates of the 10
+delta put, ATM and 10 delta call vols from 2,000 paths each, RMSE against Table 2 in
+vol points, on one thread:
+
+| rho | estimator | 10P | ATM | 10C | ms per estimate |
+|---|---|---:|---:|---:|---:|
+| -0.9 | plain | 0.84 | 0.50 | 0.36 | 18.4 |
+| -0.9 | antithetic | 0.86 | 0.50 | 0.36 | 10.7 |
+| -0.9 | mixed | 0.35 | 0.23 | 0.18 | 10.9 |
+| 0 | plain | 0.63 | 0.84 | 0.86 | 18.4 |
+| 0 | antithetic | 0.64 | 0.78 | 0.89 | 10.6 |
+| 0 | mixed | 0.18 | 0.10 | 0.19 | 10.8 |
+
+Runtime times mean squared error, the cost of a confidence interval of a given width,
+drops 8.8 times at rho = -0.9 and 41 times at rho = 0 (the paper has 13 and 34).
+Antithetics alone only save time (two price paths per Volterra path); at a fixed path
+count the error does not move. For a fixed seed the mixed estimate is also smooth in the
+parameters, which is what makes least squares on simulated vols work.
+
+**Rough Bergomi on SPY.** The model takes a whole forward variance curve xi(t), and the
+market quotes one: E[int_0^T V dt] is the variance swap, which a log contract replicates
+with 2 int OTM(K) / K^2 dK. `varswap.total_variance` integrates that over a smile on
+(-inf, 0) and (0, inf), written with `log_ndtr` so the put times e^(-k) never
+overflows. On a flat smile it returns the input to rounding, on an SVI smile it agrees
+with Fukasawa's z-space formula, int w(k(z)) phi(z) dz with z = -d2, to 2e-16, and on a
+Heston smile it gives E[int v dt] to 2e-7. Differencing the total variances of
+consecutive expiries gives a piecewise-constant xi(t), so `calibrate` only has to find
+H, eta and rho. It runs bounded least squares on spread-weighted vol errors between 5
+and 95 delta, pricing each expiry with the mixed estimator on fixed seeds. On synthetic
+smiles made with the same seeds it recovers the parameters to 5e-7. Against smiles from
+400k independent paths, a 20k-path calibration returned H = 0.1008, eta = 1.498 and
+rho = -0.7995 (truth 0.1, 1.5 and -0.8).
+
+On the 2026-10-27 snapshot, with 7 expiries from 7 to 94 days, 40k paths and 128 steps,
+it takes 6.7 seconds and gives H = 0.178, eta = 2.95 and rho = -0.647. Heston on the
+same quotes gives v0 = 0.0202, kappa = 5.16, theta = 0.0514, xi = 1.51, rho = -0.626.
+Inside the band the two are close: spread-weighted vol RMSE of 0.31 to 0.68 points for
+rough Bergomi and 0.33 to 0.64 for Heston, each better on some expiries. Outside it they
+are not. On the puts beyond 5 delta rough Bergomi is off by 0.7 to 2.8 vol points and
+Heston by 2.0 to 7.3. At the lowest 7-day strike, 21% below the forward, the market has
+about 57% vol, rough Bergomi 47% and Heston 34%.
+
+![rough Bergomi on SPY](docs/spy_rbergomi.png)
+
+The skew panel measures all three the same way, as the slope at k = 0 of a quadratic
+through the 25 to 75 delta vols. The market's ATM skew falls like T^-0.36 from 7 days to
+5 months, rough Bergomi's like T^-0.41 and Heston's like T^-0.43. Between 7 and 17 days
+rough Bergomi overshoots it by 12 to 21% and Heston by 21 to 24%. Abi Jaber, Illand and Li
+(2024) found the same on SPX: rough Bergomi's skew is too steep at a week and then
+decays too fast. The fitted H = 0.18 is a compromise between the steep wings and the
+gentler ATM slope, not a measurement of roughness.
 
 ## Data
 
