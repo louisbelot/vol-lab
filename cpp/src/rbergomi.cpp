@@ -3,7 +3,6 @@
 #include <algorithm>
 #include <cmath>
 #include <numbers>
-#include <numeric>
 #include <stdexcept>
 
 #include "vl/parallel.hpp"
@@ -12,6 +11,9 @@
 
 namespace vl {
 namespace {
+
+constexpr int kLanes = 8;
+static_assert(kBlock % kLanes == 0);
 
 struct PairCov {
     double c00, c01, c11;
@@ -89,34 +91,46 @@ void rbergomi(const RoughBergomi& m, double T, std::span<const double> xi, bool 
     const Ziggurat& normal = ziggurat();
 
     for_blocks(paths, seed, threads, [&](Xoshiro256& gen, std::size_t begin, std::size_t end) {
-        std::vector<double> dW(n), w1(n), dB(n), Y(n);
-        auto write = [&](std::size_t idx, double s) {
+        constexpr int L = kLanes;
+        std::vector<double> dW(n * L), w1(n * L), dB(n * L), Y(n * L);
+        auto write = [&](int p, std::size_t idx, double s) {
             double ls = 0.0, ls1 = 0.0, q = 0.0;
             for (int t = 0; t < n; ++t) {
-                const double V = drift[t] * std::exp(s * m.eta * Y[t]);
+                const double V = drift[t] * std::exp(s * m.eta * Y[t * L + p]);
                 const double sv = s * std::sqrt(V);
                 q += V;
-                ls1 += sv * dW[t];
-                ls += sv * (m.rho * dW[t] + dB[t]);
+                ls1 += sv * dW[t * L + p];
+                ls += sv * (m.rho * dW[t * L + p] + dB[t * L + p]);
             }
             q *= dt;
             out.log_s[idx] = ls - 0.5 * q;
             out.log_s1[idx] = m.rho * ls1 - 0.5 * m.rho * m.rho * q;
             out.qv[idx] = q;
         };
-        for (std::size_t i = begin; i < end; ++i) {
-            for (int j = 0; j < n; ++j) {
-                const double z0 = normal(gen), z1 = normal(gen);
-                dW[j] = l00 * z0;
-                w1[j] = l10 * z0 + l11 * z1;
+        for (std::size_t i = begin; i < end; i += L) {
+            const int lanes = static_cast<int>(std::min<std::size_t>(L, end - i));
+            std::fill(dW.begin(), dW.end(), 0.0);
+            std::fill(w1.begin(), w1.end(), 0.0);
+            for (int p = 0; p < lanes; ++p) {
+                for (int j = 0; j < n; ++j) {
+                    const double z0 = normal(gen), z1 = normal(gen);
+                    dW[j * L + p] = l00 * z0;
+                    w1[j * L + p] = l10 * z0 + l11 * z1;
+                }
+                for (int j = 0; j < n; ++j) dB[j * L + p] = sd_perp * normal(gen);
             }
-            for (int j = 0; j < n; ++j) dB[j] = sd_perp * normal(gen);
-            Y[0] = 0.0;
-            for (int t = 1; t < n; ++t)
-                Y[t] = scale * (w1[t - 1] + std::inner_product(dW.begin(), dW.begin() + (t - 1),
-                                                               rev.begin() + (n - t), 0.0));
-            write(i, 1.0);
-            if (antithetic) write(paths + i, -1.0);
+            std::fill_n(Y.begin(), L, 0.0);
+            for (int t = 1; t < n; ++t) {
+                double acc[L] = {};
+                const double* gt = rev.data() + (n - t);
+                for (int j = 0; j + 1 < t; ++j)
+                    for (int p = 0; p < L; ++p) acc[p] += gt[j] * dW[j * L + p];
+                for (int p = 0; p < L; ++p) Y[t * L + p] = scale * (w1[(t - 1) * L + p] + acc[p]);
+            }
+            for (int p = 0; p < lanes; ++p) {
+                write(p, i + p, 1.0);
+                if (antithetic) write(p, paths + i + p, -1.0);
+            }
         }
     });
 }
