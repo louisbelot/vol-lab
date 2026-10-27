@@ -496,3 +496,98 @@ probably a direct O(n^2) sum for small n and an FFT above it), a turbocharged
 estimator with the mixed control variate of McCrickerd and Pakkanen, and a
 calibration of rough Bergomi to the short end of the SPY surface where Heston failed.
 Barriers and Asians in the core after that.
+
+## 2026-10-27: Rough Bergomi in C++, turbocharged pricing and SPY calibration
+
+Rough Bergomi moved into the C++ core, got McCrickerd and Pakkanen's mixed estimator,
+and was calibrated to the short end of the SPY surface on a forward variance curve
+taken from variance swaps.
+
+Built:
+
+- `cpp/include/vl/paths.hpp`: the block and stream logic that `mc.cpp` had inline,
+  shared by every Monte Carlo kernel now (`for_blocks`, `for_paths`).
+- `cpp/src/rbergomi.cpp`: the hybrid scheme with kappa = 1 (b*_k, the 2 x 2 exact
+  first step, the Volterra sum), returning ln S_T, ln S1_T and the integrated variance
+  per path, with antithetics on all three Brownian motions. `mixed_otm` evaluates the
+  conditional payoff and the timer-option control for each strike, in parallel over
+  strikes. Both are behind `vl_rbergomi` and `vl_mixed_otm`; the ABI is now 2.
+- `rbergomi.terminal` (numpy or C++), `base_otm`, `mixed_otm`, and `smile` with
+  `estimator`, `antithetic` and `backend`. `RoughBergomi.xi` can be a curve.
+- `varswap.py`: `total_variance` (the log-contract integral over a smile),
+  `ForwardVariance` (piecewise-constant xi(t), right-continuous) and `from_surface`.
+- `rbergomi.calibrate`: H, eta and rho by least squares on simulated vols with fixed
+  seeds and xi held fixed. `surface.delta_band` is now shared with `heston.calibrate`.
+- `examples/rbergomi_turbo.py`, `examples/spy_rbergomi.py`, and a rough Bergomi row in
+  `bench_core.py`.
+
+Checks (all measured today):
+
+- C++: b*_k sits between k - 1 and k and approaches k - 1/2 + (alpha - 1) / (24 (k -
+  1/2)) at k = 100 and 1000; the scheme variance is exact on the first step and within
+  0.1% of t^(2H) after. With eta = 0 the integrated variance is exact and antithetic
+  ln S1 pairs sum to -rho^2 xi T to 1e-14. E[S], E[S1] and E[Q] are right within four
+  standard errors on a two-level xi curve. The variance of Q matches a closed form built
+  from the scheme's own covariance of (Y_s, Y_t), on four seeds; shifting the kernel by
+  one step in that formula fails at about 8 sigma, so the test can see an indexing bug.
+  Threads and path count do not change the paths.
+- The mixed estimator is exact (zero standard error) when rho = 0 and eta = 0, agrees
+  with plain payoffs on the same paths, and reproduces McCrickerd and Pakkanen's Table 2
+  within four combined standard errors on both backends (largest gap 0.05 vol points).
+  The numpy and C++ versions agree to 1e-11 on identical inputs.
+- Variance swap: flat smile to rounding, SVI against Fukasawa's z-space integral to
+  2e-16, a Heston smile against E[int v dt] to 2.2e-7.
+- Calibration: same-seed synthetic smiles give back H, eta and rho to 5e-7 on both
+  backends (2.4 s numpy, 0.3 s C++). Against 400k-path smiles a 20k-path fit gave
+  H = 0.1008, eta = 1.498, rho = -0.7995 for 0.1, 1.5, -0.8.
+- Rough Bergomi tests pass on three other seed sets. 432 Python tests, 41 C++ tests.
+
+Speed, best of 3, 50k paths x 256 steps: numpy 830 ms, C++ 887 ms on one thread with
+a dot product per date, 332 ms after interleaving 8 paths, 44.3 ms on 16 threads. The
+interleaved output equals the scalar output bit for bit (5002 antithetic paths, last
+group of 5). The mixed estimator over 200k paths and 20 strikes: 348 ms numpy, 33 ms C++.
+
+Estimator comparison (2,000 paths, 200 repeats, T = 0.25): runtime times squared vol
+error falls 8.8x at rho = -0.9 and 41x at rho = 0 against plain payoffs. The paper
+reports 13x and 34x.
+
+SPY, 2026-10-27 19:08 UTC, 7 expiries from 7 to 94 days: H = 0.178, eta = 2.95,
+rho = -0.647 in 6.7 s. Inside 5 to 95 delta rough Bergomi and Heston are both within
+0.3 to 0.7 vol points. On the puts beyond 5 delta rough Bergomi is off by 0.7 to 2.8 and
+Heston by 2.0 to 7.3. ATM skew slopes in log T: market -0.36, rough Bergomi -0.41,
+Heston -0.43; both models overshoot the 7 to 17 day skew (by 12 to 21% and 21 to 24%).
+
+Design notes and things that went wrong:
+
+- The first benchmark never ran: a leftover `cat >` in the shell command sat waiting on
+  stdin while I waited on the benchmark. Twenty minutes lost to a missing file.
+- The scalar Volterra loop lost to numpy's FFT on one thread at 256 steps. The fix was
+  layout, not math: [step][path] storage with 8 lanes turns the inner loop into
+  independent adds across paths. Summation order per path is unchanged, so no
+  `-ffast-math` and no change in output. Lane groups never cross a block of 1024 paths,
+  which a static_assert pins down.
+- `stderr` is a macro on MinGW and glibc, so a parameter named that breaks the build.
+  It is `se` now.
+- My first variance-of-Q test failed. The kernel was fine: for s = t I had used the
+  scheme variance, which already contains the convolution sum, and then added the sum
+  again.
+- The discretized model is still conditionally lognormal because V is frozen over each
+  step, so the mixed estimator is exact for the same grid the plain estimator uses. That
+  is why the two can be compared path for path rather than only in the limit.
+- At the deep put (k = -0.3) with rho = -0.9 the mixed estimator only cuts the standard
+  error to 0.62 to 0.71 of plain payoffs depending on the seed; nearer the money it is
+  0.45 to 0.56. The test asserts improvement everywhere and the stronger bound only
+  from k = -0.1 up, instead of a seed that happens to pass.
+- `total_variance` first multiplied the put price by e^(-k) and overflowed on the
+  infinite range. It now forms N(-d2) - exp(log N(-d1) - k) directly. Heston smiles are
+  a poor reference far out (COS vols turn into noise past |k| = 1 at short maturities),
+  so that test truncates at |k| = 3 and fills unusable vols with 0.1%.
+- The skew panel started with eSSVI as the market. eSSVI is a global fit and its short
+  end is off by about a vol point, so the panel now fits a quadratic to the 25 to 75
+  delta quotes and measures the models the same way at the same strikes. With eSSVI the
+  models looked like they undershot the skew; measured consistently they overshoot it.
+- I first credited the "too steep at a week, decays too fast" finding to the wrong paper.
+  It is Abi Jaber, Illand and Li (2024).
+
+Next: vega, vanna and volga hedging, then gamma scalping on historical data. A two-factor
+Bergomi model would be the natural comparison for the skew overshoot above.
