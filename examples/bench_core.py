@@ -6,6 +6,7 @@ import numpy as np
 
 from vollab import core, mc, pde
 from vollab import heston_mc as hm
+from vollab import rbergomi as rb
 from vollab.heston import Heston
 
 h = Heston(v0=0.04, kappa=0.5, theta=0.04, xi=1.0, rho=-0.9)
@@ -34,6 +35,11 @@ def asian(backend, threads=0):
     return lambda: core.gbm_averages(*args, seed=1, threads=threads)
 
 
+def rough(backend, threads=0):
+    m = rb.RoughBergomi(xi=0.04, eta=1.9, H=0.07, rho=-0.9)
+    return lambda: rb.terminal(m, 1.0, 256, 50_000, seed=1, backend=backend, threads=threads)
+
+
 def put(backend, american):
     return lambda: pde.price(
         50.0,
@@ -52,6 +58,7 @@ def put(backend, american):
 rows = [
     ("Heston QE, 500k paths x 32 steps", heston, 3),
     ("Arithmetic Asian, 100k paths x 252 fixings", asian, 3),
+    ("Rough Bergomi, 50k paths x 256 steps", rough, 3),
 ]
 results = []
 for name, job, repeat in rows:
