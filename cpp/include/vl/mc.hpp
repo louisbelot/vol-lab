@@ -4,9 +4,9 @@
 #include <cstdint>
 #include <span>
 
-namespace vl {
+#include "vl/paths.hpp"
 
-inline constexpr std::size_t kBlock = 1024;
+namespace vl {
 
 struct Heston {
     double v0, kappa, theta, xi, rho;

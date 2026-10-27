@@ -6,8 +6,7 @@
 #include <stdexcept>
 
 #include "vl/normal.hpp"
-#include "vl/parallel.hpp"
-#include "vl/rng.hpp"
+#include "vl/paths.hpp"
 #include "vl/ziggurat.hpp"
 
 namespace vl {
@@ -17,18 +16,6 @@ std::size_t base_paths(std::size_t n_out, bool antithetic) {
     if (antithetic && n_out % 2)
         throw std::invalid_argument("antithetic output needs an even number of paths");
     return antithetic ? n_out / 2 : n_out;
-}
-
-template <class Path>
-void for_paths(std::size_t n, std::uint64_t seed, unsigned threads, Path&& path) {
-    const std::size_t blocks = (n + kBlock - 1) / kBlock;
-    const auto rngs = streams(seed, blocks);
-    parallel_for(blocks, threads, [&](std::size_t b) {
-        Xoshiro256 g = rngs[b];
-        const std::size_t end = std::min(n, (b + 1) * kBlock);
-        for (std::size_t i = b * kBlock; i < end; ++i)
-            if (!path(g, i)) return;
-    });
 }
 
 class QEStep {
