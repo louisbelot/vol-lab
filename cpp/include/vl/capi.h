@@ -27,6 +27,14 @@ VL_API int vl_gbm_averages(double S, double T, double r, double q, double sigma,
                            int antithetic, uint64_t seed, int threads, int64_t n_out,
                            double* arith, double* geo);
 
+VL_API int vl_rbergomi(double eta, double H, double rho, double T, const double* xi, int n_steps,
+                       int antithetic, uint64_t seed, int threads, int64_t n_out, double* log_s,
+                       double* log_s1, double* qv);
+
+VL_API int vl_mixed_otm(const double* log_s1, const double* qv, int64_t n, double rho,
+                        int antithetic, const double* k, int64_t n_k, int threads, double* price,
+                        double* se);
+
 VL_API int vl_pde_price(double S, double K, double T, double r, double sigma, double q, int call,
                         int american, int nx, int nt, double n_sd, int rannacher, double* out);
 

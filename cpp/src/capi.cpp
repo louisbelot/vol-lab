@@ -9,6 +9,7 @@
 #include "vl/normal.hpp"
 #include "vl/parallel.hpp"
 #include "vl/pde.hpp"
+#include "vl/rbergomi.hpp"
 
 namespace {
 
@@ -38,7 +39,7 @@ std::size_t count(int64_t n) {
 
 extern "C" {
 
-int vl_abi_version(void) { return 1; }
+int vl_abi_version(void) { return 2; }
 
 const char* vl_last_error(void) { return last_error.c_str(); }
 
@@ -66,6 +67,28 @@ int vl_gbm_averages(double S, double T, double r, double q, double sigma, int n_
         const auto n = count(n_out);
         vl::gbm_averages(S, T, r, q, sigma, n_fix, antithetic != 0, seed, threads_arg(threads),
                          std::span(arith, n), std::span(geo, n));
+    });
+}
+
+int vl_rbergomi(double eta, double H, double rho, double T, const double* xi, int n_steps,
+                int antithetic, uint64_t seed, int threads, int64_t n_out, double* log_s,
+                double* log_s1, double* qv) {
+    return guarded([&] {
+        if (n_steps < 1) throw std::invalid_argument("need at least one step");
+        const auto n = count(n_out);
+        vl::rbergomi({eta, H, rho}, T, std::span(xi, static_cast<std::size_t>(n_steps)),
+                     antithetic != 0, seed, threads_arg(threads),
+                     {std::span(log_s, n), std::span(log_s1, n), std::span(qv, n)});
+    });
+}
+
+int vl_mixed_otm(const double* log_s1, const double* qv, int64_t n, double rho, int antithetic,
+                 const double* k, int64_t n_k, int threads, double* price, double* se) {
+    return guarded([&] {
+        const auto m = count(n), mk = count(n_k);
+        vl::mixed_otm(std::span(log_s1, m), std::span(qv, m), rho, antithetic != 0,
+                      std::span(k, mk), threads_arg(threads), std::span(price, mk),
+                      std::span(se, mk));
     });
 }
 

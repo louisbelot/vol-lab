@@ -13,7 +13,7 @@ from vollab.heston import Heston
 
 Backend = Literal["numpy", "cpp"]
 
-ABI = 1
+ABI = 2
 _LIBS = {"win32": "libvollab_core.dll", "darwin": "libvollab_core.dylib"}
 _F64 = np.ctypeslib.ndpointer(np.float64, flags="C_CONTIGUOUS")
 
@@ -39,6 +39,8 @@ def _lib() -> ctypes.CDLL | None:
     lib.vl_ndtri.restype = None
     lib.vl_heston_qe.argtypes = [d] * 7 + [i, i, d, i, u64, i, i64, _F64, _F64]
     lib.vl_gbm_averages.argtypes = [d] * 5 + [i, i, u64, i, i64, _F64, _F64]
+    lib.vl_rbergomi.argtypes = [d] * 4 + [_F64, i, i, u64, i, i64, _F64, _F64, _F64]
+    lib.vl_mixed_otm.argtypes = [_F64, _F64, i64, d, i, _F64, i64, i, _F64, _F64]
     lib.vl_pde_price.argtypes = [d] * 6 + [i, i, i, i, d, i, _F64]
     return lib
 
@@ -129,6 +131,46 @@ def gbm_averages(
     )
     _check(lib, code)
     return arith.reshape(k, n), geo.reshape(k, n)
+
+
+def rbergomi(
+    eta: float,
+    H: float,
+    rho: float,
+    T: float,
+    xi: np.ndarray,
+    n_paths: int,
+    antithetic: bool = False,
+    seed: int | np.random.Generator | None = None,
+    threads: int = 0,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    lib = _require()
+    xi = np.ascontiguousarray(xi, dtype=np.float64)
+    n = 2 * (n_paths // 2) if antithetic else n_paths
+    log_s, log_s1, qv = np.empty(n), np.empty(n), np.empty(n)
+    code = lib.vl_rbergomi(
+        eta, H, rho, T, xi, len(xi), antithetic, seed64(seed), threads, n, log_s, log_s1, qv
+    )
+    _check(lib, code)
+    return log_s, log_s1, qv
+
+
+def mixed_otm(
+    log_s1: np.ndarray,
+    qv: np.ndarray,
+    rho: float,
+    k: np.ndarray,
+    antithetic: bool = False,
+    threads: int = 0,
+) -> tuple[np.ndarray, np.ndarray]:
+    lib = _require()
+    log_s1 = np.ascontiguousarray(log_s1, dtype=np.float64)
+    qv = np.ascontiguousarray(qv, dtype=np.float64)
+    k = np.ascontiguousarray(k, dtype=np.float64)
+    price, se = np.empty(len(k)), np.empty(len(k))
+    code = lib.vl_mixed_otm(log_s1, qv, len(qv), rho, antithetic, k, len(k), threads, price, se)
+    _check(lib, code)
+    return price, se
 
 
 def pde_price(
