@@ -46,6 +46,17 @@ def price(
     return w * (disc_S * ndtr(w * d1) - disc_K * ndtr(w * d2))
 
 
+def black_otm(log_f: ArrayLike, k: float, w: ArrayLike) -> np.ndarray:
+    log_f, w = np.asarray(log_f, dtype=float), np.asarray(w, dtype=float)
+    s = -1.0 if k < 0.0 else 1.0
+    f, K = np.exp(log_f), np.exp(k)
+    sd = np.sqrt(w)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        d1 = (log_f - k) / sd + 0.5 * sd
+        p = s * (f * ndtr(s * d1) - K * ndtr(s * (d1 - sd)))
+    return np.where(w > 0.0, p, np.maximum(s * (f - K), 0.0))
+
+
 class Greeks(NamedTuple):
     delta: np.ndarray
     gamma: np.ndarray

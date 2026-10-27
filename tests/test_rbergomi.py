@@ -1,8 +1,10 @@
 import numpy as np
 import pytest
+from backends import BACKENDS, needs_core
 from scipy.integrate import quad
 
 from vollab import rbergomi as rb
+from vollab import varswap
 
 BLP = rb.RoughBergomi(xi=0.235**2, eta=1.9, H=0.07, rho=-0.9)
 
@@ -84,8 +86,89 @@ def test_atm_skew_follows_the_power_law():
     assert slope == pytest.approx(m.H - 0.5, abs=0.04)
 
 
+def test_terminal_values_match_the_full_paths():
+    m = rb.RoughBergomi(xi=0.04, eta=1.2, H=0.1, rho=-0.6)
+    p = rb.simulate(m, 0.5, 16, 1000, seed=8)
+    t = rb.terminal(m, 0.5, 16, 1000, seed=8)
+    np.testing.assert_allclose(t.log_s, np.log(p.S[:, -1]), rtol=1e-12, atol=1e-13)
+    np.testing.assert_allclose(t.qv, p.V[:, :-1].sum(axis=1) * 0.5 / 16, rtol=1e-12)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_antithetic_pairs_without_vol_of_vol(backend):
+    m = rb.RoughBergomi(xi=0.04, eta=0.0, H=0.1, rho=-0.7)
+    t = rb.terminal(m, 1.0, 8, 1001, antithetic=True, seed=1, backend=backend)
+    assert len(t.qv) == 1000
+    np.testing.assert_allclose(t.qv, 0.04, rtol=1e-14)
+    np.testing.assert_allclose(t.log_s1[:500] + t.log_s1[500:], -0.49 * 0.04, atol=1e-14)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_forward_variance_curve_is_followed(backend):
+    fv = varswap.ForwardVariance([0.1, 0.3], [0.002, 0.014])
+    m = rb.RoughBergomi(xi=fv, eta=1.5, H=0.1, rho=-0.8)
+    t = rb.terminal(m, 0.3, 30, 200_000, seed=2, backend=backend)
+    se = t.qv.std() / np.sqrt(len(t.qv))
+    assert abs(t.qv.mean() - 0.014) < 4 * se
+    S = np.exp(t.log_s)
+    assert abs(S.mean() - 1.0) < 4 * S.std() / np.sqrt(len(S))
+
+
+TABLE2 = {
+    -0.9: ([-0.1787, 0.0, 0.1041], [0.2961, 0.2061, 0.1576]),
+    0.0: ([-0.1475, 0.0, 0.1656], [0.2417, 0.2173, 0.2466]),
+}
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("rho", [-0.9, 0.0])
+def test_mixed_estimator_reproduces_mccrickerd_pakkanen(backend, rho):
+    k, ref = TABLE2[rho]
+    m = rb.RoughBergomi(xi=0.235**2, eta=1.9, H=0.07, rho=rho)
+    n = 200_000 if backend == "cpp" else 40_000
+    r = rb.smile(
+        m, np.exp(k), 0.25, 312, n, seed=1, estimator="mixed", antithetic=True, backend=backend
+    )
+    assert np.all(np.abs(r.iv - ref) < 4 * np.hypot(r.iv_stderr, 0.0008))
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_mixed_estimator_agrees_with_plain_payoffs_at_lower_variance(backend):
+    K = np.exp([-0.3, -0.1, 0.0, 0.1])
+    kw = dict(n_paths=100_000, seed=3, antithetic=True, backend=backend)
+    base = rb.smile(BLP, K, 0.1, 64, estimator="base", **kw)
+    mixed = rb.smile(BLP, K, 0.1, 64, estimator="mixed", **kw)
+    assert np.all(np.abs(base.iv - mixed.iv) < 4 * np.hypot(base.iv_stderr, mixed.iv_stderr))
+    assert np.all(mixed.iv_stderr < base.iv_stderr)
+    assert np.all(mixed.iv_stderr[1:] < 0.65 * base.iv_stderr[1:])
+
+
+@needs_core
+def test_cpp_mixed_estimator_matches_numpy_on_the_same_paths():
+    t = rb.terminal(BLP, 0.25, 32, 20_000, antithetic=True, seed=4)
+    k = np.linspace(-0.4, 0.2, 13)
+    for antithetic in (False, True):
+        ref = rb.mixed_otm(t.log_s1, t.qv, BLP.rho, k, antithetic)
+        got = rb.mixed_otm(t.log_s1, t.qv, BLP.rho, k, antithetic, backend="cpp")
+        np.testing.assert_allclose(got[0], ref[0], rtol=1e-11)
+        np.testing.assert_allclose(got[1], ref[1], rtol=1e-8)
+
+
+@needs_core
+def test_cpp_and_numpy_smiles_agree():
+    K = np.exp([-0.25, 0.0, 0.15])
+    kw = dict(seed=5, estimator="mixed", antithetic=True)
+    a = rb.smile(BLP, K, 0.5, 128, 100_000, **kw)
+    b = rb.smile(BLP, K, 0.5, 128, 100_000, backend="cpp", **kw)
+    assert np.all(np.abs(a.iv - b.iv) < 4 * np.hypot(a.iv_stderr, b.iv_stderr))
+
+
 def test_rejects_bad_input():
     with pytest.raises(ValueError, match="H"):
         rb.RoughBergomi(xi=0.04, eta=1.0, H=0.5, rho=0.0)
     with pytest.raises(ValueError, match="scheme"):
         rb.volterra(0.1, 1.0, 4, 10, "euler")
+    with pytest.raises(ValueError, match="estimator"):
+        rb.smile(BLP, [1.0], 0.1, 4, 100, estimator="turbo")
+    with pytest.raises(ValueError, match="rho"):
+        rb.mixed_otm(np.zeros(4), np.ones(4), 1.5, [0.0])

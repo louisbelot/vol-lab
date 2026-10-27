@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Literal, NamedTuple
 
@@ -9,16 +10,19 @@ from scipy.linalg import cholesky
 from scipy.signal import fftconvolve
 from scipy.special import hyp2f1
 
-from vollab.bs import norm_pdf
+from vollab import core
+from vollab.bs import black_otm, norm_pdf
+from vollab.core import Backend, use_cpp
 from vollab.iv import implied_vol
 from vollab.mc import Seed
 
 Scheme = Literal["hybrid", "exact"]
+Estimator = Literal["base", "mixed"]
 
 
 @dataclass(frozen=True)
 class RoughBergomi:
-    xi: float
+    xi: float | Callable[[np.ndarray], np.ndarray]
     eta: float
     H: float
     rho: float
@@ -27,11 +31,23 @@ class RoughBergomi:
         if not 0.0 < self.H < 0.5:
             raise ValueError(f"H must lie in (0, 1/2), got {self.H}")
 
+    def forward_variance(self, t: ArrayLike) -> np.ndarray:
+        t = np.asarray(t, dtype=float)
+        return (
+            np.asarray(self.xi(t), dtype=float) if callable(self.xi) else np.full_like(t, self.xi)
+        )
+
 
 class Paths(NamedTuple):
     t: np.ndarray
     S: np.ndarray
     V: np.ndarray
+
+
+class Terminal(NamedTuple):
+    log_s: np.ndarray
+    log_s1: np.ndarray
+    qv: np.ndarray
 
 
 class SmileMC(NamedTuple):
@@ -121,12 +137,102 @@ def simulate(
     rng = np.random.default_rng(seed)
     dt = T / n_steps
     Y, dW, var = volterra(m.H, T, n_steps, n_paths, scheme, rng)
-    V = m.xi * np.exp(m.eta * Y - 0.5 * m.eta**2 * var)
+    t = np.linspace(0.0, T, n_steps + 1)
+    V = m.forward_variance(t) * np.exp(m.eta * Y - 0.5 * m.eta**2 * var)
     dZ = m.rho * dW + np.sqrt((1 - m.rho**2) * dt) * rng.standard_normal(dW.shape)
     v = V[:, :-1]
     log_s = np.cumsum(np.sqrt(v) * dZ - 0.5 * v * dt, axis=1)
     S = np.exp(np.concatenate([np.zeros((n_paths, 1)), log_s], axis=1))
-    return Paths(np.linspace(0.0, T, n_steps + 1), S, V)
+    return Paths(t, S, V)
+
+
+def _terminal_numpy(m, T, n_steps, n_paths, antithetic, scheme, rng):
+    dt = T / n_steps
+    Y, dW, var = volterra(m.H, T, n_steps, n_paths, scheme, rng)
+    dB = np.sqrt((1 - m.rho**2) * dt) * rng.standard_normal(dW.shape)
+    drift = m.forward_variance(np.arange(n_steps) * dt) * np.exp(-0.5 * m.eta**2 * var[:-1])
+    out = []
+    for sign in (1.0, -1.0) if antithetic else (1.0,):
+        V = drift * np.exp(sign * m.eta * Y[:, :-1])
+        sv = sign * np.sqrt(V)
+        qv = V.sum(axis=1) * dt
+        log_s1 = m.rho * (sv * dW).sum(axis=1) - 0.5 * m.rho**2 * qv
+        log_s = (sv * (m.rho * dW + dB)).sum(axis=1) - 0.5 * qv
+        out.append(Terminal(log_s, log_s1, qv))
+    return out
+
+
+def terminal(
+    m: RoughBergomi,
+    T: float,
+    n_steps: int,
+    n_paths: int,
+    antithetic: bool = False,
+    scheme: Scheme = "hybrid",
+    seed: Seed = None,
+    batch: int = 50_000,
+    backend: Backend = "numpy",
+    threads: int = 0,
+) -> Terminal:
+    if use_cpp(backend):
+        if scheme != "hybrid":
+            raise ValueError("the C++ core only has the hybrid scheme")
+        xi = m.forward_variance(np.arange(n_steps) * (T / n_steps))
+        return Terminal(
+            *core.rbergomi(m.eta, m.H, m.rho, T, xi, n_paths, antithetic, seed, threads)
+        )
+    rng = np.random.default_rng(seed)
+    n = n_paths // 2 if antithetic else n_paths
+    parts = []
+    for start in range(0, n, batch):
+        parts.append(_terminal_numpy(m, T, n_steps, min(batch, n - start), antithetic, scheme, rng))
+    return Terminal(
+        *(np.concatenate([p[j][i] for j in range(len(parts[0])) for p in parts]) for i in range(3))
+    )
+
+
+def _pairs(x: np.ndarray, antithetic: bool) -> np.ndarray:
+    return 0.5 * (x[: len(x) // 2] + x[len(x) // 2 :]) if antithetic else x
+
+
+def base_otm(
+    log_s: np.ndarray, k: ArrayLike, antithetic: bool = False
+) -> tuple[np.ndarray, np.ndarray]:
+    k = np.atleast_1d(np.asarray(k, dtype=float))
+    price, se = np.empty_like(k), np.empty_like(k)
+    for j, kj in enumerate(k):
+        s = -1.0 if kj < 0.0 else 1.0
+        pay = _pairs(np.maximum(s * (np.exp(log_s) - np.exp(kj)), 0.0), antithetic)
+        price[j], se[j] = pay.mean(), pay.std(ddof=1) / np.sqrt(len(pay))
+    return price, se
+
+
+def mixed_otm(
+    log_s1: np.ndarray,
+    qv: np.ndarray,
+    rho: float,
+    k: ArrayLike,
+    antithetic: bool = False,
+    backend: Backend = "numpy",
+    threads: int = 0,
+) -> tuple[np.ndarray, np.ndarray]:
+    k = np.atleast_1d(np.asarray(k, dtype=float))
+    if use_cpp(backend):
+        return core.mixed_otm(log_s1, qv, rho, k, antithetic, threads)
+    if abs(rho) > 1.0:
+        raise ValueError(f"rho must lie in [-1, 1], got {rho}")
+    q_max = qv.max()
+    price, se = np.empty_like(k), np.empty_like(k)
+    for j, kj in enumerate(k):
+        X = _pairs(black_otm(log_s1, kj, (1 - rho**2) * qv), antithetic)
+        Y = _pairs(black_otm(log_s1, kj, rho**2 * (q_max - qv)), antithetic)
+        dy = Y - Y.mean()
+        cyy = dy @ dy
+        alpha = -((X - X.mean()) @ dy) / cyy if cyy > 0.0 else 0.0
+        Z = X + alpha * Y
+        price[j] = Z.mean() - alpha * black_otm(0.0, kj, rho**2 * q_max)
+        se[j] = Z.std(ddof=1) / np.sqrt(len(Z))
+    return price, se
 
 
 def smile(
@@ -138,24 +244,23 @@ def smile(
     scheme: Scheme = "hybrid",
     seed: Seed = None,
     batch: int = 50_000,
+    estimator: Estimator = "base",
+    antithetic: bool = False,
+    backend: Backend = "numpy",
+    threads: int = 0,
 ) -> SmileMC:
+    if estimator not in ("base", "mixed"):
+        raise ValueError(f"estimator must be 'base' or 'mixed', got {estimator!r}")
     K = np.atleast_1d(np.asarray(K, dtype=float))
-    w = np.where(K < 1.0, -1.0, 1.0)
-    rng = np.random.default_rng(seed)
-    s1 = np.zeros_like(K)
-    s2 = np.zeros_like(K)
-    done = 0
-    while done < n_paths:
-        size = min(batch, n_paths - done)
-        ST = simulate(m, T, n_steps, size, scheme, rng).S[:, -1]
-        pay = np.maximum(w * (ST[:, None] - K), 0.0)
-        s1 += pay.sum(axis=0)
-        s2 += (pay * pay).sum(axis=0)
-        done += size
-    price = s1 / n_paths
-    stderr = np.sqrt((s2 / n_paths - price**2) / (n_paths - 1))
-    call = np.where(w > 0, price, price + 1.0 - K)
+    k = np.log(K)
+    p = terminal(m, T, n_steps, n_paths, antithetic, scheme, seed, batch, backend, threads)
+    if estimator == "mixed":
+        price, stderr = mixed_otm(p.log_s1, p.qv, m.rho, k, antithetic, backend, threads)
+    else:
+        price, stderr = base_otm(p.log_s, k, antithetic)
+    call = np.where(k < 0.0, price + 1.0 - K, price)
     iv = implied_vol(call, 1.0, K, T, 0.0)
     sd = iv * np.sqrt(T)
-    vega = norm_pdf(-np.log(K) / sd + 0.5 * sd) * np.sqrt(T)
+    vega = norm_pdf(-k / sd + 0.5 * sd) * np.sqrt(T)
     return SmileMC(K, price, stderr, iv, stderr / vega)
+
