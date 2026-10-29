@@ -1,13 +1,15 @@
 from __future__ import annotations
 
-from dataclasses import astuple, dataclass
+from dataclasses import astuple, dataclass, replace
 from functools import partial
+from typing import NamedTuple
 
 import numpy as np
 from numpy.typing import ArrayLike
 from scipy.optimize import least_squares
 
 from vollab import fourier
+from vollab.bs import payoff_sign
 from vollab.iv import solve_normalized
 from vollab.surface import Smile, delta_band, vol_weights
 
@@ -20,7 +22,7 @@ class Heston:
     xi: float
     rho: float
 
-    def cf(self, u: ArrayLike, T: float) -> np.ndarray:
+    def cd(self, u: ArrayLike, T: float) -> tuple[np.ndarray, np.ndarray]:
         u = np.asarray(u, dtype=complex)
         kappa, xi = self.kappa, self.xi
         b = kappa - self.rho * xi * 1j * u
@@ -29,6 +31,10 @@ class Heston:
         e = np.exp(-d * T)
         C = kappa * self.theta / xi**2 * ((b - d) * T - 2.0 * np.log((1.0 - g * e) / (1.0 - g)))
         D = (b - d) / xi**2 * (1.0 - e) / (1.0 - g * e)
+        return C, D
+
+    def cf(self, u: ArrayLike, T: float) -> np.ndarray:
+        C, D = self.cd(u, T)
         return np.exp(C + D * self.v0)
 
     def integrated_variance(self, T: float) -> float:
@@ -78,6 +84,55 @@ class Heston:
     @property
     def feller(self) -> float:
         return 2.0 * self.kappa * self.theta - self.xi**2
+
+
+class StateGreeks(NamedTuple):
+    price: np.ndarray
+    delta: np.ndarray
+    dv: np.ndarray
+
+
+def state_greeks(
+    h: Heston,
+    F: ArrayLike,
+    v: ArrayLike,
+    K: float,
+    T: float,
+    kind: str = "call",
+    D: float = 1.0,
+    N: int = 1024,
+    L: float = 10.0,
+) -> StateGreeks:
+    w = payoff_sign(kind)
+    F, v = np.broadcast_arrays(np.asarray(F, dtype=float), np.asarray(v, dtype=float))
+    lo, hi = replace(h, v0=float(v.min())), replace(h, v0=float(v.max()))
+    c1_hi, c2_hi = hi.cumulants(T)
+    half = L * np.sqrt(c2_hi + np.sqrt(abs(fourier.fourth_cumulant(partial(hi.cf, T=T)))))
+    a, b = c1_hi - half, lo.cumulants(T)[0] + half
+
+    u = np.arange(N) * np.pi / (b - a)
+    C, Du = h.cd(u, T)
+    phi = np.exp(C - 1j * u * a + v[..., None] * Du)
+    phi[..., 0] *= 0.5
+
+    x = np.log(F / K)[..., None]
+    start = x + a
+    end = np.minimum(0.0, x + b)
+    span = end - start
+    ud = u * span
+    e = np.exp(end)
+    chi = (np.cos(ud) * e - np.exp(start) + u * np.sin(ud) * e) / (1.0 + u * u)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        psi = np.where(u > 0, np.sin(ud) / u, span)
+    A = np.where(span > 0, 2.0 * K / (b - a), 0.0)
+    put = A * (psi - chi)
+
+    price = D * (phi.real * put).sum(axis=-1)
+    delta = -D / F * (phi.real * A * chi).sum(axis=-1)
+    dv = D * ((phi * Du).real * put).sum(axis=-1)
+    if w > 0:
+        price, delta = price + D * (F - K), delta + D
+    return StateGreeks(price, delta, dv)
 
 
 BOUNDS = (np.array([1e-4, 1e-2, 1e-4, 1e-2, -0.999]), np.array([1.0, 20.0, 1.0, 5.0, 0.999]))

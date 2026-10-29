@@ -164,3 +164,48 @@ def test_calibration_ignores_quotes_outside_the_delta_band():
     assert n_bad > 20
     got = heston.calibrate(smiles)
     np.testing.assert_allclose(astuple(got), astuple(truth), rtol=1e-4)
+
+
+SPY = Heston(v0=0.0276, kappa=3.55, theta=0.0505, xi=1.48, rho=-0.67)
+STATE_F = np.array([70.0, 85.0, 100.0, 100.0, 120.0, 140.0])
+STATE_V = np.array([0.005, 0.01, 0.04, 0.2, 0.12, 0.35])
+
+
+def at_state(h, F, v, K, T, kind):
+    pairs = zip(F, v, strict=True)
+    return np.array([replace(h, v0=b).price(a, K, T, kind=kind)[0] for a, b in pairs])
+
+
+@pytest.mark.parametrize("h", [SPY, FO])
+@pytest.mark.parametrize("T", [1 / 252, 0.1, 1.0])
+@pytest.mark.parametrize("kind", ["call", "put"])
+def test_state_greeks_price_every_state(h, T, kind):
+    g = heston.state_greeks(h, STATE_F, STATE_V, 100.0, T, kind)
+    np.testing.assert_allclose(g.price, at_state(h, STATE_F, STATE_V, 100.0, T, kind), atol=2e-6)
+
+
+@pytest.mark.parametrize("T", [5 / 252, 0.25])
+def test_state_greeks_match_finite_differences(T):
+    K, dF, dv = 95.0, 1e-3 * STATE_F, 1e-4
+    g = heston.state_greeks(SPY, STATE_F, STATE_V, K, T, "put")
+    up = at_state(SPY, STATE_F + dF, STATE_V, K, T, "put")
+    down = at_state(SPY, STATE_F - dF, STATE_V, K, T, "put")
+    np.testing.assert_allclose(g.delta, (up - down) / (2 * dF), atol=2e-5)
+    up = at_state(SPY, STATE_F, STATE_V + dv, K, T, "put")
+    down = at_state(SPY, STATE_F, STATE_V - dv, K, T, "put")
+    np.testing.assert_allclose(g.dv, (up - down) / (2 * dv), rtol=1e-4, atol=1e-3)
+
+
+def test_state_greeks_put_call_parity():
+    c = heston.state_greeks(SPY, STATE_F, STATE_V, 110.0, 0.5, "call", D=0.98)
+    p = heston.state_greeks(SPY, STATE_F, STATE_V, 110.0, 0.5, "put", D=0.98)
+    np.testing.assert_allclose(c.price - p.price, 0.98 * (STATE_F - 110.0), atol=1e-12)
+    np.testing.assert_allclose(c.delta - p.delta, 0.98, atol=1e-12)
+    np.testing.assert_allclose(c.dv, p.dv, atol=1e-12)
+
+
+def test_state_greeks_dv_is_positive_and_largest_at_the_money():
+    F = np.linspace(60.0, 160.0, 101)
+    g = heston.state_greeks(SPY, F, 0.04, 100.0, 0.25)
+    assert np.all(g.dv > 0)
+    assert 90.0 < F[np.argmax(g.dv)] < 110.0
