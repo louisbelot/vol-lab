@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections import deque
 from typing import Literal
 
 import numpy as np
@@ -68,6 +69,31 @@ def _euler_step(h, x, v, dt, zv, zx):
     return x, v + h.kappa * (h.theta - vp) * dt + h.xi * sd * zv
 
 
+def _walk(h, T, n_steps, n_paths, scheme, martingale, psi_c, antithetic, seed):
+    rng = np.random.default_rng(seed)
+    n = n_paths // 2 if antithetic else n_paths
+    dt = T / n_steps
+    x = np.zeros(2 * n if antithetic else n)
+    v = np.full_like(x, h.v0)
+
+    def pair(d, flip):
+        return np.concatenate([d, flip(d)]) if antithetic else d
+
+    yield x, v
+    for _ in range(n_steps):
+        if scheme == "qe":
+            u = pair(rng.random(n), lambda d: 1.0 - d)
+            z = pair(rng.standard_normal(n), np.negative)
+            x, v = _qe_step(h, x, v, dt, u, z, psi_c, martingale)
+        elif scheme == "euler":
+            zv = pair(rng.standard_normal(n), np.negative)
+            zx = pair(rng.standard_normal(n), np.negative)
+            x, v = _euler_step(h, x, v, dt, zv, zx)
+        else:
+            raise ValueError(f"scheme must be 'qe' or 'euler', got {scheme!r}")
+        yield x, v
+
+
 def terminal(
     h: Heston,
     F: float,
@@ -85,26 +111,25 @@ def terminal(
         if scheme != "qe":
             raise ValueError(f"the C++ core only has the QE scheme, got {scheme!r}")
         return core.heston_qe(h, F, T, n_steps, n_paths, martingale, psi_c, antithetic, seed)
-    rng = np.random.default_rng(seed)
-    n = n_paths // 2 if antithetic else n_paths
-    dt = T / n_steps
-    x = np.zeros(2 * n if antithetic else n)
-    v = np.full_like(x, h.v0)
+    walk = _walk(h, T, n_steps, n_paths, scheme, martingale, psi_c, antithetic, seed)
+    x, v = deque(walk, maxlen=1)[0]
+    return F * np.exp(x), v
 
-    def pair(d, flip):
-        return np.concatenate([d, flip(d)]) if antithetic else d
 
-    for _ in range(n_steps):
-        if scheme == "qe":
-            u = pair(rng.random(n), lambda d: 1.0 - d)
-            z = pair(rng.standard_normal(n), np.negative)
-            x, v = _qe_step(h, x, v, dt, u, z, psi_c, martingale)
-        elif scheme == "euler":
-            zv = pair(rng.standard_normal(n), np.negative)
-            zx = pair(rng.standard_normal(n), np.negative)
-            x, v = _euler_step(h, x, v, dt, zv, zx)
-        else:
-            raise ValueError(f"scheme must be 'qe' or 'euler', got {scheme!r}")
+def paths(
+    h: Heston,
+    F: float,
+    T: float,
+    n_steps: int,
+    n_paths: int,
+    scheme: Scheme = "qe",
+    martingale: bool = True,
+    psi_c: float = 1.5,
+    antithetic: bool = False,
+    seed: Seed = None,
+) -> tuple[np.ndarray, np.ndarray]:
+    walk = _walk(h, T, n_steps, n_paths, scheme, martingale, psi_c, antithetic, seed)
+    x, v = map(np.array, zip(*walk, strict=True))
     return F * np.exp(x), v
 
 

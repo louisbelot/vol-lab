@@ -130,3 +130,26 @@ def test_correction_undefined_for_extreme_positive_rho(backend):
     with pytest.raises(ValueError, match="martingale"):
         hm.terminal(h, 100.0, 4.0, 1, 1000, seed=0, backend=backend)
     hm.terminal(h, 100.0, 4.0, 16, 1000, seed=0, backend=backend)
+
+
+@pytest.mark.parametrize("scheme", ["qe", "euler"])
+def test_paths_end_where_terminal_does(scheme):
+    h = CASES["III"][0]
+    S, v = hm.paths(h, 100.0, 1.0, 12, 1000, scheme, antithetic=True, seed=3)
+    ST, vT = hm.terminal(h, 100.0, 1.0, 12, 1000, scheme, antithetic=True, seed=3)
+    assert S.shape == v.shape == (13, 1000)
+    assert np.all(S[0] == 100.0) and np.all(v[0] == h.v0)
+    np.testing.assert_array_equal(S[-1], ST)
+    np.testing.assert_array_equal(v[-1], vT)
+
+
+def test_paths_are_martingales_with_mean_reverting_variance():
+    h = Heston(v0=0.0276, kappa=3.55, theta=0.0505, xi=1.48, rho=-0.67)
+    S, v = hm.paths(h, 100.0, 0.5, 50, 200_000, seed=4)
+    t = np.linspace(0.0, 0.5, 51)[[10, 25, 50]]
+    for i, ti in zip([10, 25, 50], t, strict=True):
+        m = estimate(S[i])
+        assert m.price == pytest.approx(100.0, abs=4 * m.stderr)
+        m = estimate(v[i])
+        expected = h.theta + (h.v0 - h.theta) * np.exp(-h.kappa * ti)
+        assert m.price == pytest.approx(expected, abs=4 * m.stderr)
