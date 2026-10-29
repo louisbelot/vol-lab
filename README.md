@@ -9,7 +9,10 @@ characteristic function (COS, Carr-Madan and Lewis), calibrated to the same
 quotes, and simulated with Andersen's QE scheme. SABR is fitted per expiry with
 Hagan's and Obloj's formulas, and through Hagan's arbitrage-free density PDE where
 the formulas break. A delta-hedging simulator checks the gamma P&L identity, Derman
-and Kamal's hedging error and Leland's transaction-cost vol. Rough Bergomi is simulated
+and Kamal's hedging error and Leland's transaction-cost vol, and a second one hedges a
+short put under SPY-calibrated Heston with stock only, with one option against vega, and
+with three options against vega, vanna and volga (Castagna and Mercurio's vanna-volga
+method, also used to rebuild SPY smiles from three quotes). Rough Bergomi is simulated
 with the hybrid scheme, checked against exact Cholesky paths, priced with McCrickerd and
 Pakkanen's turbocharged estimator, and calibrated to the short end of the SPY surface
 on a forward variance curve read off variance swaps. The Heston QE simulator, the Asian
@@ -146,6 +149,27 @@ h.pnl.mean(), h.pnl.std()  # (1.9866865190018064, 0.9955183867024189)
 hedging.leland_vol(0.2, cost=0.001, dt=1 / 252)  # 0.21228850627100307, for a short option
 ```
 
+Vanna-volga, Heston Greeks on many states at once, and hedging with options:
+
+```python
+from vollab import heston, heston_mc, vegahedge
+from vollab import vannavolga as vv
+
+pillars, vols = [94.0, 100.0, 104.0], [0.1922, 0.1443, 0.1224]  # 25d put, ATM, 25d call
+vv.implied(100.0, [90.0, 97.0, 102.0], 0.25, pillars, vols)  # array([0.21588402, 0.16700009, 0.13232779])
+vv.second_order(100.0, [90.0, 97.0, 102.0], 0.25, pillars, vols)  # [0.2142685, 0.16737334, 0.13222523]
+vv.weights(100.0, 97.0, 0.25, pillars, 0.1443)  # array([ 0.45540698,  0.81266748, -0.24714844])
+
+h = Heston(v0=0.0276, kappa=3.55, theta=0.0505, xi=1.48, rho=-0.67)
+g = heston.state_greeks(h, [90.0, 100.0, 110.0], [0.02, 0.04, 0.08], K=100.0, T=0.25, kind="put")
+g.price, g.delta, g.dv  # [10.1035, 3.2561, 2.1995], [-0.9692, -0.3372, -0.1315], [4.043, 29.58, 18.41]
+
+S, v = heston_mc.paths(h, 100.0, 0.25, n_steps=63, n_paths=2000, seed=1)
+opts = [vegahedge.Option(90.0, 0.25, "put"), vegahedge.Option(100.0, 0.5)]
+b = vegahedge.book(h, S, v, np.linspace(0.0, 0.25, 64), opts)  # Heston marks on every path
+vegahedge.pnl(h, b, "heston_vega", hedges=(1,))  # short the put, hedge with the 6m call and stock
+```
+
 The C++ backend and rough Bergomi:
 
 ```python
@@ -182,7 +206,9 @@ rbergomi.calibrate(smiles, xi=fv, backend="cpp")  # fits H, eta and rho with xi 
 `python examples/spy_heston.py`, `python examples/heston_qe.py` and
 `python examples/spy_sabr.py`, `python examples/sabr_arbfree.py` and
 `python examples/delta_hedging.py`, `python examples/rbergomi_smile.py`,
-`python examples/spy_rbergomi.py` and `python examples/bench_core.py` redraw the charts,
+`python examples/spy_rbergomi.py`, `python examples/bench_core.py`,
+`python examples/spy_vannavolga.py` and `python examples/vega_hedging.py` (three minutes,
+most of it marking four options on 2,000 paths at 253 dates) redraw the charts,
 and `python examples/rbergomi_turbo.py` prints the estimator comparison below. The SPY
 ones take 50 to 80 seconds each, most of it de-Americanizing 5,000 strikes three times
 (bid, mid, ask).
@@ -590,6 +616,81 @@ Four results come out of it, each one a test:
   at c = 10 bp loses 0.555 on average. Selling and hedging at Leland's 21.23% loses
   0.053, and 0.054 of that is the cost of buying the initial delta, which Leland's
   argument leaves out.
+
+**Heston Greeks on many states.** A hedging simulation needs the model price, delta and
+variance sensitivity of every option on every path at every date. Heston's characteristic
+function is exp(C(u, tau) + D(u, tau) v), so C and D are computed once per maturity and
+each path only adds v D(u) inside one exponential. `heston.state_greeks` takes arrays of
+forwards and variances and evaluates the COS series for all of them with one interval:
+its lower end comes from the largest variance and its upper end from the smallest. The
+delta comes from differentiating the put payoff, dP/dF = -D E[e^z 1(z < -ln(F/K))], whose
+COS coefficients are the chi terms alone, and dP/dv multiplies each term of the series by
+D(u). With N = 1024 and L = 10 the prices are within 2e-6 of the adaptive single-state
+pricer from one day to one year, for variances from 0.005 to 0.35, and both Greeks match
+finite differences. Low variance with a vol of vol of 1.48 is the hard case: the density
+is sharp and N = 256 was off by 2e-3.
+
+**Vanna-volga.** Castagna and Mercurio price an option off three quotes (25 delta put, ATM,
+25 delta call) as its Black-Scholes price at the ATM vol plus the smile cost of the three
+options that match its vega, vanna and volga. With every Greek at the ATM vol, vanna is
+-vega d2 / (S sigma sqrt(T)) and volga is vega d1 d2 / sigma, and d1 d2 = d2^2 + sigma
+sqrt(T) d2. Writing y_i = x_i vega_i / vega, the three conditions become sum y_i p(d2_i) =
+p(d2) for p = 1, d2 and d2^2, which is quadratic interpolation in d2, and d2 is linear in
+ln K. So the weights are the Lagrange basis in ln K times a vega ratio, which is the closed
+form in `vannavolga.weights`; a test checks it against a 3 x 3 solve to 1e-11.
+`second_order` is their second-order vol approximation, rewritten as sigma_2 + q /
+(sigma_2 + sqrt(sigma_2^2 + d1 d2 q)) so that it has no 0/0 at the money.
+
+![SPY vanna-volga](docs/spy_vannavolga.png)
+
+On SPY (2026-10-29 01:31 UTC quotes, pillars at the quotes nearest 25 delta put, the
+forward and 25 delta call) the method reprices every quote between the pillars to 0.01 to
+0.04 vol points, and the second-order formula is as good. Between 10 and 90 delta it is off
+by 0.32 to 0.76 vol points RMSE against 0.03 to 0.13 for a butterfly-free SVI fit. Below
+the put pillar the vanna-volga smile turns over and falls while the quotes keep rising:
+three quotes and a quadratic in ln K cannot carry an equity put wing. The method was built
+for FX smiles, which are closer to symmetric.
+
+**Vega, vanna and volga hedging.** `vegahedge` sells a 3 month 90 put under the Heston
+parameters calibrated to SPY earlier (v0 = 0.0276, kappa = 3.55, theta = 0.0505, xi = 1.48,
+rho = -0.67) and hedges it on 2,000 QE paths. Every option is marked with the Heston price
+on every path, so the market is the model and the trader's Greeks are what change. The
+strategies: stock at the Black-Scholes delta (at the option's own implied vol), at the
+Heston delta, and at the minimum-variance delta; stock plus a 6 month ATM call against vega,
+with Black-Scholes or Heston ratios; and stock plus 6 month 90, 100 and 110 strike options
+matching Black-Scholes vega, vanna and volga. The P&L is the sum of holdings times price
+changes, so with r = 0 every strategy has mean zero under the pricing measure, and every
+simulated mean is within 0.6 standard errors of it.
+
+![Vega hedging](docs/vega_hedging.png)
+
+sd of the P&L, per 100 of spot (the put is worth 0.976):
+
+| rebalances | 4 | 12 | 21 | 63 | 126 | 252 |
+|---|---|---|---|---|---|---|
+| BS delta | 2.149 | 1.571 | 1.483 | 1.378 | 1.344 | 1.303 |
+| Heston delta | 2.430 | 1.849 | 1.766 | 1.657 | 1.622 | 1.585 |
+| min-variance delta | 1.968 | 1.445 | 1.363 | 1.276 | 1.247 | 1.210 |
+| BS vega, 6m | 1.342 | 0.821 | 0.717 | 0.554 | 0.494 | 0.446 |
+| vanna-volga, 6m | 1.094 | 0.759 | 0.681 | 0.577 | 0.536 | 0.494 |
+| Heston vega, 6m | 1.186 | 0.688 | 0.576 | 0.349 | 0.253 | 0.180 |
+
+- The Heston delta is the worst hedge. It is dV/dS with v held fixed, but with rho = -0.67
+  a spot drop comes with a variance rise. Regressing dV on dS gives dV/dS + rho xi
+  (dV/dv) / S, the minimum-variance delta, and it beats both deltas at every frequency.
+  The Black-Scholes delta at the option's own implied vol sits between the two.
+- With the 6 month call against vega, only the Heston ratios keep improving at the 1 /
+  sqrt(N) rate of a complete-market hedge: 0.349 to 0.180 from daily to four times a
+  day, a ratio of 0.52. Black-Scholes ratios go from 0.554 to 0.446. What is left is model
+  error: the Black-Scholes vega of a 3 month put and a 6 month call do not move together
+  the way their exposure to v does.
+- Matching vanna and volga as well helps when rebalancing is rare (1.09 against 1.34 with
+  four rebalances, when vol moves between trades are large) and is slightly worse than
+  plain vega daily (0.577 against 0.554). Heston has one vol factor, and the extra
+  Black-Scholes sensitivities measure the wrong thing more precisely.
+- My first run also hedged with 3 month options. A hedge that expires with the target loses
+  its vega in the last days, the ratio blows up, and the P&L sd came out at 5e10. A desk
+  would roll into a longer option, so the study only uses 6 month hedges.
 
 **C++ core.** `cpp/` has five kernels behind a C ABI (`vl_heston_qe`,
 `vl_gbm_averages`, `vl_rbergomi`, `vl_mixed_otm`, `vl_pde_price`), compiled into one
