@@ -591,3 +591,81 @@ Design notes and things that went wrong:
 
 Next: vega, vanna and volga hedging, then gamma scalping on historical data. A two-factor
 Bergomi model would be the natural comparison for the skew overshoot above.
+
+## 2026-10-29: Vega, vanna and volga hedging
+
+Hedging with options instead of stock alone. Heston gets Greeks on whole arrays of states,
+the QE simulator returns full paths, a vanna-volga module rebuilds smiles from three quotes,
+and a hedging study runs six strategies for a short put under SPY-calibrated Heston.
+
+Built:
+
+- `Heston.cd` returns C(u, tau) and D(u, tau) separately; `cf` is exp(C + D v0) on top.
+- `heston.state_greeks`: price, dP/dF and dP/dv for arrays of (F, v) at one strike and
+  maturity, one COS interval for all states. The delta uses the chi coefficients alone
+  (the derivative of the put payoff is -e^z on the exercise region), and dP/dv multiplies
+  each term by D(u).
+- `heston_mc.paths`: the whole (S, v) path. `terminal` and `paths` share one step generator,
+  so the same seed gives the same paths in both.
+- `vannavolga.py`: the Lagrange weights, the vanna-volga price and implied vol, Castagna and
+  Mercurio's first and second order vols, and `hedge_ratios`, a batched 3 x 3 solve that
+  matches vega, vanna and volga with any three options.
+- `vegahedge.py`: `Option`, `book` (Heston marks and implied vols on every path and date),
+  `thin` (every k-th date, so one fine book serves every rebalancing frequency) and `pnl`
+  for `bs_delta`, `heston_delta`, `mv_delta`, `bs_vega`, `heston_vega` and `vanna_volga`.
+- `examples/spy_vannavolga.py` and `examples/vega_hedging.py`, with charts.
+
+Checks (all measured today):
+
+- `state_greeks` agrees with the adaptive single-state pricer to 2e-6 at 1 day, 0.1 and 1
+  year for calls and puts, on the SPY parameters and Fang and Oosterlee's, with variances
+  from 0.005 to 0.35 and forwards from 70 to 140. Delta and dP/dv match central differences
+  of that pricer. Parity holds to 1e-12.
+- `paths` ends exactly where `terminal` does on the same seed, S stays a martingale and
+  E[v_t] follows theta + (v0 - theta) e^(-kappa t) within four standard errors.
+- Vanna-volga: pillars repriced to 1e-12 by the exact method and both approximations, a
+  flat smile gives Black-Scholes, the closed-form weights equal the 3 x 3 solve to 1e-11,
+  and on a Heston smile the second-order vol stays within 0.1 vol points of the exact one
+  between the pillars while the first-order one is off by up to 4 points outside them.
+- Hedging: using the target itself as the hedge gives zero P&L to 1e-9 for all three
+  option strategies, every strategy has mean zero within four standard errors, and the
+  Heston vega hedge error falls by 0.46 to 0.58 when rebalancing four times as often, over
+  eight extra seeds. 473 Python tests.
+
+SPY, 2026-10-29 01:31 UTC (spot 772.31): with pillars at the quotes nearest 25 delta put,
+the forward and 25 delta call, vanna-volga fits the quotes between the pillars to 0.01 to
+0.04 vol points on the 14, 30, 64 and 121 day expiries, and is 0.32 to 0.76 off between 10
+and 90 delta, where SVI is 0.03 to 0.13 off. Beyond the put pillar it turns over.
+
+Hedging study, short 3 month 90 put (worth 0.976), 2,000 paths, daily rebalancing: P&L sd
+1.38 with the Black-Scholes delta, 1.66 with the Heston delta, 1.28 with the minimum-variance
+delta, 0.55 with a 6 month ATM call on Black-Scholes vega, 0.58 adding vanna and volga
+with three 6 month options, and 0.35 with Heston ratios. From 63 to 252 rebalances only the
+Heston hedge keeps the 1 / sqrt(N) rate (0.349 to 0.180).
+
+Design notes and things that went wrong:
+
+- `state_greeks` started at N = 256 and was off by 2e-3 on paths whose variance had dropped
+  near zero: with xi = 1.48 the density of a low-variance state is sharp, and the interval
+  is sized for the largest variance on the date. N = 1024 with L = 10 fixed it. Marking
+  costs 70 ms per 1,000 paths per option per date, so the study marks once on the finest
+  grid (165 s) and `thin` slices it for the coarser ones; marking each frequency on its own
+  would mark 484 dates instead of 253.
+- The first vanna-volga run returned NaN. Deep in-the-money puts near expiry have time value
+  below the COS accuracy, the implied vol solver returns NaN, and my fallback of sqrt(v) was
+  zero on paths where QE had put v at 0, which made vanna 0 / 0. The marks now carry the
+  last good implied vol forward on that path, which is what a desk does with a quote it
+  cannot invert, and the Greeks there are close to intrinsic anyway.
+- I wrote the minimum-variance delta from Cov(dV, dS) / Var(dS) with dS = S sqrt(v) dW1 and
+  dv = xi sqrt(v) dW2: the sqrt(v) terms cancel and it is dV/dS + rho xi (dV/dv) / S.
+- The first study also hedged with 3 month options. Their vega goes to zero at expiry, the
+  ratios exploded and the sd came out at 5e10, so those runs are gone and the README says
+  why.
+- Vanna-volga hedging did not beat plain vega hedging daily. I expected it to and checked
+  the 3 x 3 solve against the Greeks it is meant to match (exact to 1e-12) before believing
+  the number. In a one-factor vol model the extra Black-Scholes Greeks do not carry new
+  information; they help only when the rebalancing is coarse.
+
+Next: gamma scalping on historical SPY data, then a two-factor Bergomi model against rough
+Bergomi on the short end. Vanna-volga hedging under a model with its own smile dynamics
+(SABR, where vanna and volga are the natural risks) would be the fairer test of that method.
