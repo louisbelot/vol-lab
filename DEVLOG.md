@@ -669,3 +669,65 @@ Design notes and things that went wrong:
 Next: gamma scalping on historical SPY data, then a two-factor Bergomi model against rough
 Bergomi on the short end. Vanna-volga hedging under a model with its own smile dynamics
 (SABR, where vanna and volga are the natural risks) would be the fairer test of that method.
+
+## 2026-11-03: Gamma scalping on SPX since 1990
+
+Delta hedging on real prices instead of simulated ones: a one month ATM straddle bought on
+every SPX close from 1990 to 2026, hedged on the closes, with the variance risk premium,
+the choice of hedge vol and the rebalancing rule measured on 9,252 straddles.
+
+Built:
+
+- `history.py`: CBOE's daily index history (`fetch_history`, cached for 12 hours under
+  `data/cboe/history`), a parser that sorts, drops empty, zero and duplicate rows, and
+  `align` for several series on their common dates. SPX goes back to 1975, VIX to 1990,
+  and they share 9,273 closes. The largest gap is the 2001-09-11 closure.
+- `scalp.py`: `windows` (one column of 22 closes per entry date, as a strided view),
+  `straddle` (value, delta, gamma and vega with r = q = 0), `ww_band` and `scalp`, which
+  hedges every column at once. It takes a constant, per-entry or per-date hedge vol, a
+  calendar step, a fixed band, a Whalley-Wilmott band and a proportional cost, and returns
+  the P&L, the gamma-formula P&L, premium, entry vega, cost and trade count.
+- `examples/gamma_scalping.py` and `docs/gamma_scalping.png`.
+
+Checks:
+
+- With no costs `scalp` equals the existing `hedging.hedge` run on a call and a put to
+  1e-10, for P&L and the gamma formula.
+- On GBM: priced at the true vol the mean P&L is zero within four standard errors, priced
+  0.2 under a 0.3 world it is V(0.3) - V(0.2), and over a year the realized-vol hedge has
+  0.34 of the implied-vol hedge's sd (the test asks for below 0.45).
+- A flat path loses exactly the premium, hedging once is the static hedge, a band of 1
+  never trades, one trade costs lambda |delta| S, a free Whalley-Wilmott band is daily
+  hedging, and with costs it trades less than half as often.
+- On the real data the 30 day variance swap from the 2026-10-28 SPY SVI fits came out at
+  16.90 against a VIX close of 16.91, which is the check that the variance swap code and
+  VIX measure the same thing. 492 Python tests.
+
+Results (all from today's run): VIX 19.43 on average against 15.33 realized, above it on
+85.9% of entries. Priced at VIX the hedged straddle lost 4.17 vol points a month; priced
+at the 0.788 ATM / variance swap ratio measured on SPY it is flat (0.00, break-even 0.798
+VIX). Daily P&L tracks the gamma formula with correlation 0.971. At 2 bp per unit traded
+the Whalley-Wilmott band tracks daily hedging 9 to 14% better than a fixed band at the
+same cost, and calendar hedging every second day is 3.5 times worse than the 0.05 band.
+
+Design notes and things that went wrong:
+
+- I first priced everything at VIX and got a 4 vol point loss a month, which looked like a
+  huge straddle premium. VIX is a variance swap rate and carries the put skew, so I measured
+  ATM against the variance swap on the cached SPY surface. The 0.788 ratio is one day's
+  number applied to 36 years; the README says so.
+- My first test claimed hedging at the realized vol is quieter than hedging at implied over
+  21 days. On GBM it is only 0.78 of the sd at 21 days, because daily rebalancing noise
+  dominates a one month option; the gap opens with maturity (0.58 at 63 days, 0.34 at 252),
+  so the test runs a year.
+- On SPX the realized-vol hedge is noisier across entries (6.14 against 4.94), the
+  opposite of GBM. It locks in V(sigma_r) - V(sigma_i), linear in the vol surprise, while
+  the implied-vol hedge earns gamma-weighted variance and gamma fades on trending paths.
+  The difference correlates 0.60 with the vol surprise and 0.38 with the size of the move.
+- Whalley-Wilmott's gamma is absolute risk aversion, so a fixed value meant a band 2.8
+  times wider in 1990 (SPX at 350) than today. The study passes g / S0 per straddle.
+- The straddle value is 2C - S + K by parity (r = q = 0), one Black-Scholes call instead
+  of two.
+
+Next: two-factor Bergomi against rough Bergomi on the SPY short end, where both
+overshot the 7 to 17 day ATM skew, then vanna-volga hedging under SABR.
