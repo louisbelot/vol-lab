@@ -15,7 +15,9 @@ with three options against vega, vanna and volga (Castagna and Mercurio's vanna-
 method, also used to rebuild SPY smiles from three quotes). Rough Bergomi is simulated
 with the hybrid scheme, checked against exact Cholesky paths, priced with McCrickerd and
 Pakkanen's turbocharged estimator, and calibrated to the short end of the SPY surface
-on a forward variance curve read off variance swaps. The Heston QE simulator, the Asian
+on a forward variance curve read off variance swaps. A gamma scalping study buys a one
+month ATM straddle on every SPX close since 1990, hedges it on the closes, and compares
+calendar, fixed-band and Whalley-Wilmott rebalancing. The Heston QE simulator, the Asian
 path generator, the rough Bergomi simulator and the PDE solver also have a C++20 core,
 loaded through a small C ABI with ctypes, with numpy as the fallback.
 
@@ -199,6 +201,14 @@ r.iv, r.iv_stderr  # [0.3074, 0.2069, 0.1472] +- [0.0007, 0.0004, 0.0005]
 fv = varswap.ForwardVariance(T=[0.1, 0.5], W=[0.003, 0.019])  # variance swap total variances
 fv.xi  # array([0.03, 0.04]), piecewise-constant forward variance
 rbergomi.calibrate(smiles, xi=fv, backend="cpp")  # fits H, eta and rho with xi held fixed
+
+from vollab import history, scalp
+
+dates, spx, vix = history.align(history.fetch_history("SPX"), history.fetch_history("VIX"))
+S = scalp.windows(spx, 21)  # 22 closes per column, one column per entry date
+s = scalp.scalp(S, vix[: S.shape[1]] / 100)  # long ATM straddle priced at VIX, hedged daily
+(s.pnl / s.vega).mean()  # -0.0417, in vol points
+scalp.scalp(S, 0.79 * vix[: S.shape[1]] / 100, cost=2e-4, risk_aversion=100 / S[0])
 ```
 
 `python examples/spy_smile.py`, `python examples/convergence.py`,
@@ -207,6 +217,7 @@ rbergomi.calibrate(smiles, xi=fv, backend="cpp")  # fits H, eta and rho with xi 
 `python examples/spy_sabr.py`, `python examples/sabr_arbfree.py` and
 `python examples/delta_hedging.py`, `python examples/rbergomi_smile.py`,
 `python examples/spy_rbergomi.py`, `python examples/bench_core.py`,
+`python examples/gamma_scalping.py`,
 `python examples/spy_vannavolga.py` and `python examples/vega_hedging.py` (three minutes,
 most of it marking four options on 2,000 paths at 253 dates) redraw the charts,
 and `python examples/rbergomi_turbo.py` prints the estimator comparison below. The SPY
@@ -692,6 +703,72 @@ sd of the P&L, per 100 of spot (the put is worth 0.976):
   its vega in the last days, the ratio blows up, and the P&L sd came out at 5e10. A desk
   would roll into a longer option, so the study only uses 6 month hedges.
 
+**Gamma scalping on SPX.** `scalp.scalp` buys a 21 trading day ATM straddle on every
+close from 1990-01-02 to 2026-10-02 (9,252 of them), prices it with Black-Scholes at an
+entry vol, and hedges it on the closes until expiry. The data is CBOE's daily SPX and VIX
+history. Rates and dividends are set to zero. P&L is quoted in vol points: dollars divided
+by the straddle's vega at entry, so a 1990 straddle on SPX at 350 and a 2026 one at 7,500
+are on the same scale.
+
+![Gamma scalping](docs/gamma_scalping.png)
+
+VIX averaged 19.43 and the realized vol of the next 21 closes 15.33, and VIX was above
+realized on 85.9% of entry dates. Priced at VIX, the hedged straddle lost 4.17 vol points
+on average (21.9% of its premium) and made money 14.5% of the time. That overstates what a
+straddle buyer pays, because VIX is a 30 day variance swap rate: it integrates the whole
+smile, and on an index with a put skew it sits above ATM vol. On the 2026-10-28 SPY surface
+(SVI per expiry, interpolated to 30 days) the variance swap came out at 16.90 against a
+VIX close of 16.91, and ATM vol at 13.31, a ratio of 0.788. Priced at 0.788 VIX the mean
+P&L is 0.00 vol points, and the break-even is 0.798 VIX. So most of the VIX premium is
+the skew, paid by OTM put buyers, and the ATM straddle is close to fair over 36 years.
+That rests on one day's ratio applied to every year. The ratio moves with the skew, and
+there is no free ATM vol history to do better.
+
+The distribution is the usual long-vol shape: median -0.72, 40.4% winners, the best entry
+2008-10-07 (+57.9) and the worst 2008-12-08 (-27.9). Summed over non-overlapping months,
+2008 made 101 vol points, 2020 made 50 and 2022 made 39, while 1990 lost 41 and 2021 lost 28.
+
+On daily closes the P&L correlates 0.971 with sum 1/2 Gamma S^2 (R^2 - sigma^2 dt), with a
+residual sd of 1.39 vol points against 4.94 for the P&L itself. The residual is what the
+formula drops (third order terms and gamma changing within a day), and it is largest on
+the biggest moves: the 1% of entries with the largest residual have a median largest daily
+move of 4.9%, against 1.9% for all entries.
+
+The hedge vol matters less than expected. Hedging at the entry vol gives an sd of 4.94,
+at each day's VIX (scaled by the same 0.788) 5.13, and at the realized vol of the window,
+known only in hindsight, 6.14. On GBM paths the realized-vol hedge is much quieter (0.34
+of the implied-vol hedge's sd over a year, in the tests), because it locks in
+V(sigma_realized) - V(sigma_implied). That is linear in the vol difference, while the
+implied-vol hedge collects gamma-weighted variance and gamma fades once the index trends
+away from the strike. Across entries the dispersion is mostly the vol outcome itself, so
+locking it in more tightly spreads the results out: the difference between the two hedges
+correlates 0.60 with realized minus implied vol and 0.38 with the size of the move.
+
+Rebalancing at 2 bp per unit of index traded (about half an E-mini tick at today's level),
+with tracking error the sd of the P&L before costs minus the daily-hedged P&L:
+
+| rule | trades | cost (vp) | tracking (vp) |
+| --- | --- | --- | --- |
+| daily | 21.0 | 0.240 | 0 |
+| every 2 days | 11.0 | 0.179 | 3.16 |
+| every 5 days | 5.0 | 0.121 | 5.76 |
+| band 0.05 | 15.7 | 0.181 | 0.90 |
+| band 0.10 | 13.4 | 0.145 | 1.68 |
+| band 0.20 | 10.5 | 0.102 | 3.20 |
+| Whalley-Wilmott, g = 1000 | 15.6 | 0.180 | 0.78 |
+| Whalley-Wilmott, g = 100 | 12.6 | 0.142 | 1.53 |
+| Whalley-Wilmott, g = 10 | 9.2 | 0.102 | 2.86 |
+
+A band holds the hedge while it is within a fixed distance of the Black-Scholes delta and
+trades to the nearest edge when it leaves. Whalley and Wilmott's band has half-width
+(3 lambda S Gamma^2 / (2 gamma))^(1/3), with lambda the proportional cost and gamma the
+absolute risk aversion, so it is widest near the strike close to expiry, where delta
+swings the most per point and chasing it costs the most. The study sets gamma = g / S0
+so the band means the same thing at every index level. At equal cost the
+Whalley-Wilmott band tracks daily hedging 9 to 14% more closely than a fixed band, and
+both beat the calendar by a wide margin: hedging every second day costs as much as the
+0.05 band and tracks 3.5 times worse.
+
 **C++ core.** `cpp/` has five kernels behind a C ABI (`vl_heston_qe`,
 `vl_gbm_averages`, `vl_rbergomi`, `vl_mixed_otm`, `vl_pde_price`), compiled into one
 shared library and loaded with ctypes. The Windows Python is built with MSVC and the
@@ -859,7 +936,8 @@ gentler ATM slope, not a measurement of roughness.
 Market data goes into `data/` (gitignored). `chains.fetch_cboe` downloads from
 `cdn-api.cboe.com` (no key; quotes are delayed about 15 minutes) and keeps every
 snapshot under its quote time. `rates.bill_curve` downloads the Treasury's daily
-bill-rate CSV for the year. Tests use small trimmed copies in `tests/data/` and
+bill-rate CSV for the year. `history.fetch_history` downloads CBOE's daily close
+history for an index (SPX from 1975, VIX from 1990) and caches it for 12 hours. Tests use small trimmed copies in `tests/data/` and
 never touch the network.
 
 ## License
