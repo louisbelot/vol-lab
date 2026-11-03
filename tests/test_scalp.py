@@ -96,6 +96,21 @@ def test_cost_of_one_trade():
     assert s.cost[0] == pytest.approx(0.002 * abs(d0) * 100.0, rel=1e-12)
 
 
+def test_ww_band():
+    assert scalp.ww_band(100.0, 0.05, 0.001, 1.0) == pytest.approx(0.375e-3 ** (1 / 3))
+    S = paths(0.2, 100, seed=7)
+    free = scalp.scalp(S, 0.2, cost=0.0, risk_aversion=1.0)
+    np.testing.assert_array_equal(free.pnl, scalp.scalp(S, 0.2).pnl)
+
+
+def test_band_saves_cost():
+    S = paths(0.2, 2000, seed=8)
+    daily = scalp.scalp(S, 0.2, cost=0.0005)
+    ww = scalp.scalp(S, 0.2, cost=0.0005, risk_aversion=0.05)
+    assert ww.trades.mean() < 0.5 * daily.trades.mean()
+    assert ww.cost.mean() < daily.cost.mean()
+
+
 def test_per_date_hedge_vol():
     S = paths(0.2, 30, seed=9)
     flat = scalp.scalp(S, 0.2, sigma_hedge=np.full((N, 30), 0.25))

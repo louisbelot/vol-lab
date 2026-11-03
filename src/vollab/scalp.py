@@ -34,6 +34,10 @@ def straddle(S, K, tau, sigma) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.n
     return value, 2.0 * c.delta - 1.0, 2.0 * c.gamma, 2.0 * c.vega
 
 
+def ww_band(S, gamma, cost: float, risk_aversion: ArrayLike) -> np.ndarray:
+    return np.cbrt(1.5 * cost * S * gamma**2 / risk_aversion)
+
+
 def scalp(
     S: np.ndarray,
     sigma_price: ArrayLike,
@@ -41,6 +45,7 @@ def scalp(
     every: int = 1,
     band: ArrayLike = 0.0,
     cost: float = 0.0,
+    risk_aversion: ArrayLike | None = None,
 ) -> Scalp:
     n, m = S.shape[0] - 1, S.shape[1]
     dt = 1.0 / DAYS
@@ -53,6 +58,8 @@ def scalp(
     value, delta, gamma, _ = straddle(S[:-1], K, tau, sh)
     premium, _, _, vega = straddle(K, K, n * dt, sigma_price)
     half = np.broadcast_to(np.asarray(band, dtype=float), (n, m))
+    if risk_aversion is not None:
+        half = half + ww_band(S[:-1], gamma, cost, risk_aversion)
 
     h = np.zeros(m)
     hedge_pnl, paid, trades = np.zeros(m), np.zeros(m), np.zeros(m, dtype=int)
