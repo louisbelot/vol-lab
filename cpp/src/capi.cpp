@@ -39,7 +39,7 @@ std::size_t count(int64_t n) {
 
 extern "C" {
 
-int vl_abi_version(void) { return 2; }
+int vl_abi_version(void) { return 3; }
 
 const char* vl_last_error(void) { return last_error.c_str(); }
 
@@ -67,6 +67,17 @@ int vl_gbm_averages(double S, double T, double r, double q, double sigma, int n_
         const auto n = count(n_out);
         vl::gbm_averages(S, T, r, q, sigma, n_fix, antithetic != 0, seed, threads_arg(threads),
                          std::span(arith, n), std::span(geo, n));
+    });
+}
+
+int vl_barrier_paths(double S, double T, double r, double q, double sigma, double H, int down,
+                     int n_steps, int bridge, int antithetic, uint64_t seed, int threads,
+                     int64_t n_out, double* ST, double* alive, double* hit) {
+    return guarded([&] {
+        const auto n = count(n_out);
+        vl::barrier_paths(S, T, r, q, sigma, H, down != 0, n_steps, bridge != 0, antithetic != 0,
+                          seed, threads_arg(threads),
+                          {std::span(ST, n), std::span(alive, n), std::span(hit, n)});
     });
 }
 

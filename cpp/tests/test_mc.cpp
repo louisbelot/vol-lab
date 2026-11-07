@@ -139,4 +139,66 @@ TEST(GbmAverages, ZeroVolIsDeterministic) {
     for (double g : a.geo) EXPECT_NEAR(g, 100.0 * std::exp(0.04 * 5.0 / 8.0), 1e-11);
 }
 
+struct Knock {
+    std::vector<double> ST, alive, hit;
+};
+
+Knock knock(bool down, bool bridge, int n_steps, std::size_t n, unsigned threads = 0) {
+    Knock k{std::vector<double>(n), std::vector<double>(n), std::vector<double>(n)};
+    vl::barrier_paths(100.0, 1.0, 0.05, 0.01, 0.3, down ? 85.0 : 120.0, down, n_steps, bridge,
+                      false, 21, threads, {k.ST, k.alive, k.hit});
+    return k;
+}
+
+double survival(bool down) {
+    const double H = down ? 85.0 : 120.0, sigma = 0.3;
+    const double a = std::fabs(std::log(100.0 / H));
+    const double m = (down ? 1.0 : -1.0) * (0.04 - 0.5 * sigma * sigma);
+    const auto N = [](double x) { return 0.5 * std::erfc(-x / std::sqrt(2.0)); };
+    return N((a + m) / sigma) - std::exp(-2.0 * m * a / (sigma * sigma)) * N((m - a) / sigma);
+}
+
+TEST(BarrierPaths, BridgeSurvivalIsExactOnACoarseGrid) {
+    for (bool down : {true, false}) {
+        const auto m = moments(knock(down, true, 4, 200'000).alive);
+        EXPECT_LT(std::fabs(m.mean - survival(down)), 4.0 * m.se) << down;
+    }
+}
+
+TEST(BarrierPaths, GridMonitoringOverstatesSurvival) {
+    for (bool down : {true, false}) {
+        const auto grid = moments(knock(down, false, 12, 200'000).alive);
+        EXPECT_GT(grid.mean - survival(down), 10.0 * grid.se) << down;
+    }
+}
+
+TEST(BarrierPaths, BridgeNeverSurvivesMoreThanTheGrid) {
+    const auto grid = knock(true, false, 16, 20'000);
+    const auto bridge = knock(true, true, 16, 20'000);
+    EXPECT_EQ(grid.ST, bridge.ST);
+    for (std::size_t i = 0; i < grid.ST.size(); ++i) {
+        EXPECT_TRUE(grid.alive[i] == 0.0 || grid.alive[i] == 1.0);
+        EXPECT_EQ(grid.alive[i] == 1.0, grid.hit[i] == 0.0);
+        EXPECT_LE(bridge.alive[i], grid.alive[i]);
+        EXPECT_NEAR(bridge.hit[i] + bridge.alive[i], 1.0, 0.06);
+    }
+}
+
+TEST(BarrierPaths, SameResultOnAnyThreadCount) {
+    const auto a = knock(false, true, 8, 5000, 1);
+    const auto b = knock(false, true, 8, 5000, 4);
+    EXPECT_EQ(a.alive, b.alive);
+    EXPECT_EQ(a.hit, b.hit);
+}
+
+TEST(BarrierPaths, RejectsBadInput) {
+    std::vector<double> a(4), b(4), c(3);
+    EXPECT_THROW(vl::barrier_paths(100, 1, 0, 0, 0.0, 90, true, 4, true, false, 1, 0, {a, b, a}),
+                 std::invalid_argument);
+    EXPECT_THROW(vl::barrier_paths(100, 1, 0, 0, 0.2, 90, true, 0, true, false, 1, 0, {a, b, a}),
+                 std::invalid_argument);
+    EXPECT_THROW(vl::barrier_paths(100, 1, 0, 0, 0.2, 90, true, 4, true, false, 1, 0, {a, b, c}),
+                 std::invalid_argument);
+}
+
 }

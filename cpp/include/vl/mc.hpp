@@ -26,4 +26,12 @@ void gbm_averages(double S0, double T, double r, double q, double sigma, int n_f
                   std::uint64_t seed, unsigned threads, std::span<double> arith,
                   std::span<double> geo);
 
+struct BarrierPaths {
+    std::span<double> ST, alive, hit;
+};
+
+void barrier_paths(double S0, double T, double r, double q, double sigma, double H, bool down,
+                   int n_steps, bool bridge, bool antithetic, std::uint64_t seed, unsigned threads,
+                   const BarrierPaths& out);
+
 }

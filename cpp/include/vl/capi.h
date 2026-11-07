@@ -27,6 +27,10 @@ VL_API int vl_gbm_averages(double S, double T, double r, double q, double sigma,
                            int antithetic, uint64_t seed, int threads, int64_t n_out,
                            double* arith, double* geo);
 
+VL_API int vl_barrier_paths(double S, double T, double r, double q, double sigma, double H,
+                            int down, int n_steps, int bridge, int antithetic, uint64_t seed,
+                            int threads, int64_t n_out, double* ST, double* alive, double* hit);
+
 VL_API int vl_rbergomi(double eta, double H, double rho, double T, const double* xi, int n_steps,
                        int antithetic, uint64_t seed, int threads, int64_t n_out, double* log_s,
                        double* log_s1, double* qv);

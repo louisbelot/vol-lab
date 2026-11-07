@@ -4,6 +4,7 @@
 #include <atomic>
 #include <cmath>
 #include <stdexcept>
+#include <vector>
 
 #include "vl/normal.hpp"
 #include "vl/paths.hpp"
@@ -141,6 +142,61 @@ void gbm_averages(double S0, double T, double r, double q, double sigma, int n_f
         if (antithetic) {
             arith[n + i] = suma / n_fix;
             geo[n + i] = std::exp(lsuma / n_fix);
+        }
+        return true;
+    });
+}
+
+void barrier_paths(double S0, double T, double r, double q, double sigma, double H, bool down,
+                   int n_steps, bool bridge, bool antithetic, std::uint64_t seed, unsigned threads,
+                   const BarrierPaths& out) {
+    if (!(S0 > 0.0 && H > 0.0 && T > 0.0 && sigma > 0.0) || n_steps < 1)
+        throw std::invalid_argument("need S, H, T, sigma > 0 and at least one step");
+    if (out.alive.size() != out.ST.size() || out.hit.size() != out.ST.size())
+        throw std::invalid_argument("output spans differ in length");
+
+    const std::size_t n = base_paths(out.ST.size(), antithetic);
+    const double dt = T / n_steps;
+    const double drift = (r - q - 0.5 * sigma * sigma) * dt;
+    const double vol = sigma * std::sqrt(dt);
+    const double inv = 2.0 / (vol * vol);
+    const double e = down ? 1.0 : -1.0;
+    const double h = std::log(H), x0 = std::log(S0);
+    std::vector<double> disc(static_cast<std::size_t>(n_steps));
+    for (int i = 0; i < n_steps; ++i) disc[i] = std::exp(-r * (i + 1) * dt);
+
+    struct Leg {
+        double x, alive, hit;
+    };
+    const auto step = [&](Leg& g, double xn, int i) {
+        if (g.alive > 0.0) {
+            const double d1 = e * (xn - h);
+            double p = d1 > 0.0 ? 0.0 : 1.0;
+            if (bridge && d1 > 0.0) {
+                const double d0 = e * (g.x - h);
+                p = d0 > 0.0 ? std::exp(-d0 * d1 * inv) : 1.0;
+            }
+            const double s = g.alive * (1.0 - p);
+            g.hit += (g.alive - s) * disc[i];
+            g.alive = s;
+        }
+        g.x = xn;
+    };
+    const Ziggurat& normal = ziggurat();
+    for_paths(n, seed, threads, [&](Xoshiro256& g, std::size_t i) {
+        Leg a{x0, 1.0, 0.0}, b{x0, 1.0, 0.0};
+        for (int k = 0; k < n_steps; ++k) {
+            const double dz = vol * normal(g);
+            step(a, a.x + drift + dz, k);
+            if (antithetic) step(b, b.x + drift - dz, k);
+        }
+        out.ST[i] = std::exp(a.x);
+        out.alive[i] = a.alive;
+        out.hit[i] = a.hit;
+        if (antithetic) {
+            out.ST[n + i] = std::exp(b.x);
+            out.alive[n + i] = b.alive;
+            out.hit[n + i] = b.hit;
         }
         return true;
     });

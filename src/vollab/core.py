@@ -13,7 +13,7 @@ from vollab.heston import Heston
 
 Backend = Literal["numpy", "cpp"]
 
-ABI = 2
+ABI = 3
 _LIBS = {"win32": "libvollab_core.dll", "darwin": "libvollab_core.dylib"}
 _F64 = np.ctypeslib.ndpointer(np.float64, flags="C_CONTIGUOUS")
 
@@ -39,6 +39,7 @@ def _lib() -> ctypes.CDLL | None:
     lib.vl_ndtri.restype = None
     lib.vl_heston_qe.argtypes = [d] * 7 + [i, i, d, i, u64, i, i64, _F64, _F64]
     lib.vl_gbm_averages.argtypes = [d] * 5 + [i, i, u64, i, i64, _F64, _F64]
+    lib.vl_barrier_paths.argtypes = [d] * 6 + [i, i, i, i, u64, i, i64, _F64, _F64, _F64]
     lib.vl_rbergomi.argtypes = [d] * 4 + [_F64, i, i, u64, i, i64, _F64, _F64, _F64]
     lib.vl_mixed_otm.argtypes = [_F64, _F64, i64, d, i, _F64, i64, i, _F64, _F64]
     lib.vl_pde_price.argtypes = [d] * 6 + [i, i, i, i, d, i, _F64]
@@ -131,6 +132,31 @@ def gbm_averages(
     )
     _check(lib, code)
     return arith.reshape(k, n), geo.reshape(k, n)
+
+
+def barrier_paths(
+    S: float,
+    T: float,
+    r: float,
+    q: float,
+    sigma: float,
+    H: float,
+    down: bool,
+    n_steps: int,
+    n_paths: int,
+    bridge: bool = False,
+    antithetic: bool = False,
+    seed: int | np.random.Generator | None = None,
+    threads: int = 0,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    lib = _require()
+    k = 2 if antithetic else 1
+    n = n_paths // k
+    ST, alive, hit = np.empty(k * n), np.empty(k * n), np.empty(k * n)
+    path = (S, T, r, q, sigma, H, down, n_steps, bridge, antithetic, seed64(seed), threads)
+    code = lib.vl_barrier_paths(*path, k * n, ST, alive, hit)
+    _check(lib, code)
+    return ST.reshape(k, n), alive.reshape(k, n), hit.reshape(k, n)
 
 
 def rbergomi(
