@@ -174,7 +174,8 @@ void barrier_paths(double S0, double T, double r, double q, double sigma, double
             double p = d1 > 0.0 ? 0.0 : 1.0;
             if (bridge && d1 > 0.0) {
                 const double d0 = e * (g.x - h);
-                p = d0 > 0.0 ? std::exp(-d0 * d1 * inv) : 1.0;
+                const double a = d0 * d1 * inv;
+                p = d0 <= 0.0 ? 1.0 : a < 40.0 ? std::exp(-a) : 0.0;
             }
             const double s = g.alive * (1.0 - p);
             g.hit += (g.alive - s) * disc[i];
