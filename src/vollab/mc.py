@@ -3,9 +3,9 @@ from __future__ import annotations
 from typing import NamedTuple
 
 import numpy as np
-from scipy.special import ndtr
 
 from vollab import core
+from vollab.asian import geometric
 from vollab.bs import Kind, payoff_sign
 from vollab.core import Backend
 
@@ -61,26 +61,6 @@ def european(
     return estimate(y)
 
 
-def geometric_asian(
-    S: float,
-    K: float,
-    T: float,
-    r: float,
-    sigma: float,
-    q: float = 0.0,
-    kind: Kind = "call",
-    n_fix: int = 252,
-) -> float:
-    w = payoff_sign(kind)
-    n = n_fix
-    mu = np.log(S) + (r - q - 0.5 * sigma**2) * T * (n + 1) / (2 * n)
-    sd = sigma * np.sqrt(T * (n + 1) * (2 * n + 1) / (6 * n * n))
-    d1 = (mu - np.log(K) + sd * sd) / sd
-    d2 = d1 - sd
-    fwd = np.exp(mu + 0.5 * sd * sd)
-    return float(np.exp(-r * T) * w * (fwd * ndtr(w * d1) - K * ndtr(w * d2)))
-
-
 def gbm_averages(
     S: float,
     T: float,
@@ -133,4 +113,4 @@ def arithmetic_asian(
     if not control:
         return estimate(y)
     x = (disc * np.maximum(w * (geo - K), 0.0)).mean(axis=0)
-    return estimate(y, x, geometric_asian(S, K, T, r, sigma, q, kind, n_fix))
+    return estimate(y, x, geometric(S, K, T, r, sigma, q, kind, n_fix))
