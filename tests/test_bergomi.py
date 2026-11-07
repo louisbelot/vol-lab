@@ -2,6 +2,7 @@ import numpy as np
 import pytest
 
 from vollab import bergomi as bg
+from vollab import varswap
 
 KERNELS = [
     bg.OneFactor(eta=0.75, H=-0.36),
@@ -51,3 +52,68 @@ def test_grid_factor_reproduces_the_covariance(K):
     assert np.abs(g.load @ g.load.T + g.root @ g.root - g.cov).max() < 1e-13 * scale
     assert np.linalg.eigvalsh(g.cov - g.load @ g.load.T).min() > -1e-13 * scale
     assert np.all(np.triu(g.load) == 0.0)
+
+
+@pytest.mark.parametrize("K", KERNELS, ids=IDS)
+def test_spot_and_variance_are_unbiased(K):
+    fv = varswap.ForwardVariance(np.array([0.03, 0.06, 0.12]), np.array([0.0006, 0.0015, 0.0033]))
+    m = bg.Bergomi(fv, -0.7, K)
+    T, n = 0.12, 48
+    p = bg.terminal(m, T, n, 100_000, antithetic=True, seed=7)
+    qv = float(np.sum(fv(np.arange(n) * T / n)) * T / n)
+    for x, ref in ((np.exp(p.log_s), 1.0), (np.exp(p.log_s1), 1.0), (p.qv, qv)):
+        assert abs(x.mean() - ref) < 4 * x.std() / np.sqrt(len(x))
+
+
+def test_without_vol_of_vol_the_smile_is_flat_at_the_grid_variance():
+    fv = varswap.ForwardVariance(np.array([0.05, 0.2]), np.array([0.002, 0.012]))
+    m = bg.Bergomi(fv, 0.0, bg.OneFactor(eta=0.0, H=0.1))
+    T, n = 0.15, 30
+    r = bg.smile(m, [0.9, 1.0, 1.1], T, n, 2_000, seed=1)
+    vol = np.sqrt(np.sum(fv(np.arange(n) * T / n)) / n)
+    assert r.iv == pytest.approx(vol, rel=1e-9)
+    assert np.all(r.stderr < 1e-12)
+
+
+def ou_smile(m, k, T, n, n_paths, seed):
+    K = m.kernel
+    dt, lam, c = T / n, K.decay, K.eta * K.eps ** (K.H - 0.5)
+    a = np.exp(-lam * dt)
+    cw = c * -np.expm1(-lam * dt) / lam
+    ve = c * c * -np.expm1(-2 * lam * dt) / (2 * lam)
+    L = np.linalg.cholesky([[dt, cw], [cw, ve]])
+    rng = np.random.default_rng(seed)
+    X = np.zeros(n_paths)
+    var = 0.0
+    log_s = np.zeros(n_paths)
+    for _ in range(n):
+        z = rng.standard_normal((3, n_paths))
+        dW, e = L[0, 0] * z[0], L[1, 0] * z[0] + L[1, 1] * z[1]
+        V = m.xi * np.exp(X - 0.5 * var)
+        dZ = m.rho * dW + np.sqrt((1 - m.rho**2) * dt) * z[2]
+        log_s += np.sqrt(V) * dZ - 0.5 * V * dt
+        X = a * X + e
+        var = a * a * var + ve
+    S = np.exp(log_s)
+    pay = np.maximum(np.where(k < 0, np.exp(k) - S[:, None], S[:, None] - np.exp(k)), 0.0)
+    return pay.mean(axis=0), pay.std(axis=0, ddof=1) / np.sqrt(n_paths)
+
+
+def test_one_factor_matches_an_exact_ou_recursion():
+    m = bg.Bergomi(0.04, -0.7, bg.OneFactor(eta=0.75, H=-0.36))
+    k = np.array([-0.15, -0.05, 0.0, 0.05])
+    T, n = 0.08, 32
+    ref, ref_se = ou_smile(m, k, T, n, 200_000, 11)
+    got = bg.smile(m, np.exp(k), T, n, 200_000, seed=12, estimator="base", antithetic=False)
+    assert np.all(np.abs(got.price - ref) < 4 * np.hypot(got.stderr, ref_se))
+
+
+def test_rejects_bad_input():
+    with pytest.raises(ValueError, match="H"):
+        bg.OneFactor(eta=1.0, H=0.6)
+    with pytest.raises(ValueError, match="eps"):
+        bg.PathDependent(eta=1.0, H=0.1, eps=0.0)
+    with pytest.raises(ValueError, match="rho"):
+        bg.Bergomi(0.04, -1.2, KERNELS[0])
+    with pytest.raises(ValueError, match="estimator"):
+        bg.smile(bg.Bergomi(0.04, 0.0, KERNELS[0]), [1.0], 0.1, 4, 100, estimator="turbo")

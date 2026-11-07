@@ -7,6 +7,17 @@ from typing import ClassVar, NamedTuple
 import numpy as np
 from numpy.typing import ArrayLike
 
+from vollab.core import Backend
+from vollab.mc import Seed
+from vollab.rbergomi import (
+    Estimator,
+    SmileMC,
+    Terminal,
+    base_otm,
+    mixed_otm,
+    to_smile,
+)
+
 WEEK = 1 / 52
 GL_NODES = 8
 
@@ -118,3 +129,63 @@ def grid(K: Kernel, T: float, n: int) -> Grid:
     lam, Q = np.linalg.eigh(cov - B @ B.T / dt)
     root = (Q * np.sqrt(np.maximum(lam, 0.0))) @ Q.T
     return Grid(dt, cov, B / np.sqrt(dt), root)
+
+
+def _terminal(m, g, n_paths, antithetic, rng):
+    n = len(g.cov)
+    z = rng.standard_normal((3, n_paths, n))
+    dW = np.sqrt(g.dt) * z[0]
+    X = z[0] @ g.load.T + z[1] @ g.root
+    dB = np.sqrt((1 - m.rho**2) * g.dt) * z[2]
+    drift = m.forward_variance(np.arange(n) * g.dt) * np.exp(-0.5 * np.diag(g.cov))
+    out = []
+    for sign in (1.0, -1.0) if antithetic else (1.0,):
+        V = drift * np.exp(sign * X)
+        sv = sign * np.sqrt(V)
+        qv = V.sum(axis=1) * g.dt
+        log_s1 = m.rho * (sv * dW).sum(axis=1) - 0.5 * m.rho**2 * qv
+        log_s = (sv * (m.rho * dW + dB)).sum(axis=1) - 0.5 * qv
+        out.append(Terminal(log_s, log_s1, qv))
+    return out
+
+
+def terminal(
+    m: Bergomi,
+    T: float,
+    n_steps: int,
+    n_paths: int,
+    antithetic: bool = False,
+    seed: Seed = None,
+    batch: int = 20_000,
+) -> Terminal:
+    rng = np.random.default_rng(seed)
+    g = grid(m.kernel, T, n_steps)
+    n = n_paths // 2 if antithetic else n_paths
+    parts = [_terminal(m, g, min(batch, n - i), antithetic, rng) for i in range(0, n, batch)]
+    return Terminal(
+        *(np.concatenate([p[j][i] for j in range(len(parts[0])) for p in parts]) for i in range(3))
+    )
+
+
+def smile(
+    m: Bergomi,
+    K: ArrayLike,
+    T: float,
+    n_steps: int,
+    n_paths: int,
+    seed: Seed = None,
+    estimator: Estimator = "mixed",
+    antithetic: bool = True,
+    batch: int = 20_000,
+    backend: Backend = "numpy",
+) -> SmileMC:
+    if estimator not in ("base", "mixed"):
+        raise ValueError(f"estimator must be 'base' or 'mixed', got {estimator!r}")
+    K = np.atleast_1d(np.asarray(K, dtype=float))
+    k = np.log(K)
+    p = terminal(m, T, n_steps, n_paths, antithetic, seed, batch)
+    if estimator == "mixed":
+        price, stderr = mixed_otm(p.log_s1, p.qv, m.rho, k, antithetic, backend)
+    else:
+        price, stderr = base_otm(p.log_s, k, antithetic)
+    return to_smile(K, T, price, stderr)
