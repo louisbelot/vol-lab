@@ -3,12 +3,14 @@ from __future__ import annotations
 from typing import Literal
 
 import numpy as np
+from scipy.linalg import solve_banded
 from scipy.special import ndtr, zeta
 
 from vollab import bs, core
 from vollab.bs import Kind, payoff_sign
 from vollab.core import Backend
 from vollab.mc import MCResult, Seed, estimate
+from vollab.pde import PDEResult, cell_average_payoff
 
 Barrier = Literal["down-out", "down-in", "up-out", "up-in"]
 
@@ -194,3 +196,87 @@ def mc(
     if not control:
         return estimate(y)
     return estimate(y, vanilla.mean(axis=0), float(bs.price(S, K, T, r, sigma, q, kind)))
+
+
+def pde(
+    S: float,
+    K: float,
+    H: float,
+    T: float,
+    r: float,
+    sigma: float,
+    q: float = 0.0,
+    kind: Kind = "call",
+    barrier: Barrier = "down-out",
+    rebate: float = 0.0,
+    n_mon: int | None = None,
+    nx: int = 400,
+    nt: int = 400,
+    n_sd: float = 6.0,
+    rannacher: int = 4,
+) -> PDEResult:
+    w = payoff_sign(kind)
+    down, out = _parse(barrier)
+    if not out:
+        raise ValueError("the PDE prices knock-outs, get knock-ins from in-out parity")
+    if breached(S, H, barrier):
+        raise ValueError("spot is already through the barrier")
+    if rannacher % 2:
+        raise ValueError("rannacher must be an even number of half steps")
+    n_int = 1 if n_mon is None else n_mon
+    if nt % n_int or nt // n_int < rannacher // 2:
+        raise ValueError("nt must be a multiple of n_mon with room for the Rannacher steps")
+
+    xs, xh = np.log(S), np.log(H)
+    gap = abs(xs - xh)
+    far = n_sd * sigma * np.sqrt(T) + abs(np.log(K / S))
+    beyond = 0.0 if n_mon is None else n_sd * sigma * np.sqrt(T)
+    j = max(1, round(nx * gap / (gap + far + beyond)))
+    h = gap / j if n_mon is None else gap / (j + 0.5)
+    n_far = int(np.ceil(far / h))
+    n_near = j if n_mon is None else j + int(np.ceil(beyond / h))
+    isp = n_near if down else n_far
+    x = xs + h * np.arange(-isp, n_near + n_far - isp + 1)
+    S_grid = np.exp(x)
+    dead = S_grid <= H if down else S_grid >= H
+    if n_mon is None:
+        dead[0 if down else -1] = True
+
+    alpha = 0.5 * sigma**2 / h**2
+    beta = 0.5 * (r - q - 0.5 * sigma**2) / h
+    lo, mid, up = alpha - beta, -2.0 * alpha - r, alpha + beta
+
+    def safe_end(tau):
+        if down:
+            return S_grid[-1] * np.exp(-q * tau) - K * np.exp(-r * tau) if w > 0 else 0.0
+        return 0.0 if w > 0 else K * np.exp(-r * tau) - S_grid[0] * np.exp(-q * tau)
+
+    V = np.where(dead, rebate, cell_average_payoff(x, h, K, kind))
+    m = len(x) - 2
+    dt = T / nt
+    per = nt // n_int
+    tau = tau_mon = 0.0
+    for interval in range(n_int):
+        steps = [(1.0, 0.5 * dt)] * rannacher + [(0.5, dt)] * (per - rannacher // 2)
+        for theta, k in steps:
+            tau += k
+            dead_end = rebate * np.exp(-r * (tau - tau_mon))
+            v0, vn = (dead_end, safe_end(tau)) if down else (safe_end(tau), dead_end)
+            if n_mon is None:
+                v0, vn = (rebate, vn) if down else (v0, rebate)
+            expl, impl = (1.0 - theta) * k, theta * k
+            rhs = V[1:-1] + expl * (lo * V[:-2] + mid * V[1:-1] + up * V[2:])
+            rhs[0] += impl * lo * v0
+            rhs[-1] += impl * up * vn
+            ab = np.vstack(
+                [np.full(m, -impl * up), np.full(m, 1.0 - impl * mid), np.full(m, -impl * lo)]
+            )
+            ab[0, 0] = ab[2, -1] = 0.0
+            V = np.concatenate(([v0], solve_banded((1, 1), ab, rhs), [vn]))
+        if interval < n_int - 1:
+            tau_mon = tau
+            V = np.where(dead, rebate, V)
+
+    Vx = (V[isp + 1] - V[isp - 1]) / (2.0 * h)
+    Vxx = (V[isp + 1] - 2.0 * V[isp] + V[isp - 1]) / h**2
+    return PDEResult(float(V[isp]), float(Vx / S), float((Vxx - Vx) / S**2))

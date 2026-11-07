@@ -61,11 +61,56 @@ def test_breached_spot():
     assert barrier.price(**kw, barrier="down-in", rebate=2.0) == vanilla
     with pytest.raises(ValueError, match="through"):
         barrier.mc(**kw, barrier="down-out")
+    with pytest.raises(ValueError, match="through"):
+        barrier.pde(**kw, barrier="down-out")
 
 
 def test_rejects_unknown_barrier():
     with pytest.raises(ValueError, match="barrier"):
         barrier.price(100.0, 100.0, 90.0, 1.0, 0.05, 0.2, barrier="double-out")
+
+
+@pytest.mark.parametrize("bar,kind,H", KINDS)
+@pytest.mark.parametrize("rebate", [0.0, 4.0])
+def test_pde_continuous_matches_closed_form(bar, kind, H, rebate):
+    kw = dict(**CASE, K=100.0, H=H, kind=kind, barrier=bar, rebate=rebate)
+    res = barrier.pde(**kw, nx=800, nt=800)
+    assert res.price == pytest.approx(barrier.price(**kw), abs=2e-3)
+
+
+def test_pde_greeks_match_bumped_closed_form():
+    kw = dict(K=100.0, H=90.0, T=0.5, r=0.05, sigma=0.3, q=0.02, rebate=2.0)
+    res = barrier.pde(100.0, **kw, nx=1600, nt=800)
+    dS = 0.05
+    up, mid, dn = (barrier.price(100.0 + s, **kw) for s in (dS, 0.0, -dS))
+    assert res.delta == pytest.approx((up - dn) / (2 * dS), abs=2e-4)
+    assert res.gamma == pytest.approx((up - 2 * mid + dn) / dS**2, abs=2e-4)
+
+
+def test_pde_rejects_knock_ins_and_bad_grids():
+    kw = dict(S=100.0, K=100.0, H=90.0, T=1.0, r=0.05, sigma=0.2)
+    with pytest.raises(ValueError, match="parity"):
+        barrier.pde(**kw, barrier="down-in")
+    with pytest.raises(ValueError, match="multiple"):
+        barrier.pde(**kw, n_mon=12, nt=100)
+
+
+@pytest.mark.parametrize("bar,kind,H", KINDS)
+def test_discrete_pde_matches_monitored_mc(bar, kind, H):
+    kw = dict(**CASE, K=100.0, H=H, kind=kind, barrier=bar, rebate=1.0)
+    res = barrier.pde(**kw, n_mon=10, nx=800, nt=800)
+    sim = barrier.mc(**kw, n_steps=10, n_paths=200_000, control=True, seed=3)
+    assert abs(res.price - sim.price) < 4 * sim.stderr + 2e-3
+
+
+@pytest.mark.parametrize("bar,kind,H", KINDS)
+def test_bgk_is_close_for_daily_monitoring(bar, kind, H):
+    kw = dict(**CASE, K=100.0, H=H, kind=kind, barrier=bar)
+    exact = barrier.pde(**kw, n_mon=125, nx=1000, nt=1000).price
+    shifted = barrier.discrete(**kw, n_mon=125)
+    continuous = barrier.price(**kw)
+    assert shifted == pytest.approx(exact, rel=0.03)
+    assert abs(shifted - exact) < 0.1 * abs(continuous - exact)
 
 
 def test_bgk_moves_the_barrier_away_from_spot():
@@ -98,3 +143,11 @@ def test_control_and_antithetic_shrink_the_error():
     assert anti.n == 50_000
     assert cv.stderr < 0.5 * plain.stderr
     assert anti.stderr < plain.stderr
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_rebate_paid_at_the_monitoring_date(backend):
+    kw = dict(**CASE, K=1e6, H=95.0, barrier="down-out", rebate=1.0, n_steps=12)
+    sim = barrier.mc(**kw, n_paths=200_000, seed=2, backend=backend)
+    pde = barrier.pde(**{k: v for k, v in kw.items() if k != "n_steps"}, n_mon=12, nx=800, nt=600)
+    assert abs(sim.price - pde.price) < 4 * sim.stderr + 1e-3
