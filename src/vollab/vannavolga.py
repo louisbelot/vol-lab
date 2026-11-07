@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
+from typing import NamedTuple
 
 import numpy as np
 from numpy.typing import ArrayLike
@@ -8,6 +9,8 @@ from numpy.typing import ArrayLike
 from vollab import bs
 from vollab.bs import Greeks, Kind
 from vollab.iv import implied_vol
+
+Pricer = Callable[[float, float], float]
 
 
 def lagrange(K: ArrayLike, pillars: Sequence[float]) -> np.ndarray:
@@ -81,3 +84,39 @@ def hedge_ratios(target: Greeks, hedges: Sequence[Greeks]) -> np.ndarray:
 
     G = np.stack([col(g) for g in hedges], axis=-1)
     return np.linalg.solve(G, col(target)[..., None])[..., 0]
+
+
+class Exposure(NamedTuple):
+    vega: float
+    vanna: float
+    volga: float
+
+
+def exposure(fn: Pricer, S: float, sigma: float, dS: float = 1e-4, dv: float = 1e-4) -> Exposure:
+    e = dS * S
+    up, mid, dn = fn(S, sigma + dv), fn(S, sigma), fn(S, sigma - dv)
+    cross = fn(S + e, sigma + dv) - fn(S + e, sigma - dv) - fn(S - e, sigma + dv)
+    cross += fn(S - e, sigma - dv)
+    return Exposure(
+        vega=(up - dn) / (2.0 * dv),
+        vanna=cross / (4.0 * e * dv),
+        volga=(up - 2.0 * mid + dn) / dv**2,
+    )
+
+
+def exotic(
+    fn: Pricer,
+    S: float,
+    T: float,
+    r: float,
+    q: float,
+    pillars: Sequence[float],
+    vols: Sequence[float],
+    survival: float = 1.0,
+) -> float:
+    sigma = vols[1]
+    Ki = np.asarray(pillars, dtype=float)
+    hedges = [bs.greeks(S, K, T, r, sigma, q) for K in Ki]
+    x = hedge_ratios(exposure(fn, S, sigma), hedges)
+    cost = bs.price(S, Ki, T, r, np.asarray(vols), q) - bs.price(S, Ki, T, r, sigma, q)
+    return float(fn(S, sigma) + survival * x @ cost)

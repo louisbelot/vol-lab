@@ -2,6 +2,7 @@ import numpy as np
 import pytest
 
 from vollab import bs, heston
+from vollab import double_barrier as db
 from vollab import vannavolga as vv
 from vollab.heston import Heston
 
@@ -61,3 +62,49 @@ def test_second_order_tracks_the_exact_smile():
     inside = (K >= PILLARS[0]) & (K <= PILLARS[2])
     assert e2[inside].max() < 1e-3
     assert e2.max() < 0.1 * e1.max()
+
+
+S0, R, Q = 100.0, 0.04, 0.01
+SKEW = [0.24, 0.2, 0.18]
+
+
+def vanilla(K):
+    return lambda s, v: float(bs.price(s, K, T, R, v, Q))
+
+
+def dko(K, L, U):
+    return lambda s, v: db.price(s, K, L, U, T, R, v, Q)
+
+
+def test_exposure_matches_closed_form_greeks():
+    e = vv.exposure(vanilla(97.0), S0, 0.2)
+    g = bs.greeks(S0, 97.0, T, R, 0.2, Q)
+    assert e.vega == pytest.approx(float(g.vega), rel=1e-7)
+    assert e.vanna == pytest.approx(float(g.vanna), rel=1e-6)
+    assert e.volga == pytest.approx(float(g.volga), rel=1e-6)
+
+
+@pytest.mark.parametrize("K", [90.0, 97.0, 103.0, 110.0])
+def test_exotic_on_a_vanilla_is_the_closed_form(K):
+    fwd = S0 * np.exp((R - Q) * T)
+    ref = vv.price(fwd, K, T, PILLARS, SKEW, D=np.exp(-R * T))
+    assert vv.exotic(vanilla(K), S0, T, R, Q, PILLARS, SKEW) == pytest.approx(float(ref), abs=1e-6)
+
+
+def test_exotic_flat_smile_and_zero_survival_are_black_scholes():
+    fn = dko(100.0, 88.0, 112.0)
+    bs_price = fn(S0, 0.2)
+    assert vv.exotic(fn, S0, T, R, Q, PILLARS, [0.2] * 3) == pytest.approx(bs_price, abs=1e-12)
+    assert vv.exotic(fn, S0, T, R, Q, PILLARS, SKEW, survival=0.0) == bs_price
+
+
+def test_exotic_far_barriers_is_the_vanilla_adjustment():
+    got = vv.exotic(dko(97.0, 1.0, 1e4), S0, T, R, Q, PILLARS, SKEW)
+    assert got == pytest.approx(vv.exotic(vanilla(97.0), S0, T, R, Q, PILLARS, SKEW), rel=1e-8)
+
+
+def test_survival_scales_the_correction():
+    fn = dko(100.0, 88.0, 112.0)
+    full = vv.exotic(fn, S0, T, R, Q, PILLARS, SKEW) - fn(S0, 0.2)
+    half = vv.exotic(fn, S0, T, R, Q, PILLARS, SKEW, survival=0.5) - fn(S0, 0.2)
+    assert half == pytest.approx(0.5 * full, rel=1e-12)
