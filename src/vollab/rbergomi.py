@@ -261,11 +261,27 @@ def smile(
         price, stderr = mixed_otm(p.log_s1, p.qv, m.rho, k, antithetic, backend, threads)
     else:
         price, stderr = base_otm(p.log_s, k, antithetic)
+    return to_smile(K, T, price, stderr)
+
+
+def to_smile(K: np.ndarray, T: float, price: np.ndarray, stderr: np.ndarray) -> SmileMC:
+    k = np.log(K)
     call = np.where(k < 0.0, price + 1.0 - K, price)
     iv = implied_vol(call, 1.0, K, T, 0.0)
     sd = iv * np.sqrt(T)
     vega = norm_pdf(-k / sd + 0.5 * sd) * np.sqrt(T)
     return SmileMC(K, price, stderr, iv, stderr / vega)
+
+
+def quotes(
+    smiles: list[Smile], delta: tuple[float, float]
+) -> list[tuple[np.ndarray, float, np.ndarray, np.ndarray]]:
+    data = []
+    for s in smiles:
+        wt = vol_weights(s)
+        ok = np.isfinite(wt) & delta_band(s, delta)
+        data.append((s.K[ok] / s.F, s.T, s.iv[ok], np.sqrt(wt[ok] / wt[ok].sum())))
+    return data
 
 
 def calibrate(
@@ -279,11 +295,7 @@ def calibrate(
     backend: Backend = "numpy",
     threads: int = 0,
 ) -> RoughBergomi:
-    data = []
-    for s in smiles:
-        wt = vol_weights(s)
-        ok = np.isfinite(wt) & delta_band(s, delta)
-        data.append((s.K[ok] / s.F, s.T, s.iv[ok], np.sqrt(wt[ok] / wt[ok].sum())))
+    data = quotes(smiles, delta)
 
     def residuals(x):
         m = RoughBergomi(xi, eta=x[1], H=x[0], rho=x[2])
