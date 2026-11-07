@@ -731,3 +731,89 @@ Design notes and things that went wrong:
 
 Next: two-factor Bergomi against rough Bergomi on the SPY short end, where both
 overshot the 7 to 17 day ATM skew, then vanna-volga hedging under SABR.
+
+## 2026-11-06: One-factor, two-factor and path-dependent Bergomi on SPY
+
+Both models on the SPY short end overshot the 7 to 17 day ATM skew, so today I put three
+non-rough Bergomi kernels from Abi Jaber and Li (2024) next to rough Bergomi on the same
+2026-10-27 quotes, and then fit everything again out to two years.
+
+Built:
+
+- `bergomi.py`: kernels `OneFactor` (eta eps^(H - 1/2) e^(-(1/2 - H) t / eps)),
+  `TwoFactor` (two of those on the same Brownian motion, H_l = 0.45 fixed) and
+  `PathDependent` (eta (t + eps)^(H - 1/2)), eps one week by default. `grid` builds the
+  joint covariance of the Brownian increments and X on the time grid and factors it;
+  `terminal` and `smile` simulate and price with the mixed estimator; `atm_skew` is the
+  first-order skew expansion; `calibrate` fits the kernel's free parameters and rho with
+  xi held fixed, for any of the three kernels.
+- `rbergomi.quotes` and `rbergomi.to_smile`, pulled out of `calibrate` and `smile` so both
+  modules use them.
+- `examples/spy_bergomi.py` (7 expiries, 7 to 94 days, four models) and
+  `examples/spy_bergomi_term.py` (10 expiries, 7 to 780 days, three models), both taking
+  an optional snapshot path so they can be rerun on the cached 2026-10-27 chain.
+
+Checks:
+
+- Grid covariance against closed forms: one and two exponentials to 1e-13, the
+  path-dependent variance and Cov(X_t, W_t) to 1e-12. The factor reproduces the covariance
+  to 1e-13 and the residual matrix has no eigenvalue below -1e-13.
+- E[S_T], E[S1_T] and E[int V dt] within four standard errors on a stepped xi curve for
+  all three kernels. eta = 0 gives a flat smile at the grid variance with zero standard
+  error.
+- The one-factor smile against an exact Ornstein-Uhlenbeck recursion written in the test
+  (2 x 2 Cholesky per step, independent of the grid code): within four combined standard
+  errors at four strikes. z-scores on four other seed pairs were all under 1.6.
+- `atm_skew` reproduces the rough Bergomi power law to 1e-6 and the one-factor limit
+  rho eta eps^(H - 1/2) / 4 to 1e-5. Simulated skews at eta / 10 match it within 0.4% on
+  six seeds for all three kernels after the 1 - 1/n grid factor.
+- Calibration recovers every kernel's parameters to 1e-3 on same-seed synthetic smiles.
+  511 Python tests.
+
+Results (2026-10-27 19:08 UTC SPY quotes, 40k paths):
+
+| fit | model | parameters | time |
+|---|---|---|---|
+| 7 to 94 days | rough | H 0.178, eta 2.95, rho -0.647 | 8 s |
+| 7 to 94 days | one-factor | eta 3.77, H 0.251, rho -0.620 | 65 s |
+| 7 to 94 days | two-factor | collapses to the one-factor fit, eta_l 1.6e-9 | 196 s |
+| 7 to 94 days | path-dependent | eta 0.620, H -0.261, rho -0.616 | 125 s |
+| 7 to 780 days | rough | H 0.087, eta 2.40, rho -0.815 | 34 s |
+| 7 to 780 days | one-factor | eta 4.49, H 0.383, rho -0.695 | 175 s |
+| 7 to 780 days | two-factor | eta 0.620, H -0.091, eta_l 2.86, rho -0.685 | 335 s |
+
+On the short end the one-factor model has the lowest 5 to 95 delta RMSE on 6 of 7
+expiries and misses the 7 to 17 day skew by 3.2% on average, against 16.0% for rough
+Bergomi. Out to two years the two-factor model averages 0.33 vol points against 0.50 and
+0.53, and is best on 8 of 10 expiries. Rough Bergomi fits the skew past six months best
+(1.4%) and the skew under a month worst (30.9%). All models overshoot the 30 to 180 day
+skew.
+
+Design notes and things that went wrong:
+
+- I wanted one simulator for every bounded kernel, so it is the exact Gaussian one: put
+  the dW block first and the covariance factors into a diagonal part, a loading B / dt
+  and a residual R. With a uniform grid everything depends on lags, so one 8-node
+  Gauss-Legendre matrix product per step gives every integral and the covariance is a
+  cumulative sum down the diagonals. Rough Bergomi stays on the hybrid scheme because its
+  kernel is singular at 0 and Gauss-Legendre would miss the spike.
+- R^(1/2) is the symmetric square root. An eigenvector matrix can flip signs between two
+  nearby parameter values, which on common random numbers would make the residuals jump
+  and break the finite-difference Jacobian.
+- My skew test first failed by 1.4 to 1.6% at small eta for every kernel. It was the grid,
+  not the kernels: V is frozen at the left end of each step, so the step where the spot
+  and the variance move together is lost, and with a nearly flat kernel the discrete double
+  sum is T^2 / 2 (1 - 1/n). With that factor the error drops to 0.4%.
+- The two-factor model collapsed to the one-factor one on 7 to 94 days. That is the
+  honest answer for three months of data, and it is why the second fit goes to two years.
+- On the long fit the one-factor model's mean reversion stretches to 60 days to hold up
+  the long skew, and its skew below a month goes flat, the finite T -> 0 limit of an
+  exponential kernel.
+- The README credited the rough-versus-Markovian paper to Abi Jaber, Illand and Li. The
+  authors are Eduardo Abi Jaber and Shaun Li; Illand is thanked in it. Fixed.
+- A first scratch calibration priced with the numpy mixed estimator and was still running
+  after half an hour while the test suite ran next to it. The examples use the C++ mixed
+  estimator (11 ms against 66 ms for 30 strikes on 40k paths).
+
+Next: free H_l in the two-factor model and look at the 30 to 180 day skew overshoot, then
+vanna-volga hedging under SABR.
