@@ -5,8 +5,10 @@ from typing import Literal
 import numpy as np
 from scipy.special import ndtr, zeta
 
-from vollab import bs
+from vollab import bs, core
 from vollab.bs import Kind, payoff_sign
+from vollab.core import Backend
+from vollab.mc import MCResult, Seed, estimate
 
 Barrier = Literal["down-out", "down-in", "up-out", "up-in"]
 
@@ -113,3 +115,82 @@ def discrete(
 ) -> float:
     Hs = bgk(H, sigma, T / n_mon, barrier)
     return price(S, K, Hs, T, r, sigma, q, kind, barrier, rebate)
+
+
+def paths(
+    S: float,
+    T: float,
+    r: float,
+    q: float,
+    sigma: float,
+    H: float,
+    down: bool,
+    n_steps: int,
+    n_paths: int,
+    bridge: bool = False,
+    antithetic: bool = False,
+    seed: Seed = None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    rng = np.random.default_rng(seed)
+    n = n_paths // 2 if antithetic else n_paths
+    dt = T / n_steps
+    drift = (r - q - 0.5 * sigma**2) * dt
+    vol = sigma * np.sqrt(dt)
+    e = 1.0 if down else -1.0
+    h = np.log(H)
+
+    signs = (1.0, -1.0) if antithetic else (1.0,)
+    sign = np.array(signs)[:, None]
+    x = np.full((len(signs), n), np.log(S))
+    alive = np.ones_like(x)
+    hit = np.zeros_like(x)
+    for i in range(1, n_steps + 1):
+        xn = x + drift + vol * sign * rng.standard_normal(n)
+        d1 = e * (xn - h)
+        if bridge:
+            d0 = e * (x - h)
+            cross = np.exp(-2.0 * np.maximum(d0, 0.0) * np.maximum(d1, 0.0) / vol**2)
+            p = np.where((d0 > 0.0) & (d1 > 0.0), cross, 1.0)
+        else:
+            p = (d1 <= 0.0).astype(float)
+        survive = alive * (1.0 - p)
+        hit += (alive - survive) * np.exp(-r * i * dt)
+        alive, x = survive, xn
+    return np.exp(x), alive, hit
+
+
+def mc(
+    S: float,
+    K: float,
+    H: float,
+    T: float,
+    r: float,
+    sigma: float,
+    q: float = 0.0,
+    kind: Kind = "call",
+    barrier: Barrier = "down-out",
+    rebate: float = 0.0,
+    n_steps: int = 252,
+    n_paths: int = 100_000,
+    bridge: bool = False,
+    antithetic: bool = False,
+    control: bool = False,
+    seed: Seed = None,
+    backend: Backend = "numpy",
+) -> MCResult:
+    w = payoff_sign(kind)
+    down, out = _parse(barrier)
+    if breached(S, H, barrier):
+        raise ValueError("spot is already through the barrier")
+    sim = core.barrier_paths if core.use_cpp(backend) else paths
+    ST, alive, hit = sim(S, T, r, q, sigma, H, down, n_steps, n_paths, bridge, antithetic, seed)
+    disc = np.exp(-r * T)
+    vanilla = disc * np.maximum(w * (ST - K), 0.0)
+    if out:
+        y = vanilla * alive + rebate * hit
+    else:
+        y = vanilla * (1.0 - alive) + rebate * disc * alive
+    y = y.mean(axis=0)
+    if not control:
+        return estimate(y)
+    return estimate(y, vanilla.mean(axis=0), float(bs.price(S, K, T, r, sigma, q, kind)))

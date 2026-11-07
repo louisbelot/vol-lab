@@ -1,5 +1,6 @@
 import numpy as np
 import pytest
+from backends import BACKENDS
 
 from vollab import barrier, bs
 
@@ -58,6 +59,8 @@ def test_breached_spot():
     assert barrier.price(**kw, barrier="down-out", rebate=2.0) == 2.0
     vanilla = float(bs.price(90.0, 100.0, 1.0, 0.05, 0.2, kind="put"))
     assert barrier.price(**kw, barrier="down-in", rebate=2.0) == vanilla
+    with pytest.raises(ValueError, match="through"):
+        barrier.mc(**kw, barrier="down-out")
 
 
 def test_rejects_unknown_barrier():
@@ -68,3 +71,30 @@ def test_rejects_unknown_barrier():
 def test_bgk_moves_the_barrier_away_from_spot():
     assert barrier.bgk(90.0, 0.2, 1 / 252, "down-out") < 90.0
     assert barrier.bgk(110.0, 0.2, 1 / 252, "up-in") > 110.0
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("bar,kind,H", KINDS + [("down-in", "call", 90.0), ("up-in", "put", 115)])
+def test_bridge_mc_is_unbiased_on_a_coarse_grid(backend, bar, kind, H):
+    kw = dict(**CASE, K=100.0, H=H, kind=kind, barrier=bar)
+    sim = barrier.mc(
+        **kw, n_steps=8, n_paths=200_000, bridge=True, control=True, seed=7, backend=backend
+    )
+    assert abs(sim.price - barrier.price(**kw)) < 4 * sim.stderr
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_grid_mc_overprices_a_knock_out(backend):
+    kw = dict(**CASE, K=100.0, H=90.0, barrier="down-out")
+    sim = barrier.mc(**kw, n_steps=8, n_paths=100_000, seed=7, backend=backend)
+    assert sim.price - barrier.price(**kw) > 10 * sim.stderr
+
+
+def test_control_and_antithetic_shrink_the_error():
+    kw = dict(**CASE, K=100.0, H=80.0, barrier="down-out", n_steps=16, n_paths=100_000, seed=1)
+    plain = barrier.mc(**kw, bridge=True)
+    cv = barrier.mc(**kw, bridge=True, control=True)
+    anti = barrier.mc(**kw, bridge=True, antithetic=True)
+    assert anti.n == 50_000
+    assert cv.stderr < 0.5 * plain.stderr
+    assert anti.stderr < plain.stderr
