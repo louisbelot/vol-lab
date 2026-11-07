@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from vollab import barrier, bs
+from vollab import barrier, bs, localvol, ssvi
 from vollab import double_barrier as db
 
 MW = dict(S=100.0, K=110.0, L=80.0, U=130.0, T=0.5, r=0.05, sigma=0.25)
@@ -11,6 +11,8 @@ CASES = [
     dict(S=50.0, K=55.0, L=40.0, U=65.0, T=2.0, r=0.01, sigma=0.15, q=0.03),
     dict(S=100.0, K=105.0, L=95.0, U=112.0, T=0.05, r=0.04, sigma=0.3, q=0.01),
 ]
+T_KNOTS = np.linspace(0.02, 2.5, 125)
+SURF = ssvi.SSVI(T_KNOTS, 0.03 * T_KNOTS + 0.01 * T_KNOTS**1.5, rho=-0.6, eta=1.0, gamma=0.4)
 
 
 def grid_mc(S, K, L, U, T, r, sigma, q, n_mon, n_paths, seed):
@@ -131,6 +133,22 @@ def test_bgk_shift_closes_most_of_the_gap():
     disc = db.pde(**MW, n_mon=50, nt=400).price
     shifted = db.price(**{**MW, **dict(zip("LU", db.bgk(80.0, 130.0, 0.25, 0.01), strict=True))})
     assert abs(shifted - disc) < 0.15 * abs(db.price(**MW) - disc)
+
+
+def test_constant_local_vol_matches_flat():
+    flat = db.pde(**MW, nx=200, nt=200)
+    lv = db.pde(**{**MW, "sigma": lambda S, t: np.full_like(S, 0.25)}, nx=200, nt=200)
+    np.testing.assert_allclose(lv, flat, rtol=1e-13)
+
+
+@pytest.mark.parametrize("K", [85.0, 100.0, 115.0])
+def test_local_vol_pde_reprices_the_surface(K):
+    S, T, r, q = 100.0, 0.5, 0.03, 0.01
+    sigma = localvol.spot_vol(SURF.w, S, r, q)
+    v = db.pde(S, K, 20.0, 500.0, T, r, sigma, q, "put", nx=1200, nt=400).price
+    k = np.log(K / S) - (r - q) * T
+    iv = np.sqrt(SURF.w(k, T) / T)
+    assert v == pytest.approx(float(bs.price(S, K, T, r, iv, q, "put")), rel=1e-3)
 
 
 def test_rejects_spot_outside_band():

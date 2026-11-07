@@ -41,3 +41,11 @@ def simulate(
         z = np.concatenate([z, -z])
         y += -0.5 * v * dt + np.sqrt(v * dt) * z
     return y
+
+
+def spot_vol(w: TotalVariance, S0: float, r: float, q: float = 0.0):
+    def sigma(S: np.ndarray, t: float) -> np.ndarray:
+        k = np.log(S / S0) - (r - q) * t
+        return np.sqrt(local_variance(w, k, t))
+
+    return sigma
