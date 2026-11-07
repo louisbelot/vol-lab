@@ -1,3 +1,5 @@
+from dataclasses import replace
+
 import numpy as np
 import pytest
 
@@ -106,6 +108,32 @@ def test_one_factor_matches_an_exact_ou_recursion():
     ref, ref_se = ou_smile(m, k, T, n, 200_000, 11)
     got = bg.smile(m, np.exp(k), T, n, 200_000, seed=12, estimator="base", antithetic=False)
     assert np.all(np.abs(got.price - ref) < 4 * np.hypot(got.stderr, ref_se))
+
+
+def test_skew_formula_matches_published_limits():
+    eta, H, rho = 1.9, 0.07, -0.9
+
+    def rough(u):
+        return eta * np.sqrt(2 * H) * u ** (H - 0.5)
+
+    T = np.array([0.02, 0.25, 1.0])
+    ref = rho * eta * np.sqrt(2 * H) * T ** (H - 0.5) / (2 * (H + 0.5) * (H + 1.5))
+    assert bg.atm_skew(rough, rho, T) == pytest.approx(ref, rel=1e-6)
+    K = bg.OneFactor(eta=0.75, H=-0.36)
+    assert bg.atm_skew(K, -0.7, 1e-7) == pytest.approx(
+        -0.7 * 0.75 * K.eps ** (K.H - 0.5) / 4, rel=1e-5
+    )
+
+
+@pytest.mark.parametrize("K", KERNELS, ids=IDS)
+def test_simulated_skew_matches_the_first_order_expansion(K):
+    small = replace(K, eta=K.eta / 10, **({"eta_l": K.eta_l / 10} if "eta_l" in K.free else {}))
+    m = bg.Bergomi(0.04, -0.7, small)
+    T, n = 0.05, 64
+    k = np.linspace(-0.01, 0.01, 9)
+    r = bg.smile(m, np.exp(k), T, n, 200_000, seed=5)
+    got = np.polyfit(k, r.iv, 2)[1]
+    assert got == pytest.approx(bg.atm_skew(small, -0.7, T) * (1 - 1 / n), rel=0.01)
 
 
 def test_rejects_bad_input():

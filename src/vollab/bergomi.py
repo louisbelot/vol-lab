@@ -6,6 +6,7 @@ from typing import ClassVar, NamedTuple
 
 import numpy as np
 from numpy.typing import ArrayLike
+from scipy.integrate import quad
 
 from vollab.core import Backend
 from vollab.mc import Seed
@@ -189,3 +190,10 @@ def smile(
     else:
         price, stderr = base_otm(p.log_s, k, antithetic)
     return to_smile(K, T, price, stderr)
+
+
+def atm_skew(K: Kernel, rho: float, T: ArrayLike) -> np.ndarray:
+    def one(T):
+        return rho / (2 * T * T) * quad(lambda u: (T - u) * K(u), 0.0, T, epsrel=1e-12)[0]
+
+    return np.vectorize(one, otypes=[float])(np.asarray(T, dtype=float))
