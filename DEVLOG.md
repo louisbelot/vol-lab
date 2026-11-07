@@ -817,3 +817,72 @@ Design notes and things that went wrong:
 
 Next: free H_l in the two-factor model and look at the 30 to 180 day skew overshoot, then
 vanna-volga hedging under SABR.
+
+## 2026-11-07: Barrier and Asian options
+
+Built:
+
+- `barrier.price`: Reiner and Rubinstein's closed form for all eight single barriers with
+  a rebate, in Haug's notation. The 16 cases (barrier type, call or put, K above or below
+  H) are one table of signs on four terms instead of nested branches.
+- `barrier.discrete`: Broadie, Glasserman and Kou's shift of the barrier by
+  exp(+-0.5826 sigma sqrt(dt)), with the constant computed as -zeta(1/2) / sqrt(2 pi).
+- `barrier.pde`: Crank-Nicolson for knock-outs, continuous (Dirichlet at the barrier) or
+  discrete (reset to the rebate past the barrier on each date, Rannacher restarted after
+  each reset).
+- `barrier.mc`: Monte Carlo with grid monitoring or Brownian bridge crossing
+  probabilities, antithetics and a vanilla control variate, on numpy or a new C++ kernel
+  (`vl_barrier_paths`, ABI 3).
+- `asian.py`: the geometric closed form (moved out of `mc.py`, now also continuous),
+  exact first two moments of the arithmetic average, the Levy and Turnbull-Wakeman
+  lognormal approximation, and Vecer's one-dimensional PDE for continuous and discrete
+  averages with delta and gamma.
+
+Checks:
+
+- All 36 entries of Haug's barrier table (sigma 25%) and NAG's documented down-and-in put
+  (7.7988, fetched from NAG's example results) to four decimals. In plus out equals the
+  vanilla to 1e-12.
+- Continuous PDE against the closed form within 2e-3 for four knock-outs with and
+  without rebate. Discrete PDE against grid-monitored Monte Carlo within four standard
+  errors. PDE delta and gamma against bumped closed-form prices.
+- Bridge Monte Carlo against the closed form on 8 steps, six barrier types, both
+  backends. On 4M paths at 8 and 64 steps the z-scores were -0.9, 1.0, -1.7 and 0.2. The
+  C++ test compares the survival rate of 4-step paths with the first passage formula.
+- Vecer against Linetsky's seven spectral-expansion prices: under 1e-6 on 1600 x 800.
+  Discrete Vecer against Kemna-Vorst controlled Monte Carlo at 12 and 52 fixings, delta
+  against the pathwise Monte Carlo delta, one fixing against Black-Scholes price, delta
+  and gamma.
+- Continuous moments against the n = 100k discrete ones, including r = q and
+  r - q + sigma^2 = 0, where the closed form would divide by zero.
+- 612 Python tests (101 new) and 46 C++ tests (5 new).
+
+Benchmarks (100k paths x 252 steps, bridge on): numpy 502 ms, C++ 135 ms on one thread,
+15.6 ms on 16. The C++ kernel was 217 ms before skipping exp(-a) when a > 40.
+
+Design notes and things that went wrong:
+
+- The discrete-monitoring PDE first converged at first order (7.470, 7.501, 7.519 on 500,
+  1000, 2000 nodes, limit 7.5373) because the barrier sat on a node and the reset rule
+  S <= H knocked out a whole cell around it. Moving the barrier halfway between two nodes
+  fixed it (7.546, 7.539, 7.538).
+- BGK is excellent when the payoff is zero at the barrier (down-and-out call with K above
+  H: 3e-6 relative on 125 dates) and noticeably worse when it is in the money there
+  (up-and-out call 1.3%, down-and-out put 2.0%). My first test demanded 5e-3 absolute
+  everywhere and failed on the up-and-out call. The test now asks for 3% and at least a
+  tenfold improvement on the continuous price.
+- The bridge Monte Carlo multiplies survival probabilities instead of drawing a uniform
+  per step. It is the same estimator conditioned on the path, so it has less variance,
+  and it makes the C++ test "bridge never survives more than the grid" a path-by-path
+  check.
+- Rebates in the Monte Carlo are paid at the end of the step where the barrier is hit.
+  That is exact for discrete monitoring and off by O(dt) for the bridge, so the
+  unbiasedness tests use zero rebates.
+- Vecer's grid width: z minus phi is roughly lognormal, so the bottom of the grid goes
+  e^{n_sd sigma sqrt(T)} times the strike term below phi. n_sd = 6 put most nodes in
+  empty space for sigma = 0.5, T = 2 and the 800-node price was worse than the 400-node
+  one. n_sd = 4 is the default.
+
+Next: two-factor Bergomi with H_l and eps free on the 30 to 180 day skew, vanna-volga
+hedging under SABR, and double barriers (Kunitomo-Ikeda series) with a barrier
+vanna-volga adjustment on SPY smiles.
