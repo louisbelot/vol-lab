@@ -13,6 +13,18 @@ CASES = [
 ]
 
 
+def grid_mc(S, K, L, U, T, r, sigma, q, n_mon, n_paths, seed):
+    rng = np.random.default_rng(seed)
+    dt = T / n_mon
+    x = np.full(n_paths, np.log(S))
+    alive = np.ones(n_paths, dtype=bool)
+    for _ in range(n_mon):
+        x += (r - q - 0.5 * sigma**2) * dt + sigma * np.sqrt(dt) * rng.standard_normal(n_paths)
+        alive &= (x > np.log(L)) & (x < np.log(U))
+    y = np.exp(-r * T) * np.maximum(np.exp(x) - K, 0.0) * alive
+    return y.mean(), y.std() / np.sqrt(n_paths)
+
+
 def test_mathworks_flat():
     assert db.price(**MW) == pytest.approx(1.1073, abs=5e-5)
 
@@ -74,9 +86,58 @@ def test_knock_in_parity():
     assert out + inn == pytest.approx(float(bs.price(100, 110, 0.5, 0.05, 0.25, 0.02, "put")))
 
 
+@pytest.mark.parametrize("case", CASES[:3])
+@pytest.mark.parametrize("kind", ["call", "put"])
+def test_pde_matches_series(case, kind):
+    got = db.pde(**case, kind=kind, nx=800, nt=800).price
+    assert got == pytest.approx(db.price(**case, kind=kind), rel=1e-5, abs=1e-6)
+
+
+def test_pde_converges_at_second_order():
+    ref = db.price(**MW)
+    err = [abs(db.pde(**MW, nx=n, nt=n).price - ref) for n in (100, 200, 400)]
+    assert 3.0 < err[0] / err[1] < 5.5
+    assert 3.0 < err[1] / err[2] < 5.5
+
+
+def test_pde_greeks_match_bumped_series():
+    res = db.pde(**MW, nx=800, nt=800)
+    h = 0.01
+    up, mid, dn = (db.price(**{**MW, "S": 100.0 + d}) for d in (h, 0.0, -h))
+    assert res.delta == pytest.approx((up - dn) / (2 * h), abs=1e-4)
+    assert res.gamma == pytest.approx((up - 2 * mid + dn) / h**2, abs=1e-4)
+
+
+def test_pde_no_touch():
+    args = dict(S=100.0, L=90.0, U=110.0, T=0.25, r=0.05, sigma=0.2)
+    got = db.pde(K=None, **args, nx=800, nt=800).price
+    assert got == pytest.approx(db.no_touch(**args), rel=1e-4)
+
+
+def test_discrete_pde_matches_monte_carlo():
+    v = db.pde(**MW, n_mon=12, nt=480).price
+    m, se = grid_mc(**MW, q=0.0, n_mon=12, n_paths=400_000, seed=11)
+    assert abs(v - m) < 4 * se
+
+
+def test_discrete_pde_converges_to_continuous():
+    cont = db.price(**MW)
+    gaps = [db.pde(**MW, n_mon=n, nt=8 * n).price - cont for n in (16, 64, 256)]
+    assert gaps[0] > gaps[1] > gaps[2] > 0
+    assert gaps[0] / gaps[1] == pytest.approx(2.0, rel=0.15)
+
+
+def test_bgk_shift_closes_most_of_the_gap():
+    disc = db.pde(**MW, n_mon=50, nt=400).price
+    shifted = db.price(**{**MW, **dict(zip("LU", db.bgk(80.0, 130.0, 0.25, 0.01), strict=True))})
+    assert abs(shifted - disc) < 0.15 * abs(db.price(**MW) - disc)
+
+
 def test_rejects_spot_outside_band():
     with pytest.raises(ValueError):
         db.price(100.0, 100.0, 100.0, 120.0, 1.0, 0.0, 0.2)
+    with pytest.raises(ValueError):
+        db.pde(130.0, 100.0, 80.0, 120.0, 1.0, 0.0, 0.2)
 
 
 def test_eigen_needs_flat_barriers():

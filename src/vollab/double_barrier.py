@@ -1,16 +1,20 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Literal
 
 import numpy as np
+from scipy.linalg import solve_banded
 from scipy.special import log_ndtr
 
 from vollab import bs
 from vollab.barrier import BETA
 from vollab.bs import Kind, payoff_sign
+from vollab.pde import PDEResult, cell_average_payoff
 
 Knock = Literal["out", "in"]
 Method = Literal["image", "eigen"]
+LocalVol = Callable[[np.ndarray, float], np.ndarray]
 
 
 def _log_ndiff(a, b):
@@ -147,3 +151,70 @@ def no_touch(
 def bgk(L: float, U: float, sigma: float, dt: float) -> tuple[float, float]:
     shift = np.exp(BETA * sigma * np.sqrt(dt))
     return L / shift, U * shift
+
+
+def pde(
+    S: float,
+    K: float | None,
+    L: float,
+    U: float,
+    T: float,
+    r: float,
+    sigma: float | LocalVol,
+    q: float = 0.0,
+    kind: Kind = "call",
+    n_mon: int | None = None,
+    nx: int = 400,
+    nt: int = 400,
+    n_sd: float = 5.0,
+    rannacher: int = 4,
+) -> PDEResult:
+    _check(S, L, U)
+    if rannacher % 2:
+        raise ValueError("rannacher must be an even number of half steps")
+    n_int = 1 if n_mon is None else n_mon
+    if nt % n_int or nt // n_int < rannacher // 2:
+        raise ValueError("nt must be a multiple of n_mon with room for the Rannacher steps")
+    xl, xu = np.log(L), np.log(U)
+    h = (xu - xl) / nx
+    if n_mon is None:
+        x = xl + h * np.arange(nx + 1)
+        live = np.ones(nx + 1, dtype=bool)
+        live[[0, -1]] = False
+    else:
+        s0 = sigma if np.isscalar(sigma) else float(sigma(np.array([S]), T)[0])
+        ext = int(np.ceil(n_sd * s0 * np.sqrt(T) / h))
+        x = xl + h * (np.arange(-ext, nx + ext) + 0.5)
+        live = (x > xl) & (x < xu)
+    S_grid = np.exp(x)
+    payoff = np.ones_like(x) if K is None else cell_average_payoff(x, h, K, kind)
+    V = np.where(live, payoff, 0.0)
+
+    def coeffs(t):
+        s2 = sigma**2 if np.isscalar(sigma) else sigma(S_grid[1:-1], t) ** 2
+        alpha = 0.5 * s2 / h**2
+        beta = 0.5 * (r - q - 0.5 * s2) / h
+        return alpha - beta, -2.0 * alpha - r, alpha + beta
+
+    m = len(x) - 2
+    dt = T / nt
+    per = nt // n_int
+    tau = 0.0
+    for interval in range(n_int):
+        steps = [(1.0, 0.5 * dt)] * rannacher + [(0.5, dt)] * (per - rannacher // 2)
+        for theta, k in steps:
+            lo, mid, up = (np.broadcast_to(c, (m,)) for c in coeffs(T - tau - 0.5 * k))
+            tau += k
+            expl, impl = (1.0 - theta) * k, theta * k
+            rhs = V[1:-1] + expl * (lo * V[:-2] + mid * V[1:-1] + up * V[2:])
+            ab = np.vstack([-impl * np.roll(up, 1), 1.0 - impl * mid, -impl * np.roll(lo, -1)])
+            ab[0, 0] = ab[2, -1] = 0.0
+            V = np.concatenate(([0.0], solve_banded((1, 1), ab, rhs), [0.0]))
+        if interval < n_int - 1:
+            V = np.where(live, V, 0.0)
+
+    xs = np.log(S)
+    i = int(np.clip(np.searchsorted(x, xs) - 2, 0, len(x) - 4))
+    c = np.polynomial.polynomial.polyfit(x[i : i + 4] - xs, V[i : i + 4], 3)
+    Vx, Vxx = c[1], 2.0 * c[2]
+    return PDEResult(float(c[0]), float(Vx / S), float((Vxx - Vx) / S**2))
