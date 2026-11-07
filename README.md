@@ -22,7 +22,10 @@ month ATM straddle on every SPX close since 1990, hedges it on the closes, and c
 calendar, fixed-band and Whalley-Wilmott rebalancing. Barrier options get Reiner and
 Rubinstein's closed form, Broadie, Glasserman and Kou's shift for discrete monitoring, a
 Crank-Nicolson solver for both kinds of monitoring and a Brownian bridge Monte Carlo that
-has no monitoring bias at any step size. Arithmetic Asians are priced with Vecer's
+has no monitoring bias at any step size. Double barriers get Kunitomo and Ikeda's image
+series, checked against an independent eigenfunction expansion, and a Crank-Nicolson
+solver that also takes a local vol surface. A barrier vanna-volga study on SPY compares
+the market shortcut with local vol and Heston on the same one-month smile. Arithmetic Asians are priced with Vecer's
 one-dimensional PDE, which matches Linetsky's published values to 1e-6. The Heston QE
 simulator, the Asian and barrier path generators, the rough Bergomi simulator and the PDE
 solver also have a C++20 core, loaded through a small C ABI with ctypes, with numpy as the
@@ -98,6 +101,17 @@ barrier.pde(100, 100, 95, 0.5, 0.08, 0.25, q=0.04, barrier="down-out", n_mon=126
 # Linetsky's first case, a continuously averaged Asian call worth 0.0559860415
 asian.vecer(2.0, 2.0, 1.0, 0.02, 0.1)
 # PDEResult(price=0.05598593003306837, delta=0.5720959316950248, gamma=3.353181027130185)
+
+# double knock-out call, K = 110, barriers 80 and 130, r = 5%, sigma = 25%, six months
+from vollab import double_barrier as db
+db.price(100, 110, 80, 130, 0.5, 0.05, 0.25)
+# 1.1073228065207559
+db.price(100, 110, 80, 130, 0.5, 0.05, 0.25, curv=(-0.05, 0.05))  # 80e^{-0.05t}, 130e^{0.05t}
+# 1.4548102005424148
+db.pde(100, 110, 80, 130, 0.5, 0.05, 0.25, n_mon=126, nt=504)  # on 126 closes
+# PDEResult(price=1.2472402995017642, delta=0.05002585425180215, gamma=-0.004040400402236232)
+db.no_touch(100, 90, 110, 0.25, 0.05, 0.2)  # pays 1 if 90 < S < 110 until expiry
+# 0.36589301045701716
 ```
 
 Real chains:
@@ -848,6 +862,93 @@ a third of a standard error. A vanilla option is the control variate. The C++ te
 the survival rate of 4-step paths against the closed-form first passage probability.
 Rebates are paid at the end of the step in which the barrier is hit, which is the
 contract under discrete monitoring and an O(dt) approximation with the bridge.
+
+**Double barriers.** A knock-out with barriers L < S < U has no single reflection: the
+image of the starting point in L must itself be reflected in U, and so on. Kunitomo and
+Ikeda (1992) sum the images, which sit at shifts of 2n ln(U/L) in log space, and get a
+series of Reiner-Rubinstein-like terms for n from minus to plus infinity. The barriers
+may also curve as L e^{d_l t} and U e^{d_u t}. `double_barrier.price` writes every
+payoff as an asset leg and a cash leg over a strike window [A, B] inside the band, so a
+call is the window [max(K, L), U], a put [L, min(K, U)] and the double no-touch the
+whole band paying cash. Each term is computed as exp(log weight + log(N(a) - N(b))) with
+`log_ndtr`, because the image weights (U/L)^{n mu} overflow for small sigma while the
+normal differences underflow, and only their product is finite. The sum stops when a
+pair of terms is under 1e-16. MathWorks documents a flat and a curved double knock-out
+call (1.1073 and 1.4548), and both match to the four digits printed.
+
+The images converge fast when sigma^2 T is small next to ln(U/L)^2. The opposite case
+suits the other classic solution: the killed process has a discrete spectrum on the
+band, so its transition density is a sine series
+(2/l) sum sin(n pi xi/l) sin(n pi eta/l) e^{-sigma^2 n^2 pi^2 T / (2 l^2)}, times a
+Girsanov factor for the drift, with l = ln(U/L). Integrating e^{a eta} sin(omega eta)
+against a call or put payoff has a closed form, so `method="eigen"` is a vectorized sum
+over n with no quadrature. The two derivations share nothing but the answer, and the
+tests hold them to 1e-8 over short and long, narrow and wide cases. Pushing U to 1e6
+gives the single down-and-out closed form back to 1e-12. A random sweep of 200
+contracts checks that the double knock-out is never above either single knock-out and
+that the two singles minus the double never exceed the vanilla. On my machine one price
+costs 0.24 ms with the images and 0.03 ms with the sine series.
+
+`double_barrier.pde` is the same Crank-Nicolson as the single barrier solver, with the
+grid between the barriers for continuous monitoring and the barriers halfway between two
+nodes for discrete monitoring (the cell-averaged payoff never straddles them). Spot
+generally falls between nodes, so price, delta and gamma come from the cubic through the
+four nearest nodes. On the MathWorks case the error falls by a factor of 4 per doubling,
+and on 800 x 800 it is within 2e-6 relative of the series. With 12 fixings the PDE is
+1.2 standard errors from a 400k path Monte Carlo. Broadie-Glasserman-Kou on both
+barriers shifts L down and U up by e^{0.5826 sigma sqrt(dt)}. On 50 fixings of the
+MathWorks call it gives 1.3419 against 1.3215 from the PDE and 1.3149 +/- 0.0055 from
+Monte Carlo, the same failure as the single up-and-out call: the payoff is large at
+the upper barrier.
+
+The volatility can also be a function sigma(S, t), evaluated at the middle of each time
+step. `localvol.spot_vol` turns a total variance surface w(k, T) into Dupire's local vol
+in spot terms, and on the SSVI test surface the PDE with far barriers reprices puts at
+three strikes to within 5e-4 relative of the surface's own Black-Scholes prices.
+
+**Vanna-volga for barriers.** FX desks price barrier options off three quotes the same
+way as vanillas: hedge the exotic's vega, vanna and volga with the 25 delta put, the
+ATM and the 25 delta call, and add the cost of that hedge at market vols over its cost
+at the ATM vol. `vannavolga.exotic` takes any pricer f(S, sigma), bumps it for the three
+Greeks and solves the 3 x 3 system. On a vanilla it reproduces Castagna and Mercurio's
+closed form to 1e-7, as it should: their weights are the unique solution of the same
+system. Bossens et al. (2010) point out that near a barrier vanna is large while the
+survival probability is small, so desks multiply the correction by something like the
+no-touch probability, and `survival` does that.
+
+![SPY barriers](docs/spy_barriers.png)
+
+`examples/spy_barriers.py` prices two families on the 27-day SPY expiry with daily
+fixings, quotes from 2026-11-07, spot 735.29: a double no-touch on S(1 -/+ w) and an
+ATM up-and-out call. Black-Scholes and vanna-volga use the shifted series. Local vol is
+the eSSVI surface fitted to every expiry under six months, run through the discrete
+PDE. Heston is calibrated to this expiry alone and simulated with QE on four steps a day,
+400k paths. Heston fits the pillars to 0.6 vol points. eSSVI cannot bend to this
+expiry and is 1.6 points rich at the 25 delta put, which flatters local vol on the lower
+barrier.
+
+| contract | BS | VV | VV x survival | local vol | Heston |
+|---|---|---|---|---|---|
+| double no-touch, 4% | 0.248 | 0.249 | 0.248 | 0.326 | 0.355 |
+| double no-touch, 6% | 0.566 | 0.526 | 0.543 | 0.647 | 0.659 |
+| double no-touch, 12% | 0.956 | 0.958 | 0.958 | 0.897 | 0.908 |
+| up-and-out, 3% | 0.86 | 0.71 | 0.79 | 1.83 | 2.14 |
+| up-and-out, 5% | 3.31 | 4.81 | 4.34 | 8.65 | 8.83 |
+| up-and-out, 10% | 12.30 | 20.00 | 19.50 | 16.86 | 17.08 |
+
+Local vol and Heston agree with each other far better than either agrees with
+vanna-volga. SPY's skew is steep and spot and vol move against each other: Heston starts
+at 13.3% vol with rho = -0.8, so the paths that rally do it at even lower vol and a 5% up
+barrier survives far more often than the 19.9% ATM vol says,
+and the up-and-out call is worth 2.6 times its Black-Scholes price. Vanna-volga only sees
+the three pillars through second-order Greeks at the ATM vol. Near the barrier it moves
+the price the wrong way (the 3% up-and-out drops from 0.86 to 0.71 when both models say
+1.8 to 2.1), and far from it the correction overshoots past the vanilla itself (20.00
+against 17.98 on the market smile), an arbitrage that desks clamp away. Survival
+weighting softens both errors without fixing them. On the wide double no-touch the
+opposite happens: the 12% band is mostly a bet on the left tail beyond the 25 delta
+put, which the pillars cannot see, and both smile models value it 5 to 6 cents lower
+per dollar.
 
 **Asian options.** Vecer (2001) replicates the average. Holding
 Delta_t = (e^{-q(T-t)} - e^{-r(T-t)}) / ((r - q) T) shares, financed in cash, turns
