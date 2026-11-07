@@ -15,7 +15,9 @@ with three options against vega, vanna and volga (Castagna and Mercurio's vanna-
 method, also used to rebuild SPY smiles from three quotes). Rough Bergomi is simulated
 with the hybrid scheme, checked against exact Cholesky paths, priced with McCrickerd and
 Pakkanen's turbocharged estimator, and calibrated to the short end of the SPY surface
-on a forward variance curve read off variance swaps. A gamma scalping study buys a one
+on a forward variance curve read off variance swaps. One-factor, two-factor and
+path-dependent Bergomi models share an exact Cholesky simulator and are compared with
+rough Bergomi on the same SPY quotes, from one week to two years. A gamma scalping study buys a one
 month ATM straddle on every SPX close since 1990, hedges it on the closes, and compares
 calendar, fixed-band and Whalley-Wilmott rebalancing. The Heston QE simulator, the Asian
 path generator, the rough Bergomi simulator and the PDE solver also have a C++20 core,
@@ -202,6 +204,15 @@ fv = varswap.ForwardVariance(T=[0.1, 0.5], W=[0.003, 0.019])  # variance swap to
 fv.xi  # array([0.03, 0.04]), piecewise-constant forward variance
 rbergomi.calibrate(smiles, xi=fv, backend="cpp")  # fits H, eta and rho with xi held fixed
 
+from vollab import bergomi
+
+k2 = bergomi.TwoFactor(eta=0.62, H=-0.09, eta_l=2.86)  # fast and slow exponential kernels
+m = bergomi.Bergomi(xi=0.04, rho=-0.7, kernel=k2)
+r = bergomi.smile(m, np.exp([-0.2, 0.0, 0.2]), T=0.25, n_steps=128, n_paths=200_000, seed=1)
+r.iv, r.iv_stderr  # [0.2827, 0.156, 0.1464] +- [0.0003, 0.0001, 0.0001]
+bergomi.atm_skew(k2, -0.7, [7 / 365, 0.25, 1.0])  # first order: [-1.526, -0.750, -0.372]
+bergomi.calibrate(smiles, fv, start=k2, rho=-0.7, backend="cpp")  # eta, H, eta_l and rho
+
 from vollab import history, scalp
 
 dates, spx, vix = history.align(history.fetch_history("SPX"), history.fetch_history("VIX"))
@@ -217,6 +228,8 @@ scalp.scalp(S, 0.79 * vix[: S.shape[1]] / 100, cost=2e-4, risk_aversion=100 / S[
 `python examples/spy_sabr.py`, `python examples/sabr_arbfree.py` and
 `python examples/delta_hedging.py`, `python examples/rbergomi_smile.py`,
 `python examples/spy_rbergomi.py`, `python examples/bench_core.py`,
+`python examples/spy_bergomi.py` and `python examples/spy_bergomi_term.py` (each takes an
+optional cached snapshot path and runs 10 to 20 minutes, mostly calibration),
 `python examples/gamma_scalping.py`,
 `python examples/spy_vannavolga.py` and `python examples/vega_hedging.py` (three minutes,
 most of it marking four options on 2,000 paths at 253 dates) redraw the charts,
@@ -926,10 +939,71 @@ about 57% vol, rough Bergomi 47% and Heston 34%.
 The skew panel measures all three the same way, as the slope at k = 0 of a quadratic
 through the 25 to 75 delta vols. The market's ATM skew falls like T^-0.36 from 7 days to
 5 months, rough Bergomi's like T^-0.41 and Heston's like T^-0.43. Between 7 and 17 days
-rough Bergomi overshoots it by 12 to 21% and Heston by 21 to 24%. Abi Jaber, Illand and Li
+rough Bergomi overshoots it by 12 to 21% and Heston by 21 to 24%. Abi Jaber and Li
 (2024) found the same on SPX: rough Bergomi's skew is too steep at a week and then
 decays too fast. The fitted H = 0.18 is a compromise between the steep wings and the
 gentler ATM slope, not a measurement of roughness.
+
+Bergomi models without roughness:
+
+Abi Jaber and Li (2024) argue that SPX smiles do not need a rough kernel. They write
+every model as V_t = xi_0(t) exp(X_t - Var(X_t) / 2) with X_t = int_0^t K(t - s) dW_s and
+change only K: rough Bergomi has eta sqrt(2H) t^(H - 1/2), the one-factor model
+eta eps^(H - 1/2) exp(-(1/2 - H) t / eps), the path-dependent model eta (t + eps)^(H - 1/2),
+and the two-factor model adds a second exponential with H_l = 0.45 driven by the same
+Brownian motion. eps is one week and H can be negative, so H is a shape parameter here.
+`bergomi.py` has the three new kernels.
+
+All three are bounded, which allows one simulator that is exact on the time grid for any
+of them. On a uniform grid the vector (dW_1, ..., dW_n, X_t0, ..., X_t(n-1)) is Gaussian
+with covariances that depend only on lags: Cov(X_ti, dW_j) is the integral of K over one
+step at lag i - j, and Cov(X_ti, X_tk) adds one per-step term G[i - j, k - j] for every
+step j below both. Eight Gauss-Legendre nodes per step give G and the lag integrals in
+one matrix product, and the covariance builds up along diagonals. The dW block is
+diagonal, so X = dW B^T / dt + R^(1/2) z, where R is what is left of Cov(X) once the dW
+part is removed. R^(1/2) is the symmetric square root, not a Cholesky factor or a raw
+eigenvector matrix, because calibration reuses the same normals for every parameter
+value and needs the paths to move smoothly with the parameters. Each path costs two
+matrix products. Pricing uses the same conditional (mixed) estimator as rough Bergomi.
+
+Checks: the grid covariance matches the closed form for one and two exponentials to
+1e-13 and the path-dependent variance and Cov(X_t, W_t) to 1e-12; E[S_T], E[S1_T] and
+the realized variance are unbiased within four standard errors on a stepped xi curve; with
+eta = 0 the smile is flat at the grid variance with zero standard error; and the
+one-factor model agrees with an exact Ornstein-Uhlenbeck recursion, a different
+algorithm, within four standard errors on 200k paths. `atm_skew` is the first-order
+expansion rho / (2 T^2) int_0^T (T - u) K(u) du. It reproduces the published rough
+Bergomi power law and the one-factor limit rho eta eps^(H - 1/2) / 4 as T goes to 0.
+With eta divided by 10 the simulated skew matches it within 0.4% on six seeds, once the
+1/n that left-point freezing of V removes on an n-step grid is accounted for.
+
+![four Bergomi kernels on SPY](docs/spy_bergomi.png)
+
+On the same 2026-10-27 quotes and 7 expiries from 7 to 94 days as above, rough Bergomi
+comes back unchanged (H = 0.178, eta = 2.95, rho = -0.647). The one-factor model gives
+eta = 3.77, H = 0.251, rho = -0.620, a 28 day mean reversion, and the path-dependent one
+eta = 0.620, H = -0.261, rho = -0.616. The two-factor fit sends eta_l to 1.6e-9 and
+lands on the one-factor model: within three months the slow factor has nothing to add.
+Inside 5 to 95 delta the one-factor model has the lowest vol RMSE on 6 of 7 expiries
+(0.17 to 0.44 points, rough Bergomi 0.31 to 0.68). Rough Bergomi still has the best
+7 day put wing (1.44 against 1.61 and 1.96) and the worst 24 to 38 day wing. On the ATM skew from
+7 to 17 days the one-factor model is off by 3.2% on average, path-dependent by 8.7% and
+rough Bergomi by 16.0%. Beyond 17 days all three are off by about 7%. Log-log skew
+slopes: market -0.362, one-factor -0.370, path-dependent -0.383, rough Bergomi -0.405.
+
+![rough, one-factor and two-factor Bergomi from 7 days to 2 years](docs/spy_bergomi_term.png)
+
+The second fit covers 10 expiries from 7 to 780 days with 256 steps. Rough Bergomi moves
+to H = 0.087, eta = 2.40, rho = -0.815, so its H depends on which maturities it is asked
+to fit. The one-factor model has to carry the long end with one decay rate and picks
+H = 0.383 (a mean reversion of 60 days), which flattens its skew below a month. The
+two-factor model splits the work: a fast factor with eta = 0.620, H = -0.091 (12 days)
+and a slow one with eta_l = 2.86 (0.38 years), rho = -0.685. Mean vol RMSE over the 10
+expiries is 0.33 points for two-factor, 0.50 for one-factor and 0.53 for rough
+Bergomi, and two-factor is best on 8 of them. On the skew, rough Bergomi is the best
+fit past six months (1.4% off) and the worst under a month (30.9%); two-factor is off by
+11.2% and 4.2%. Every model overshoots the 30 to 180 day skew, so what the two-factor
+model gets wrong is the middle of the term structure.
 
 ## Data
 
