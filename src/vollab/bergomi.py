@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import ClassVar, NamedTuple
 
 import numpy as np
 from numpy.typing import ArrayLike
 from scipy.integrate import quad
+from scipy.optimize import least_squares
 
 from vollab.core import Backend
 from vollab.mc import Seed
@@ -16,11 +17,14 @@ from vollab.rbergomi import (
     Terminal,
     base_otm,
     mixed_otm,
+    quotes,
     to_smile,
 )
+from vollab.surface import Smile
 
 WEEK = 1 / 52
 GL_NODES = 8
+RHO_BOUNDS = (-0.999, 0.999)
 
 
 def _check(H: float, eps: float) -> None:
@@ -197,3 +201,35 @@ def atm_skew(K: Kernel, rho: float, T: ArrayLike) -> np.ndarray:
         return rho / (2 * T * T) * quad(lambda u: (T - u) * K(u), 0.0, T, epsrel=1e-12)[0]
 
     return np.vectorize(one, otypes=[float])(np.asarray(T, dtype=float))
+
+
+def calibrate(
+    smiles: list[Smile],
+    xi: float | Callable[[np.ndarray], np.ndarray],
+    start: Kernel,
+    rho: float = -0.7,
+    delta: tuple[float, float] = (0.05, 0.95),
+    n_steps: int = 64,
+    n_paths: int = 20_000,
+    seed: int = 0,
+    backend: Backend = "numpy",
+) -> Bergomi:
+    data = quotes(smiles, delta)
+    names = start.free
+
+    def model(x):
+        params = {f: float(v) for f, v in zip(names, x[:-1], strict=True)}
+        return Bergomi(xi, float(x[-1]), replace(start, **params))
+
+    def residuals(x):
+        m = model(x)
+        out = []
+        for i, (K, T, iv, sc) in enumerate(data):
+            r = smile(m, K, T, n_steps, n_paths, seed=seed + i, backend=backend)
+            out.append(sc * (np.nan_to_num(r.iv) - iv))
+        return np.concatenate(out)
+
+    lo, hi = np.array([*start.bounds, RHO_BOUNDS]).T
+    x0 = np.clip([*(getattr(start, f) for f in names), rho], lo, hi)
+    res = least_squares(residuals, x0, bounds=(lo, hi), x_scale="jac", diff_step=1e-4)
+    return model(res.x)

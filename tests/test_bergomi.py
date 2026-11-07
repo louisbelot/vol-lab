@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 
 from vollab import bergomi as bg
-from vollab import varswap
+from vollab import surface, varswap
 
 KERNELS = [
     bg.OneFactor(eta=0.75, H=-0.36),
@@ -134,6 +134,30 @@ def test_simulated_skew_matches_the_first_order_expansion(K):
     r = bg.smile(m, np.exp(k), T, n, 200_000, seed=5)
     got = np.polyfit(k, r.iv, 2)[1]
     assert got == pytest.approx(bg.atm_skew(small, -0.7, T) * (1 - 1 / n), rel=0.01)
+
+
+def synthetic(m, seed, n_paths=20_000):
+    out = []
+    for i, T in enumerate((0.03, 0.08, 0.2)):
+        k = np.linspace(-2.0, 1.5, 9) * 0.2 * np.sqrt(T)
+        K = 100.0 * np.exp(k)
+        iv = bg.smile(m, np.exp(k), T, 32, n_paths, seed=seed + i).iv
+        out.append(
+            surface.Smile(
+                np.datetime64("2027-01-01"), T, 100.0, 1.0, K, iv, iv - 0.005, iv + 0.005, K, K
+            )
+        )
+    return out
+
+
+@pytest.mark.parametrize("K", KERNELS, ids=IDS)
+def test_calibration_recovers_parameters_on_common_random_numbers(K):
+    truth = bg.Bergomi(0.04, -0.7, K)
+    start = replace(K, **{f: getattr(K, f) * 1.3 for f in K.free})
+    got = bg.calibrate(synthetic(truth, 0), 0.04, start, rho=-0.5, n_steps=32, seed=0)
+    want = [getattr(K, f) for f in K.free] + [truth.rho]
+    have = [getattr(got.kernel, f) for f in K.free] + [got.rho]
+    assert have == pytest.approx(want, rel=1e-3)
 
 
 def test_rejects_bad_input():
