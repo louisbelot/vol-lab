@@ -886,3 +886,73 @@ Design notes and things that went wrong:
 Next: two-factor Bergomi with H_l and eps free on the 30 to 180 day skew, vanna-volga
 hedging under SABR, and double barriers (Kunitomo-Ikeda series) with a barrier
 vanna-volga adjustment on SPY smiles.
+
+## 2026-11-07: Double barriers and vanna-volga on SPY barriers
+
+Built:
+
+- `double_barrier.py`: Kunitomo-Ikeda image series for double knock-out and knock-in
+  calls and puts, flat or exponentially curved barriers, and the double no-touch. Every
+  contract is an asset leg minus K times a cash leg over a strike window inside the band.
+  A second, independent solution from the sine eigenfunction expansion of the killed
+  process (flat barriers). `bgk` shifts both barriers for discrete monitoring.
+- `double_barrier.pde`: Crank-Nicolson between two barriers, continuous or discrete
+  monitoring, Rannacher restarts after each fixing, a cubic through four nodes for price,
+  delta and gamma, and a constant or local volatility sigma(S, t).
+- `localvol.spot_vol`: Dupire local vol in spot terms from any w(k, T).
+- `vannavolga.exposure` and `vannavolga.exotic`: bumped vega, vanna and volga of any
+  pricer f(S, sigma), hedged with three vanillas, with an optional survival weight.
+- `examples/spy_barriers.py` and `docs/spy_barriers.png`: double no-touch and up-and-out
+  call on the 27-day SPY expiry under Black-Scholes, vanna-volga, survival-weighted
+  vanna-volga, eSSVI local vol and one-expiry Heston.
+
+Checks:
+
+- MathWorks' documented double knock-out calls, 1.1073 flat and 1.4548 curved, match to
+  four decimals.
+- Image series against the eigenfunction series within 1e-8 on four cases from 18 days
+  to two years, calls, puts and double no-touches.
+- U = 1e6 gives the single down-and-out closed form to 1e-12, L = 1e-4 the up-and-out to
+  1e-10. 200 random contracts: double knock-out below both singles, and the singles
+  minus the double below the vanilla.
+- Continuous PDE within 2e-6 relative of the series on 800 x 800 and second order (error
+  ratio about 4 per doubling). PDE delta and gamma against the bumped series. Discrete
+  PDE with 12 fixings within 1.2 standard errors of a 400k-path grid Monte Carlo. The
+  discrete-to-continuous gap halves when fixings go up 4x (0.357, 0.191, 0.099 at 16,
+  64 and 256), the sqrt(dt) law behind the BGK shift.
+- Local vol PDE with far barriers reprices the SSVI test surface's puts within 5.4e-4
+  relative at three strikes. A constant callable vol gives the float result to 1e-13.
+- Exotic vanna-volga on a vanilla equals Castagna-Mercurio's closed form to 1e-7 (finite
+  difference noise; with the exact Greeks it agrees to 1e-14). Flat smile and zero
+  survival give Black-Scholes, far barriers give the vanilla adjustment.
+- 659 Python tests (47 new), ruff clean.
+
+SPY, 2026-11-07, spot 735.29, 27 days, 19 daily fixings: the 5% up-and-out ATM call is
+3.31 at the ATM vol, 4.81 with vanna-volga, 8.65 under local vol and 8.83 under Heston.
+At 10% vanna-volga gives 20.00, above the 17.98 vanilla. The 12% double no-touch is
+0.956 under Black-Scholes and vanna-volga and 0.897 to 0.908 under the smile models.
+
+Design notes and things that went wrong:
+
+- The image weights (U/L)^{n mu1} overflow when sigma is small (mu1 = 81 at sigma 5%,
+  b = 10%) while N(d1) - N(d2) underflows. Each term is computed as one exp of a log
+  weight plus log(N(a) - N(b)), with the difference taken in whichever tail keeps
+  precision.
+- BGK on both barriers is 1.5% off the discrete PDE on the MathWorks call with 50
+  fixings, five Monte Carlo standard errors. The payoff is large at the upper barrier,
+  which is where BGK was already weak for single barriers.
+- The first study run probed the local vol at t = 0 to size the grid and got NaN
+  (Dupire needs w at T - dT). The grid is now sized with the vol at expiry.
+- Fitting eSSVI to every expiry took 177 s. The study only needs the short end, so it
+  fits expiries under six months (34 s). Neither fit gets this expiry's put wing: 1.6 vol
+  points rich at the 25 delta put, even fitted on expiries under 0.2 years only. That is
+  stated next to the results.
+- Heston paths for 400k paths x 76 steps would hold two arrays of about 250 MB, so the study runs
+  16 chunks of 25k with separate seeds and keeps running sums.
+- I first suspected the Heston up-and-out price (8.8 against 3.3 at the ATM vol). The
+  same paths reprice the ATM vanilla within 1.2 standard errors of the characteristic
+  function, 78% of paths survive the 5% barrier, and local vol, built from a different
+  surface, lands within 2%.
+
+Next: the 30 to 180 day skew with two-factor Bergomi (H_l and eps free), vanna-volga
+hedging under SABR, and a variance-reduction comparison across the Monte Carlo pricers.
