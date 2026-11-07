@@ -19,9 +19,14 @@ on a forward variance curve read off variance swaps. One-factor, two-factor and
 path-dependent Bergomi models share an exact Cholesky simulator and are compared with
 rough Bergomi on the same SPY quotes, from one week to two years. A gamma scalping study buys a one
 month ATM straddle on every SPX close since 1990, hedges it on the closes, and compares
-calendar, fixed-band and Whalley-Wilmott rebalancing. The Heston QE simulator, the Asian
-path generator, the rough Bergomi simulator and the PDE solver also have a C++20 core,
-loaded through a small C ABI with ctypes, with numpy as the fallback.
+calendar, fixed-band and Whalley-Wilmott rebalancing. Barrier options get Reiner and
+Rubinstein's closed form, Broadie, Glasserman and Kou's shift for discrete monitoring, a
+Crank-Nicolson solver for both kinds of monitoring and a Brownian bridge Monte Carlo that
+has no monitoring bias at any step size. Arithmetic Asians are priced with Vecer's
+one-dimensional PDE, which matches Linetsky's published values to 1e-6. The Heston QE
+simulator, the Asian and barrier path generators, the rough Bergomi simulator and the PDE
+solver also have a C++20 core, loaded through a small C ABI with ctypes, with numpy as the
+fallback.
 
 ![SPY smiles](docs/spy_smile.png)
 
@@ -60,7 +65,7 @@ unless `VOLLAB_REQUIRE_CORE=1` is set, which is how CI makes sure they run.
 ## Usage
 
 ```python
-from vollab import bs, iv, mc, pde, trees
+from vollab import asian, barrier, bs, iv, mc, pde, trees
 
 bs.price(100, 105, 0.5, 0.04, 0.25, q=0.01, kind="call")  # 5.548166344536867
 iv.implied_vol(5.0, 100, 105, 0.5, 0.04, q=0.01, kind="call")  # 0.23034248048266112
@@ -75,6 +80,24 @@ mc.arithmetic_asian(100, 100, 1.0, 0.05, 0.2, n_fix=252, n_paths=100_000, seed=1
 # MCResult(price=5.811588487215335, stderr=0.02540952754020339, n=100000)
 mc.arithmetic_asian(100, 100, 1.0, 0.05, 0.2, n_fix=252, n_paths=100_000, seed=1, control=True)
 # MCResult(price=5.78207751795478, stderr=0.0006990876387212246, n=100000)
+
+# Haug's down-and-out call: S = K = 100, H = 95, rebate 3, r = 8%, q = 4%, sigma = 25%
+barrier.price(100, 100, 95, 0.5, 0.08, 0.25, q=0.04, barrier="down-out", rebate=3.0)
+# 6.792436575025212
+barrier.mc(100, 100, 95, 0.5, 0.08, 0.25, q=0.04, barrier="down-out", rebate=3.0,
+           n_steps=16, n_paths=100_000, bridge=True, control=True, seed=1)
+# MCResult(price=6.776688527550556, stderr=0.01678058543404469, n=100000)
+
+# the same option monitored on 126 daily closes, no rebate
+barrier.discrete(100, 100, 95, 0.5, 0.08, 0.25, q=0.04, barrier="down-out", n_mon=126)
+# 5.0485465180935485
+barrier.pde(100, 100, 95, 0.5, 0.08, 0.25, q=0.04, barrier="down-out", n_mon=126,
+            nx=3200, nt=4032)
+# PDEResult(price=5.0487723333268795, delta=0.8448709466106965, gamma=-0.002438268618998717)
+
+# Linetsky's first case, a continuously averaged Asian call worth 0.0559860415
+asian.vecer(2.0, 2.0, 1.0, 0.02, 0.1)
+# PDEResult(price=0.05598593003306837, delta=0.5720959316950248, gamma=3.353181027130185)
 ```
 
 Real chains:
@@ -782,10 +805,94 @@ Whalley-Wilmott band tracks daily hedging 9 to 14% more closely than a fixed ban
 both beat the calendar by a wide margin: hedging every second day costs as much as the
 0.05 band and tracks 3.5 times worse.
 
-**C++ core.** `cpp/` has five kernels behind a C ABI (`vl_heston_qe`,
-`vl_gbm_averages`, `vl_rbergomi`, `vl_mixed_otm`, `vl_pde_price`), compiled into one
-shared library and loaded with ctypes. The Windows Python is built with MSVC and the
-C++ with MinGW, and a plain C interface over numpy buffers is the one thing both sides
+**Barrier options.** `barrier.price` is Reiner and Rubinstein's closed form in Haug's
+notation: two vanilla legs struck at K and at H, their images reflected in the barrier,
+and a rebate term, combined with different signs in each of the 16 cases (down or up, in
+or out, call or put, K above or below H). The table of signs is `_TERMS`. Knock-in
+rebates are paid at expiry and knock-out rebates when the barrier is hit. The tests
+reproduce all 36 entries of Haug's table for sigma = 25% and NAG's worked down-and-in put
+(7.7988) to four decimals, and in plus out equals the vanilla to 1e-12 in 16 cases.
+
+Listed barriers are monitored on closes. Broadie, Glasserman and Kou (1997) showed that a
+price with m monitoring dates is, to o(1/sqrt(m)), the continuous price with the barrier
+moved away from the spot by a factor exp(beta sigma sqrt(T/m)), where
+beta = -zeta(1/2) / sqrt(2 pi) = 0.5826 and zeta is the Riemann zeta function.
+`barrier.discrete` applies that shift. To check it, `barrier.pde` runs Crank-Nicolson in
+ln S. With continuous monitoring the grid stops at the barrier, which gets the rebate as
+a Dirichlet condition. With discrete monitoring the grid runs past the barrier, the
+solution is reset to the rebate beyond it on every monitoring date, and Rannacher's
+implicit half steps restart after each reset, since the reset puts a jump back into the
+solution. My first version kept the barrier on a grid node and converged at first order:
+a down-and-out call with H = 90, sigma = 30% and 125 dates came out 7.470, 7.501 and
+7.519 on 500, 1000 and 2000 nodes, for a limit of 7.5373. With the barrier halfway
+between two nodes it gives 7.546, 7.539 and 7.538.
+
+![barrier options](docs/barrier.png)
+
+On the left (`examples/exotics.py`), the shifted barrier is within 0.003 of the PDE from
+32 dates on, while the continuous price is still 0.36 too low at 504 dates. With 4 dates
+the expansion is not good enough yet (0.22 off). The correction is weaker when the payoff
+is in the money at the barrier: on 125 dates it misses an up-and-out call (K = 100,
+H = 115) by 1.3% and a down-and-out put (H = 90) by 2.0%, against less than 0.001% for
+the down-and-out call and the up-and-out put with the same barriers.
+
+A Monte Carlo that only checks the barrier at its time steps prices a discrete barrier,
+so with 256 steps the continuous down-and-out call still comes out 0.49 too high (right
+panel). Between two simulated points ln S is a Brownian bridge, and the chance that it
+touched the barrier in between is exp(-2 d0 d1 / (sigma^2 dt)), with d0 and d1 the log
+distances to the barrier at both ends. `barrier.mc` multiplies the survival probabilities
+1 - p along each path instead of drawing a uniform per step, which keeps that noise out.
+ln S is exactly a Brownian motion with drift and the bridge does not depend on the drift,
+so the estimate has no monitoring bias at any step count: with 2 steps it is 0.002 off,
+a third of a standard error. A vanilla option is the control variate. The C++ test checks
+the survival rate of 4-step paths against the closed-form first passage probability.
+Rebates are paid at the end of the step in which the barrier is hit, which is the
+contract under discrete monitoring and an O(dt) approximation with the bridge.
+
+**Asian options.** Vecer (2001) replicates the average. Holding
+Delta_t = (e^{-q(T-t)} - e^{-r(T-t)}) / ((r - q) T) shares, financed in cash, turns
+X_0 = Delta_0 S - e^{-rT} K into X_T = A_T - K. With the stock as numeraire,
+z = X_t / (S_t e^{-q(T-t)}) follows dz = sigma (phi_t - z) dW, where
+phi_t = (1 - e^{-(r-q)(T-t)}) / ((r - q) T), and the call is S e^{-qT} u(0, z_0) with
+
+    u_t + sigma^2 (phi_t - z)^2 u_zz / 2 = 0,    u(T, z) = max(z, 0).
+
+That is one space dimension with no drift and no discounting. A discrete average only
+changes phi_t, which becomes a step function that drops by e^{-(r-q)(T - t_i)} / n at
+each fixing t_i, so `asian.vecer` takes `n_fix` and lines its time steps up with the
+fixings. Delta and gamma come from u by the chain rule, and gamma is
+e^{-qT} u_zz (K e^{-(r-q)T})^2 / S^3. The call minus the put is z itself, a linear
+function the scheme reproduces exactly, so put-call parity holds to 1e-11.
+
+z - phi_t is roughly lognormal, so the grid reaches down to
+phi_0 - (K/S) e^{-(r-q)T} e^{n_sd sigma sqrt(T)}. With n_sd = 6 the long, volatile case
+below was 7e-5 off on 800 nodes, worse than on 400, because the grid was mostly empty
+space. n_sd = 4 gives at most 4e-6 over Linetsky's seven cases on 800 nodes and 1e-6 on
+1600. On 1600 x 800 (about 50 ms each), against Linetsky's (2004) spectral expansion:
+
+| S | r | sigma | T | Linetsky | Vecer error | lognormal error |
+|---:|---:|---:|---:|---:|---:|---:|
+| 2.0 | 0.02 | 0.10 | 1 | 0.0559860415 | -2.4e-8 | 6.8e-5 |
+| 2.0 | 0.18 | 0.30 | 1 | 0.2183875466 | -1.5e-7 | 1.44e-3 |
+| 2.0 | 0.0125 | 0.25 | 2 | 0.1722687410 | 3.9e-8 | 1.22e-3 |
+| 1.9 | 0.05 | 0.50 | 1 | 0.1931737903 | 9.9e-7 | 2.21e-3 |
+| 2.0 | 0.05 | 0.50 | 1 | 0.2464156905 | 1.5e-7 | 3.38e-3 |
+| 2.1 | 0.05 | 0.50 | 1 | 0.3062203648 | -4.3e-7 | 4.43e-3 |
+| 2.0 | 0.05 | 0.50 | 2 | 0.3500952190 | 8.9e-7 | 9.11e-3 |
+
+The errors fall by about four on each doubling of the grid. The discrete version agrees
+with the Kemna-Vorst controlled Monte Carlo within four standard errors at 12 and 52
+fixings, and its delta with the pathwise Monte Carlo delta. `asian.lognormal` is the
+Levy (continuous) and Turnbull-Wakeman (discrete) approximation: a lognormal with the
+average's first two moments. E[A^2] for the continuous average is
+(2 S^2 / T^2) int_0^T e^{gu} u exprel((g + sigma^2) u) du with g = r - q, done with
+32-point Gauss-Legendre, so r = q needs no special case. It overprices every case, by
+0.1% at 10% vol and 2.6% at 50% vol over two years.
+
+**C++ core.** `cpp/` has six kernels behind a C ABI (`vl_heston_qe`,
+`vl_gbm_averages`, `vl_barrier_paths`, `vl_rbergomi`, `vl_mixed_otm`, `vl_pde_price`),
+compiled into one shared library and loaded with ctypes. The Windows Python is built
+with MSVC and the C++ with MinGW, and a plain C interface over numpy buffers is the one thing both sides
 agree on without a binding generator. The MinGW build links its runtime statically, so
 the DLL only imports the Windows CRT. Errors come back as a return code plus a
 thread-local message, which `vollab.core` turns into `ValueError`.
@@ -813,13 +920,19 @@ Wichura's AS241, which matches scipy's `ndtri` to 8e-16 relative down to p = 1e-
 
 | | numpy | C++, 1 thread | C++, 16 threads |
 |---|---:|---:|---:|
-| Heston QE, 500k paths x 32 steps | 1204 | 305 | 30.2 |
-| Arithmetic Asian, 100k paths x 252 fixings | 254 | 157 | 19.9 |
-| Rough Bergomi, 50k paths x 256 steps | 830 | 332 | 44.3 |
-| European put PDE, 400 x 200 | 7.20 | 0.502 | |
-| American put PDE, 400 x 200 | 65.8 | 0.837 | |
+| Heston QE, 500k paths x 32 steps | 1498 | 323 | 36.5 |
+| Arithmetic Asian, 100k paths x 252 fixings | 271 | 166 | 19.7 |
+| Barrier with bridge, 100k paths x 252 steps | 502 | 135 | 15.6 |
+| Rough Bergomi, 50k paths x 256 steps | 976 | 374 | 45.1 |
+| European put PDE, 400 x 200 | 7.34 | 0.505 | |
+| American put PDE, 400 x 200 | 67.7 | 0.854 | |
 
 ![C++ speedups](docs/core_speed.png)
+
+The barrier kernel took 217 ms on one thread at first. Most of its steps end far from
+the barrier, where the crossing probability exp(-a) is below 2^-53 once a > 40, so 1 - p
+rounds to exactly 1. Skipping the exp there gives 137 ms and the same output bit for bit
+(checked on all 300k numbers the benchmark returns).
 
 The Asian kernel started out slower than numpy on one thread (342 ms against 253):
 each step paid 6.6 ns for the inverse CDF, while numpy draws normals with a ziggurat
