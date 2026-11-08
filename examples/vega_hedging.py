@@ -22,11 +22,11 @@ options = [
 ]
 runs = [
     ("BS delta", "bs_delta", (), GREY, ":"),
-    ("Heston delta", "heston_delta", (), RED, ":"),
+    ("Heston delta", "model_delta", (), RED, ":"),
     ("min-variance delta", "mv_delta", (), ORANGE, "--"),
     ("BS vega, 6m", "bs_vega", (1,), BLUE, "--"),
     ("vanna-volga, 6m", "vanna_volga", (2, 1, 3), PURPLE, "--"),
-    ("Heston vega, 6m", "heston_vega", (1,), GREEN, "-"),
+    ("Heston vega, 6m", "model_vega", (1,), GREEN, "-"),
 ]
 
 S, v = hm.paths(h, S0, T, n_fine, n_paths, seed=2026)
@@ -45,7 +45,7 @@ daily = {}
 for n in counts:
     b = vh.thin(full, n_fine // n)
     for name, strategy, hedges, *_ in runs:
-        p = vh.pnl(h, b, strategy, hedges)
+        p = vh.pnl(b, strategy, hedges, rho_xi=h.rho * h.xi)
         sd[name].append(p.std())
         if n == 63:
             daily[name] = p

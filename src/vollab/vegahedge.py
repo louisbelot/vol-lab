@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Literal, NamedTuple
 
 import numpy as np
@@ -10,15 +10,16 @@ from vollab import bs
 from vollab.bs import Kind, payoff_sign
 from vollab.heston import Heston, state_greeks
 from vollab.iv import implied_vol
+from vollab.sabr import SABR
 from vollab.vannavolga import hedge_ratios
 
-Strategy = Literal["bs_delta", "heston_delta", "mv_delta", "bs_vega", "heston_vega", "vanna_volga"]
+Strategy = Literal["bs_delta", "model_delta", "mv_delta", "bs_vega", "model_vega", "vanna_volga"]
 N_HEDGES = {
     "bs_delta": 0,
-    "heston_delta": 0,
+    "model_delta": 0,
     "mv_delta": 0,
     "bs_vega": 1,
-    "heston_vega": 1,
+    "model_vega": 1,
     "vanna_volga": 3,
 }
 
@@ -77,6 +78,35 @@ def book(
     return Book(S, v, t, tuple(options), tuple(mark(h, S, v, t, o, N) for o in options))
 
 
+def sabr_mark(
+    p: SABR, F: np.ndarray, alpha: np.ndarray, t: np.ndarray, opt: Option, eps: float = 1e-4
+) -> Marks:
+    w = payoff_sign(opt.kind)
+    tau = np.broadcast_to((opt.T - t)[:, None], F.shape)
+    live = tau > 0.0
+    Fl, al, tl = F[live], alpha[live], tau[live]
+
+    def value(Fx, ax):
+        vol = replace(p, alpha=ax).vol(Fx, opt.K, tl)
+        return bs.price(Fx, opt.K, tl, 0.0, vol, kind=opt.kind), vol
+
+    out = np.full((4,) + F.shape, np.nan)
+    out[0, live], out[3, live] = value(Fl, al)
+    dF, da = eps * Fl, eps * al
+    out[1, live] = (value(Fl + dF, al)[0] - value(Fl - dF, al)[0]) / (2.0 * dF)
+    out[2, live] = (value(Fl, al + da)[0] - value(Fl, al - da)[0]) / (2.0 * da)
+    out[0, ~live] = np.maximum(w * (F[~live] - opt.K), 0.0)
+    out[1, ~live] = w * (w * (F[~live] - opt.K) > 0)
+    out[2, ~live] = 0.0
+    return Marks(*out)
+
+
+def sabr_book(
+    p: SABR, F: np.ndarray, alpha: np.ndarray, t: np.ndarray, options: Sequence[Option]
+) -> Book:
+    return Book(F, alpha, t, tuple(options), tuple(sabr_mark(p, F, alpha, t, o) for o in options))
+
+
 def thin(b: Book, every: int) -> Book:
     if (len(b.t) - 1) % every:
         raise ValueError(f"{len(b.t) - 1} steps do not split into blocks of {every}")
@@ -90,11 +120,11 @@ def thin(b: Book, every: int) -> Book:
 
 
 def pnl(
-    h: Heston,
     b: Book,
     strategy: Strategy,
     hedges: Sequence[int] = (),
     side: float = -1.0,
+    rho_xi: float = 0.0,
 ) -> np.ndarray:
     if N_HEDGES[strategy] != len(hedges):
         raise ValueError(f"{strategy} needs {N_HEDGES[strategy]} hedge options, got {len(hedges)}")
@@ -118,8 +148,8 @@ def pnl(
 
     x = np.zeros((0,) + S.shape)
     if strategy == "mv_delta":
-        delta[0] = delta[0] + h.rho * h.xi * m[0].dv[:-1] / S
-    elif strategy == "heston_vega":
+        delta[0] = delta[0] + rho_xi * m[0].dv[:-1] / S
+    elif strategy == "model_vega":
         x = -side * (m[0].dv[:-1] / m[1].dv[:-1])[None]
     elif strategy == "bs_vega":
         x = -side * (g[0].vega / g[1].vega)[None]

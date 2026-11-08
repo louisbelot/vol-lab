@@ -221,7 +221,7 @@ g.price, g.delta, g.dv  # [10.1035, 3.2561, 2.1995], [-0.9692, -0.3372, -0.1315]
 S, v = heston_mc.paths(h, 100.0, 0.25, n_steps=63, n_paths=2000, seed=1)
 opts = [vegahedge.Option(90.0, 0.25, "put"), vegahedge.Option(100.0, 0.5)]
 b = vegahedge.book(h, S, v, np.linspace(0.0, 0.25, 64), opts)  # Heston marks on every path
-vegahedge.pnl(h, b, "heston_vega", hedges=(1,))  # short the put, hedge with the 6m call and stock
+vegahedge.pnl(b, "model_vega", hedges=(1,))  # short the put, hedge with the 6m call and stock
 ```
 
 The C++ backend and rough Bergomi:
