@@ -956,3 +956,78 @@ Design notes and things that went wrong:
 
 Next: the 30 to 180 day skew with two-factor Bergomi (H_l and eps free), vanna-volga
 hedging under SABR, and a variance-reduction comparison across the Monte Carlo pricers.
+
+## 2026-11-07: Fast American pricing and risk-neutral moments
+
+Built:
+
+- `alo.solve`: the Andersen-Lake-Offengenden fixed point for the put exercise boundary of a
+  unit-strike put, both systems (FP-A from value matching, FP-B from smooth pasting), on
+  Chebyshev nodes in sqrt(tau) with H = ln(B/X)^2 interpolated, X = min(1, r/q).
+- `alo.Boundary`: the boundary as a callable of tau, plus the premium integral and the put
+  value at any spot. `alo.price` prices a whole strike strip off one boundary, calls by
+  put-call symmetry, European when r <= 0 (puts) or q <= 0 (calls), and refuses the
+  q < r < 0 double-boundary case.
+- `alo.exercise_boundary` in spot units and `alo.perpetual` (the T = infinity boundary).
+- `fourier.cumulants`: cumulants of any characteristic function from Cauchy's integral of
+  ln E[exp(z x)] on a circle (64 points, radius 0.25).
+- `rnd`: Breeden-Litzenberger densities from a smile or from listed calls, and the first
+  four moments of ln(S_T/F) from the Carr-Madan spanning formula on any strike grid.
+- `examples/american_alo.py` and `docs/american_alo.png`: boundaries for four dividend
+  yields and an error-against-cost comparison with the Leisen-Reimer tree on 394 random
+  puts. `examples/spy_density.py` and `docs/spy_density.png`: the 27-day SPY density and
+  the skewness and kurtosis term structures.
+
+Checks:
+
+- Andersen's published premium 0.10695270275 (S = K = 100, r = q = 5%, sigma = 0.25,
+  T = 1) is matched to 11 digits with n = 32 and to 2.8e-10 at the defaults.
+- Seven puts and calls on five strikes each agree with a 10,001-step Leisen-Reimer tree
+  within 2.5e-4 (2.5e-5 relative on the deep in-the-money prices), and the tree is closer
+  to ALO at 10,001 steps than at 2,501 on every one of the 35 prices. Hull's put gives 4.284216.
+- Value matching at the boundary node to 1e-12, one-sided delta -1 within 2e-4,
+  B(0) = X, boundary decreasing in tau and above the perpetual boundary, a 200-year
+  boundary within 0.2% of the perpetual one, FP-A and FP-B prices within 1e-11.
+- American prices above both the European price and intrinsic value, convex in strike and
+  increasing in vol on a 101-strike grid, for calls and puts.
+- Spanned moments of a flat smile give mean -w/2, variance w, skewness 0 and kurtosis 3
+  within 2e-6. On a six-month Heston smile priced by COS they match the cumulants of the
+  characteristic function (skewness -1.74 to 1e-4, kurtosis 8.35 to 1e-3).
+- `rnd.density` against SVI's closed-form density within 5e-5, a flat smile against the
+  Gaussian in log strike, and `rnd.from_calls` against the lognormal density.
+- 697 Python tests (38 new), ruff clean.
+
+Benchmarks, numpy on this machine, 394 random puts, RMSE against a converged ALO price:
+ALO with n = 12 and 12 iterations reaches 4.9e-7 at 1.4 ms per option; the Leisen-Reimer
+tree reaches 8.1e-4 at 2.8 ms (1001 steps) and 7.9e-5 at 583 ms (10,001 steps).
+
+SPY, 2026-11-07: the quoted-strike skewness jumps between -0.81 on a weekly whose puts stop
+at k = -0.07 and -4.85 on a monthly whose puts reach k = -1.36. SVI over the same quoted
+range reproduces those numbers, so the sawtooth is truncation. Out to 8 ATM standard
+deviations the skewness sits between -3.4 and -2.5 beyond two weeks.
+
+Design notes and things that went wrong:
+
+- The first boundary integrals used Gauss-Legendre after the paper's z = sqrt(tau - u)
+  substitution. The price converged algebraically in the number of quadrature nodes and
+  not at all in the number of Chebyshev nodes: B(u) behaves like X(1 - c sqrt(u ln u))
+  at u = 0, which the substitution does not touch. Tanh-sinh on u fixed it (1e-10 at
+  n = 16, h = 0.25). The pricing integral uses the same rule with h = 1/16, converged to
+  1e-13.
+- FP-B diverged at sigma = 5%, r = 10%, q = 0 (the boundary drifted to 0.66 when the
+  perpetual boundary is 0.988). FP-A converged there, so FP-A is the default, as
+  Andersen's slides recommend for drift-dominated cases. It needs more iterations (about
+  45 to reach a 1e-9 step on the boundary, though the price settles to 1e-9 by 16).
+- A Jacobi-Newton step with the derivative taken at frozen B(u) either stalled or made
+  no difference; with the integral terms dropped from the derivative it matched the plain
+  iteration. Neither earned a place in the code.
+- With the defaults the boundary carries about 6e-9 of quadrature error, so the exact
+  value matching test runs at h = 1/16. A and B agree on prices to 1e-11 but on B(T) only
+  to 6e-9 relative at n = 32; the boundary converges more slowly than the price.
+- The skew study first used one cutoff in ATM standard deviations for the "extrapolated"
+  numbers and treated them as the answer. Moving the cutoff from 12 to 20 moved the 27-day
+  skewness from -3.86 to -4.25, so the README says the far wing decides it.
+
+Next: the variance-reduction comparison across the Monte Carlo pricers, vanna-volga
+hedging under SABR, and Longstaff-Schwartz with Andersen-Broadie upper bounds, which can
+now be checked against ALO for the American put before moving to Heston.
