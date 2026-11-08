@@ -2,7 +2,8 @@
 
 Options pricing and volatility research in Python: Black-Scholes and Greeks, an
 implied-vol solver, binomial and trinomial trees, a Crank-Nicolson PDE solver,
-Monte Carlo with variance reduction, and implied-vol surfaces built from live SPY
+Monte Carlo with variance reduction, Andersen, Lake and Offengenden's fixed-point
+American pricer, and implied-vol surfaces built from live SPY
 quotes: de-Americanized with a tree, fitted with arbitrage-free SVI per expiry, SSVI
 and eSSVI surfaces, and turned into Dupire local vol. Heston is priced through its
 characteristic function (COS, Carr-Madan and Lewis), calibrated to the same
@@ -26,7 +27,10 @@ has no monitoring bias at any step size. Double barriers get Kunitomo and Ikeda'
 series, checked against an independent eigenfunction expansion, and a Crank-Nicolson
 solver that also takes a local vol surface. A barrier vanna-volga study on SPY compares
 the market shortcut with local vol and Heston on the same one-month smile. Arithmetic Asians are priced with Vecer's
-one-dimensional PDE, which matches Linetsky's published values to 1e-6. The Heston QE
+one-dimensional PDE, which matches Linetsky's published values to 1e-6. Risk-neutral
+densities come out of any fitted smile by Breeden-Litzenberger, and the model-free
+skewness and kurtosis of the SPY term structure come out of the Bakshi, Kapadia and Madan
+spanning contracts. The Heston QE
 simulator, the Asian and barrier path generators, the rough Bergomi simulator and the PDE
 solver also have a C++20 core, loaded through a small C ABI with ctypes, with numpy as the
 fallback.
@@ -78,6 +82,15 @@ trees.binomial(50, 50, 5 / 12, 0.1, 0.4, kind="put", n=1001, american=True, meth
 # 4.284171585833409
 pde.price(50, 50, 5 / 12, 0.1, 0.4, kind="put", american=True, nx=800, nt=800)
 # PDEResult(price=4.284110934882667, delta=-0.4139710802644474, gamma=0.03336178465419837)
+
+from vollab import alo, rnd, svi
+
+alo.price(50, 50, 5 / 12, 0.1, 0.4, kind="put")  # 4.284215680255041
+alo.price(100, [90, 100, 110], 1.0, 0.03, 0.25, q=0.06, kind="call")
+# array([13.59268649,  8.51182637,  5.10820059])
+rnd.smile_moments(svi.SVI(0.01, 0.08, -0.6, 0.02, 0.15).w)
+# Moments(mean=-0.016566947794292776, var=0.03730370249873055, skew=-2.1311404625702535,
+#         kurt=12.934430696942474)
 
 mc.arithmetic_asian(100, 100, 1.0, 0.05, 0.2, n_fix=252, n_paths=100_000, seed=1)
 # MCResult(price=5.811588487215335, stderr=0.02540952754020339, n=100000)
@@ -305,6 +318,58 @@ American exercise uses Brennan-Schwartz. For a put, elimination runs from the to
 the grid down and back-substitution runs back up, applying the exercise floor as it
 goes. The American put above matches the 1001-step Leisen-Reimer tree to 6e-5.
 
+**Fast American pricing.** `alo` is Andersen, Lake and Offengenden's (2015) method. Kim's
+representation writes the American put as the European put plus an early exercise premium,
+an integral over the exercise boundary B(u). Value matching at S = B(tau) rearranges into a
+fixed point
+
+    B(tau) = K exp(-(r - q) tau) N(tau, B) / D(tau, B)
+    N = Phi(d-(tau, B/K)) + r int_0^tau exp(r u) Phi(d-(tau - u, B(tau)/B(u))) du
+    D = Phi(d+(tau, B/K)) + q int_0^tau exp(q u) Phi(d+(tau - u, B(tau)/B(u))) du
+
+which is the paper's FP-A. Smooth pasting gives FP-B (`scheme="B"`): the same kind of
+equation with densities in place of the normal CDFs, after adding the identity
+B exp(-q tau) phi(d+) = K exp(-r tau) phi(d-) to both sides. The boundary lives on n + 1
+Chebyshev nodes in sqrt(tau), stored as H = ln(B/X)^2 with X = K min(1, r/q), which flattens
+the sqrt(tau ln tau) shape near expiry. Calls go through put-call symmetry (swap S with K and
+r with q), and prices scale with the strike, so one boundary solved for a unit strike prices
+a whole strike strip.
+
+Two things changed from my first version. Gauss-Legendre with the paper's z = sqrt(tau - u)
+substitution converged only algebraically: on a 1-year ATM put with K = 100 the error was
+1.4e-5 with 16 quadrature nodes, 2.5e-7 with 64 and 1e-8 with 256, while going from 16 to
+128 Chebyshev nodes changed nothing. B(u) has a sqrt(u ln u) singularity at u = 0 that the
+substitution leaves alone. Tanh-sinh quadrature on u handles both endpoints, and with it the
+price converges to 1e-10 at n = 16. Second, FP-B takes fewer iterations when it converges,
+but with sigma = 5% and r = 10% it wanders off to a boundary below the perpetual one, while
+FP-A converges (0.0045443 per unit strike against 0.0045433 from a 4001-step tree). Andersen's
+own slides say FP-A is the more robust of the two when drift dominates, so it is the default. A
+Jacobi-Newton step built from the derivative with B(u) frozen did not cut the iteration
+count in any case I tried, so it is not in the code.
+
+Andersen publishes 0.10695270275 as the premium for S = K = 100, r = q = 5%, sigma = 0.25,
+T = 1, computed with 1024 quadrature nodes. `alo` gives 0.10695270275 with n = 32 and
+0.10695270247 with the defaults. At the boundary node the value matches K - B(T) to 4e-15,
+and the one-sided delta is -1 within 2e-4. A boundary solved over 200 years ends within 0.2%
+of the perpetual boundary K lambda / (lambda - 1).
+
+![American pricing](docs/american_alo.png)
+
+On 394 random puts (T from 0.05 to 3 years, r up to 10%, q up to 10%, sigma from 10% to
+60%, spot within 20% of the strike), against a converged ALO price:
+
+| method | settings | RMSE | microseconds per option |
+|---|---|---|---|
+| ALO | n = 6, h = 0.5, 6 iterations | 6.8e-5 | 556 |
+| ALO | n = 12, h = 0.25, 12 iterations | 4.9e-7 | 1396 |
+| ALO | n = 16, h = 0.25, up to 64 iterations | 1.5e-7 | 5178 |
+| Leisen-Reimer tree | 1001 steps | 8.1e-4 | 2751 |
+| Leisen-Reimer tree | 10001 steps | 7.9e-5 | 583279 |
+
+Both are numpy, the tree vectorized over 20 options at a time. The paper reports about
+100,000 options a second in C++; most of the 0.5 ms here is Python overhead per call, not
+arithmetic.
+
 **Monte Carlo.** Antithetic pairs are averaged before computing the standard error.
 Treating 2n correlated draws as independent would misstate it, and a test checks the
 reported error against the spread of 400 independent runs. The arithmetic Asian uses
@@ -431,6 +496,42 @@ comes from phi instead, 9 to 30% above the SSVI power law. The steep put wing on
 8 to 30 day expiries is still beyond what this family can draw.
 
 ![SSVI and eSSVI](docs/spy_essvi.png)
+
+**Risk-neutral density and moments.** Breeden and Litzenberger: the density of S_T is
+d^2C/dK^2 divided by the discount factor. `rnd.from_calls` takes the second difference of
+listed call prices on any strike grid. `rnd.density` takes a smile w(k) and works in log
+strike, where the density of x = ln(S_T/F) is exp(-x) (c'' - c') for the normalized call c;
+it matches SVI's closed form through Gatheral's g(k) to 5e-5.
+
+Moments come from Carr and Madan's spanning formula around the forward. With
+H(S) = ln(S/F)^j, a payoff of x^j is a strip of out-of-the-money options with weights
+H''(K), so
+
+    E[x^j] = int (j (j - 1) x^(j-2) - j x^(j-1)) exp(-x) p(x) dx
+
+with p the OTM price over F. These are Bakshi, Kapadia and Madan's (2003) volatility, cubic
+and quartic contracts, except that the mean comes exactly from the log contract (j = 1)
+instead of their fourth-order expansion of mu. `rnd.log_moments` integrates quotes on any
+strike grid with the trapezoid rule, and `rnd.smile_moments` integrates a smile out to 12 ATM
+standard deviations. On Heston (v0 = 0.04, kappa = 1.5, theta = 0.05, xi = 0.6, rho = -0.7,
+six months) the spanned moments match the cumulants of the characteristic function: mean
+and variance to 1e-5 relative, skewness (-1.74) to 1e-4, kurtosis (8.35) to 1e-3. The
+cumulants come from `fourier.cumulants`, which takes Cauchy's integral of the cumulant
+generating function ln E[exp(z x)] around a circle of radius 0.25 with 64 points.
+
+![SPY density](docs/spy_density.png)
+
+On the 2026-11-07 SPY chain the moments read off the quoted strikes alone form a sawtooth.
+The 10 to 12 day weeklies have puts only down to k = -0.08 and give skewness between -0.81
+and -1.05 and kurtosis near 3. The 13 day expiry has puts down to k = -0.73 and gives
+skewness -4.54 and kurtosis 46.7. The same SVI fit integrated over each expiry's quoted range
+reproduces the quoted numbers (within 0.1 of skewness on most expiries), so the jumps come
+from where the strikes stop, not from noisy quotes: the truncation bias Jiang and Tian
+(2007) measured for the VIX. Integrated out to 8 ATM standard deviations on every expiry
+the skewness sits between -3.4 and -2.5 beyond two weeks and the kurtosis between 12.6 and
+20.6. That smoother curve is the SVI wing talking, though. Widening the cut on the 27 day
+expiry from 12 to 20 standard deviations moved its skewness from -3.86 to -4.25: with linear
+wings the left tail of x is exponential, and the far wing is extrapolated, not quoted.
 
 **Heston and Fourier pricing.** With X = ln(F_T / F), Heston's characteristic
 function is exp(C + D v0) with closed-form C and D. The textbook form takes a complex
