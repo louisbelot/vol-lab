@@ -216,3 +216,27 @@ def test_calibration_recovers_a_sabr_smile(beta):
 def test_unknown_formula():
     with pytest.raises(ValueError, match="formula"):
         SABR(0.2, 1.0, 0.0, 0.5).vol(100.0, 100.0, 1.0, "west")
+
+
+LOGNORMAL = SABR(0.2, 1.0, -0.5, 0.6)
+
+
+def test_paths_keep_the_forward_a_martingale():
+    F, alpha = sabr.paths(LOGNORMAL, 100.0, 1.0, 64, 200_000, seed=4)
+    assert F.shape == alpha.shape == (65, 200_000)
+    for x, x0 in ((F[-1], 100.0), (alpha[-1], 0.2), (F[32], 100.0)):
+        assert x.mean() == pytest.approx(x0, abs=4 * x.std() / np.sqrt(len(x)))
+
+
+def test_paths_match_hagan_for_mild_vol_of_vol():
+    p = SABR(0.25, 1.0, -0.3, 0.3)
+    F, _ = sabr.paths(p, 100.0, 0.5, 64, 200_000, seed=5)
+    for K in (90.0, 100.0, 110.0):
+        res = estimate(np.maximum(F[-1] - K, 0.0))
+        hagan = bs.price(100.0, K, 0.5, 0.0, p.vol(100.0, K, 0.5))
+        assert res.price == pytest.approx(hagan, abs=4 * res.stderr + 2e-3)
+
+
+def test_paths_need_beta_one():
+    with pytest.raises(ValueError, match="beta = 1"):
+        sabr.paths(SABR(0.03, 0.5, -0.3, 0.4), 0.04, 1.0, 8, 10)

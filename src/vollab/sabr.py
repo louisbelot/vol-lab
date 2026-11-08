@@ -8,6 +8,7 @@ from numpy.typing import ArrayLike
 from scipy.optimize import least_squares
 
 from vollab import bs
+from vollab.mc import Seed
 from vollab.surface import Smile, vol_weights
 
 Formula = Literal["hagan", "obloj"]
@@ -125,3 +126,19 @@ def calibrate(
         key=lambda res: res.cost,
     )
     return model(best.x)
+
+
+def paths(
+    p: SABR, F: float, T: float, n_steps: int, n_paths: int, seed: Seed = None
+) -> tuple[np.ndarray, np.ndarray]:
+    if p.beta != 1.0:
+        raise ValueError(f"paths simulates the lognormal case beta = 1, got {p.beta}")
+    rng = np.random.default_rng(seed)
+    dt = T / n_steps
+    z = rng.standard_normal((2, n_steps, n_paths))
+    log_a = np.cumsum(p.nu * np.sqrt(dt) * z[0] - 0.5 * p.nu**2 * dt, axis=0)
+    alpha = p.alpha * np.exp(np.vstack([np.zeros((1, n_paths)), log_a]))
+    iv = 0.5 * (alpha[1:] ** 2 + alpha[:-1] ** 2) * dt
+    dx = p.rho / p.nu * np.diff(alpha, axis=0) - 0.5 * iv + np.sqrt((1 - p.rho**2) * iv) * z[1]
+    x = np.vstack([np.zeros((1, n_paths)), np.cumsum(dx, axis=0)])
+    return F * np.exp(x), alpha
