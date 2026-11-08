@@ -36,7 +36,10 @@ skewness and kurtosis of the SPY term structure come out of the Bakshi, Kapadia 
 spanning contracts. Cboe's VIX, VIX9D, VIX3M, VIX6M and VIX1Y are rebuilt from SPX
 quotes with the published rules and match the closes to the second decimal, and VIX options
 give Black-76 smiles, implied VIX futures and a model-free E[VIX_T^2] to hold against the
-same number read off the SPX strip. The Heston QE
+same number read off the SPX strip. The VIX at a future date has an exact law under Heston
+and under every Gaussian Volterra Bergomi model (one and two factors, rough), which shows
+how far SPX-calibrated models miss the VIX smile, and the quintic Ornstein-Uhlenbeck model
+of Abi Jaber, Illand and Li is fitted to both markets at once. The Heston QE
 simulator, the Asian and barrier path generators, the rough Bergomi simulator and the PDE
 solver also have a C++20 core, loaded through a small C ABI with ctypes, with numpy as the
 fallback.
@@ -307,7 +310,9 @@ most of it marking four options on 2,000 paths at 253 dates) redraw the charts,
 and `python examples/rbergomi_turbo.py` prints the estimator comparison below.
 `python examples/vix_term.py` needs cached `_SPX` and `_VIX` snapshots
 (`chains.fetch_cboe("_SPX")`), downloads the five index closes and the day's VX
-settlements, prints the tables below and draws `docs/vix_term.png`. The SPY
+settlements, prints the tables below and draws `docs/vix_term.png`.
+`python examples/spx_vix_joint.py` uses the same cached snapshots, fits four models and
+draws `docs/spx_vix_joint.png` in about 4.5 minutes with the C++ core. The SPY
 ones take 50 to 80 seconds each, most of it de-Americanizing 5,000 strikes three times
 (bid, mid, ask).
 
@@ -1597,6 +1602,69 @@ July and August SPX strips disagree), and the deep VIX call wing is quoted near 
 tick.
 
 ![VIX term structure and smiles](docs/vix_term.png)
+
+### The joint SPX/VIX calibration problem
+
+A VIX option expiring at T pays on VIX_T^2 = (1/D) int_T^{T+D} xi_T(u) du with D = 30
+days, so pricing it under a model needs the law of the forward variance curve at T, not a
+path simulation. `vixmodel.py` gets that law exactly for each model family here.
+
+- Heston: E_T[v_u] is affine in v_T, so VIX_T^2 = theta + (v_T - theta)(1 - e^{-kappa D})/(kappa D),
+  and v_T is a scaled noncentral chi-square. The law uses 4,000 equal-probability bins with
+  each node at the bin's conditional mean, from the identity
+  E[X; X <= x] = k F_{k+2}(x) + lambda F_{k+4}(x). That keeps E[VIX^2] exact. Futures and
+  calls match direct integration against the density to 2e-6.
+- Bergomi with any kernel K (one or two exponential factors, rough, path-dependent):
+  log xi_T(u) - log xi_0(u) = int_0^T K(u - s) dW_s minus half its variance, a Gaussian
+  process in u. On 16 Gauss-Legendre nodes per piece of the window (split where the
+  stepped forward variance curve jumps) its covariance comes from one vector quadrature.
+  Exponential kernels give rank one or two, which gets a tensor Gauss-Hermite rule. The
+  rough kernel is full rank and gets scrambled Sobol with antithetics. Covariances match
+  the exponential closed forms to 1e-10 and the rough diagonal eta^2((a+T)^{2H} - a^{2H})
+  to 1e-8, and the one-factor law matches an exact OU sample within Monte Carlo error.
+- Quintic OU: vol is sqrt(xi_0(t)) p(X_t) / sqrt(E p(X_t)^2) with
+  p(x) = a0 + a1 x + a3 x^3 + a5 x^5 and X an OU process with mean reversion
+  (1/2 - H)/eps and vol eps^{H - 1/2}. Conditional on X_T, X_u is Gaussian, so VIX_T^2 is a
+  degree 10 polynomial in X_T. Eight Gauss-Hermite nodes do the inner expectation exactly
+  and 400 do the outer one. A test checks it against the paper's binomial expansion to 1e-10.
+
+Every law reproduces E[VIX_T^2] = (1/D) int xi_0 to 1e-10 (1e-3 for rough Bergomi under
+QMC), and Heston's VIX smile slopes down, as it should for a square-root process.
+
+On the 6 November 2026 close, Heston, rough Bergomi and two-factor Bergomi were calibrated
+to SPX alone (monthlies at 14, 42, 70 and 105 days, inside 5 to 95 delta, forward variance
+from the monthly SPX strip), and the quintic OU to both markets: the same four SPX slices,
+the VIX smiles for 18 November, 16 December and 20 January between 0.8 and 2.5 times the
+forward, and the VIX futures. Its free parameters are rho, H, a0, a3 and a5 (a1 = 1, eps =
+1/52), plus a multiplicative factor on each forward variance knot under the VIX windows.
+SPX goes through the paper's turbocharged Monte Carlo: exact OU steps jointly drawn with
+the Brownian increment, then the mixed estimator conditional on W.
+
+| | Heston | rough Bergomi | two-factor Bergomi | quintic OU, joint |
+|---|---|---|---|---|
+| SPX vol RMSE, 14 / 42 / 70 / 105 days | 0.75 / 0.39 / 0.21 / 0.29 | 1.15 / 0.49 / 0.37 / 0.42 | 0.97 / 0.40 / 0.33 / 0.29 | 2.77 / 2.72 / 2.69 / 2.73 |
+| VIX future 18 Nov (market 23.76) | 21.02 | 23.12 | 23.08 | 23.47 |
+| VIX future 16 Dec (market 22.16) | 19.56 | 19.57 | 20.55 | 22.73 |
+| VIX future 20 Jan (market 22.05) | 19.20 | 17.94 | 19.88 | 21.68 |
+| VIX smile RMSE, three expiries | 91 / 44 / 22 | 60 / 71 / 67 | 55 / 45 / 36 | 8.1 / 3.9 / 4.8 |
+
+All RMSEs are in vol points. The three SPX-only models fit SPX to within half a point past
+two weeks and miss the VIX market the way Guyon describes. Their VIX at-the-money vol is far
+too high (rough Bergomi prices the December VIX smile at 193% to 198% across strikes
+against 106% at the money in the market), so their VIX futures sit 0.6 to 4 points under the market for the
+same E[VIX^2]. Rough Bergomi's VIX is close to lognormal and its smile has almost no slope.
+Heston's slopes the wrong way. The quintic OU gets the upward VIX smile, its level and the
+futures to within 0.6, but it pays on SPX: its at-the-money SPX vol sits about 3 points
+under the market from 42 days on. Raising the forward variance would fix that and push
+its VIX futures further above the market. The fitted model has rho = -0.815, H = 0.174,
+a = (1.04, 1, 0, 0.88), with knot factors 1.12, 0.99, 1.16, 1.05. In an earlier setup
+that also freed the knot past the last VIX window, three different starts (the two
+parameter sets in the paper and a third) landed on the same minimum to three decimals. eps cannot be
+freed alongside the a's: rescaling X by c and a_k by c^{-k} gives the same model, so only
+the mean reversion (1/2 - H)/eps is identified, which is why the paper fixes eps. A test
+checks that the two parameterizations give identical VIX laws and identical paths.
+
+![SPX and VIX smiles under four models](docs/spx_vix_joint.png)
 
 ## Data
 
