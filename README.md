@@ -14,9 +14,9 @@ the formulas break. A delta-hedging simulator checks the gamma P&L identity, Der
 and Kamal's hedging error and Leland's transaction-cost vol, and a second one hedges a
 short put under SPY-calibrated Heston with stock only, with one option against vega, and
 with three options against vega, vanna and volga (Castagna and Mercurio's vanna-volga
-method, also used to rebuild SPY smiles from three quotes). The same strategies are compared under
-lognormal SABR, where vanna-volga is the best hedge below daily-plus rebalancing. Rough
-Bergomi is simulated
+method, also used to rebuild SPY smiles from three quotes). The same strategies are
+compared under lognormal SABR, where vanna-volga is the best hedge up to twice-daily
+rebalancing. Rough Bergomi is simulated
 with the hybrid scheme, checked against exact Cholesky paths, priced with McCrickerd and
 Pakkanen's turbocharged estimator, and calibrated to the short end of the SPY surface
 on a forward variance curve read off variance swaps. One-factor, two-factor and
@@ -495,7 +495,7 @@ Notes on the table:
 - `qmc.asian` is randomized quasi-Monte Carlo: 16 independent Owen-scrambled Sobol sets of
   4,096 points, with the standard error taken from the spread of the 16 estimates (a test
   checks it against 60 independent runs). With the forward construction (one dimension per
-  fixing) Sobol gains only 25x, because most of the variance sits in the last, badly
+  fixing) Sobol gains only 26x, because most of the variance sits in the last, badly
   stratified dimensions. With a Brownian bridge the first dimension sets W_T, the next
   W_{T/2}, and so on, so the low, well-stratified Sobol coordinates carry the large-scale
   moves (Caflisch, Morokoff and Owen's effective dimension). That makes it 719x, and the
