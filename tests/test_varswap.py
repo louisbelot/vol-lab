@@ -61,3 +61,10 @@ def test_rejects_calendar_arbitrage():
         varswap.ForwardVariance([0.1, 0.2], [0.01, 0.005])
     with pytest.raises(ValueError, match="increasing"):
         varswap.ForwardVariance([0.2, 0.1], [0.01, 0.02])
+
+
+def test_scaled_curve_multiplies_the_leading_levels():
+    fv = varswap.ForwardVariance(np.array([0.1, 0.2, 0.5]), np.array([0.004, 0.01, 0.025]))
+    up = fv.scaled([2.0, 0.5])
+    assert up.xi == pytest.approx(fv.xi * [2.0, 0.5, 1.0], rel=1e-14)
+    assert np.array_equal(up.T, fv.T)

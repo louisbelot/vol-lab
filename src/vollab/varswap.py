@@ -49,6 +49,11 @@ class ForwardVariance:
         i = np.searchsorted(self.T, np.asarray(t, dtype=float), side="right")
         return self.xi[np.minimum(i, len(self.T) - 1)]
 
+    def scaled(self, factors: ArrayLike) -> ForwardVariance:
+        f = np.ones_like(self.xi)
+        f[: len(factors)] = factors
+        return ForwardVariance(self.T, np.cumsum(self.xi * f * np.diff(self.T, prepend=0.0)))
+
     def integral(self, t: ArrayLike) -> np.ndarray:
         t = np.asarray(t, dtype=float)
         inside = np.interp(t, np.r_[0.0, self.T], np.r_[0.0, self.W])
