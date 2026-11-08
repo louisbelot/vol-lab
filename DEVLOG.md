@@ -1031,3 +1031,80 @@ Design notes and things that went wrong:
 Next: the variance-reduction comparison across the Monte Carlo pricers, vanna-volga
 hedging under SABR, and Longstaff-Schwartz with Andersen-Broadie upper bounds, which can
 now be checked against ALO for the American put before moving to Heston.
+
+## 2026-11-08: Longstaff-Schwartz with dual bounds, variance reduction, vanna-volga under SABR
+
+Built:
+
+- `lsm`: Longstaff-Schwartz for Bermudan options under GBM (`lsm.GBM`) and Heston
+  (`lsm.HestonQE`, Andersen's QE step with the martingale correction). `fit` regresses
+  in-the-money cash flows on 1, m, m^2, m^3 (plus v, v^2, m v under Heston), `lower` runs
+  the rule on fresh paths, `gap` is Andersen and Broadie's primal-dual estimator with nested
+  simulation, and `price` returns both as `Bounds` with a 95% interval. Inner and outer
+  paths drop out of the arrays as soon as they exercise.
+- The stopped discounted European price as a control variate (Rasmussen 2005) in both the
+  lower bound and the nested continuation estimates. Under Heston it is a per-path COS sum:
+  `fourier.put_coefficients` was split out of `fourier.cos` so the payoff coefficients can
+  be built for a vector of forwards, and paths are grouped into factor-of-two bands of v,
+  each with its own truncation interval.
+- `qmc`: a Brownian bridge for any fixing grid (`bridge_plan` bisects breadth first),
+  scrambled Sobol normals, and a randomized QMC arithmetic Asian with an optional geometric
+  control and the error taken from independent scrambles.
+- `sabr.paths`: lognormal SABR with exact alpha and a conditional log-forward step.
+  `vegahedge.sabr_book` marks options with Hagan's formula on every path, with SABR delta and
+  vega by bumping. `vegahedge.pnl` lost its Heston argument: the strategies are now
+  `model_delta` and `model_vega`, and the minimum-variance delta takes `rho_xi`
+  (rho xi for Heston, rho nu for SABR, where it is Bartlett's delta).
+- `examples/american_lsm.py`, `examples/variance_reduction.py`, `examples/sabr_hedging.py`
+  and their charts in `docs/`.
+
+Checks:
+
+- A Bermudan binomial tree (exercise only on the 50 dates) gives 4.4778 for the
+  Longstaff-Schwartz put, the 4.478 in their Table 1, and two seeds of the small LSM run
+  bracket it. A one-date Bermudan is European with a zero gap, an American call without
+  dividends brackets Black-Scholes, and a policy that never exercises early still gives an
+  upper bound above the Bermudan price, which is the point of duality.
+- Heston American puts against Ikonen and Toivanen's references (cross-checked with the
+  table in Haentjens and in 't Hout, arXiv 1309.0110): six of eight 95% intervals contain
+  the American price, the other two end 2e-5 and 7e-5 below it, as a 50-date Bermudan
+  should.
+- Per-path Heston European values against `Heston.price` to 1e-8, and the banded COS
+  against 1024 terms to 1e-6 at tau = 0.005 with mixed variances.
+- The bridge and the forward construction reproduce min(s, t) exactly for uniform,
+  non-uniform and non-power-of-two grids. RQMC Asian prices match Vecer's PDE, and the
+  reported standard error matches the spread of 60 independent runs.
+- The SABR simulator keeps F a martingale and alpha's mean at alpha_0, and prices match
+  Hagan within the formula's error for nu = 0.3.
+- 735 Python tests (38 new), ruff clean.
+
+Numbers: the stopped European control cuts the LSM lower-bound variance 205x and the
+duality gap from 0.197 to 0.011 at 500 x 100 nested paths. With 10 inner paths the plain
+gap is 0.154; with the control it is 0.0025 and flattens at 1.4e-3, the policy's real gap.
+For the 64-fixing Asian, scrambled Sobol gains 26x in variance with the forward
+construction, 719x with the bridge and 22,900x with the bridge and the geometric control.
+
+Design notes and things that went wrong:
+
+- The upper bound only needs continuation values on in-the-money dates, because with
+  D_t the accumulated (continuation minus payoff) over earlier exercises, h_t - M_t
+  telescopes to L_0 + h_t - L_t + D_t. Writing it that way also made it obvious that the
+  per-path gap is never negative: the first exercise date (or expiry) contributes exactly 0.
+- The inner control uses coefficient 1 instead of a fitted one. A fitted coefficient
+  per outer path would bias each continuation estimate, and the dual bound is only valid
+  when the martingale increments have mean zero.
+- One COS interval for all paths, sized by the largest v, needed 256 terms for 1.3e-4
+  accuracy at tau = 0.005 because low-v paths have very narrow densities. Banding v by
+  factors of two fixed it at 128 terms.
+- Exercise at t = 0 is not part of the Bermudan here, so the Ikonen-Toivanen S = 8 case
+  (worth exactly intrinsic) is left out of the comparison.
+- Hagan's formula is not the SABR price: under 400,000 simulated paths it is 0.025 rich on
+  the 3 month 90 put and 0.077 rich on the 6 month 90 put. The hedged P&L means are that
+  mispricing, not a bug in the hedge (vanna-volga is long the rich put and loses 0.025).
+- The SABR self-hedge test with vega ratios hit 0/0 when a deep out-of-the-money mark's
+  vega underflows; the test now uses the vanna-volga self-hedge, which stays well posed.
+
+Next: local vol from per-expiry SVI slices for the barrier comparison, Longstaff-Schwartz
+for Bermudan swaptions or baskets where the regression basis matters more, the joint
+SPX/VIX work starting with CBOE's VIX from the strip, and a C++ kernel for the nested
+simulation, which is the slow part of the dual bound.
