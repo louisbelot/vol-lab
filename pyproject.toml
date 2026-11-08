@@ -12,7 +12,7 @@ license = "MIT"
 authors = [{ name = "Louis Belot" }]
 keywords = ["options", "black-scholes", "implied-volatility", "heston", "sabr", "rough-volatility", "delta-hedging"]
 dependencies = [
-    "numpy>=1.24",
+    "numpy>=1.25",
     "scipy>=1.10",
     "tzdata; sys_platform == 'win32'",
 ]
