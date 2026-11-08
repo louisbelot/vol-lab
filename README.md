@@ -2,8 +2,9 @@
 
 Options pricing and volatility research in Python: Black-Scholes and Greeks, an
 implied-vol solver, binomial and trinomial trees, a Crank-Nicolson PDE solver,
-Monte Carlo with variance reduction, Andersen, Lake and Offengenden's fixed-point
-American pricer, and implied-vol surfaces built from live SPY
+Monte Carlo with variance reduction (controls, antithetics, scrambled Sobol with a Brownian
+bridge), Andersen, Lake and Offengenden's fixed-point American pricer, Longstaff-Schwartz
+with Andersen and Broadie's dual upper bound, and implied-vol surfaces built from live SPY
 quotes: de-Americanized with a tree, fitted with arbitrage-free SVI per expiry, SSVI
 and eSSVI surfaces, and turned into Dupire local vol. Heston is priced through its
 characteristic function (COS, Carr-Madan and Lewis), calibrated to the same
@@ -13,7 +14,9 @@ the formulas break. A delta-hedging simulator checks the gamma P&L identity, Der
 and Kamal's hedging error and Leland's transaction-cost vol, and a second one hedges a
 short put under SPY-calibrated Heston with stock only, with one option against vega, and
 with three options against vega, vanna and volga (Castagna and Mercurio's vanna-volga
-method, also used to rebuild SPY smiles from three quotes). Rough Bergomi is simulated
+method, also used to rebuild SPY smiles from three quotes). The same strategies are compared under
+lognormal SABR, where vanna-volga is the best hedge below daily-plus rebalancing. Rough
+Bergomi is simulated
 with the hybrid scheme, checked against exact Cholesky paths, priced with McCrickerd and
 Pakkanen's turbocharged estimator, and calibrated to the short end of the SPY surface
 on a forward variance curve read off variance swaps. One-factor, two-factor and
@@ -91,6 +94,13 @@ alo.price(100, [90, 100, 110], 1.0, 0.03, 0.25, q=0.06, kind="call")
 rnd.smile_moments(svi.SVI(0.01, 0.08, -0.6, 0.02, 0.15).w)
 # Moments(mean=-0.016566947794292776, var=0.03730370249873055, skew=-2.1311404625702535,
 #         kurt=12.934430696942474)
+
+from vollab import lsm, qmc
+
+b = lsm.price(lsm.GBM(r=0.06, sigma=0.2), 36.0, 40.0, 1.0, n_dates=50, seed=1)
+b.lower.price, b.upper, b.interval()  # 4.47387, 4.47992, (4.47261, 4.48140)
+qmc.asian(100, 100, 1.0, 0.05, 0.2, n_fix=64, control=True, seed=1)
+# MCResult(price=5.836741644704711, stderr=0.00017060969419454346, n=65536)
 
 mc.arithmetic_asian(100, 100, 1.0, 0.05, 0.2, n_fix=252, n_paths=100_000, seed=1)
 # MCResult(price=5.811588487215335, stderr=0.02540952754020339, n=100000)
@@ -370,11 +380,130 @@ Both are numpy, the tree vectorized over 20 options at a time. The paper reports
 100,000 options a second in C++; most of the 0.5 ms here is Python overhead per call, not
 arithmetic.
 
+**Longstaff-Schwartz with a dual upper bound.** `lsm.fit` simulates paths, walks back over
+the exercise dates and regresses the realized discounted cash flow on a small basis, using
+in-the-money paths only (Longstaff and Schwartz 2001). Under GBM the basis is 1, m, m^2, m^3
+with m = S/K; under Heston (`lsm.HestonQE`, Andersen's QE steps) it adds v, v^2 and m v.
+`lsm.lower` runs the fitted rule on fresh paths, so its estimate is the value of one
+feasible exercise policy and a true lower bound, without the optimism of reusing the
+regression paths.
+
+`lsm.gap` is Andersen and Broadie's (2004) primal-dual bound. For any martingale M with
+M_0 = 0, V_0 <= E[max_t (h_t - M_t)]. The martingale comes from the policy's own value
+process L_t, with increments L_{t+1} - E_t[L_{t+1}] estimated by nested simulation from
+every outer path. If D_t is the sum, over earlier dates where the rule exercised, of
+continuation minus payoff, the term inside the max telescopes to L_0 + h_t - L_t + D_t. So
+continuation values are only needed on in-the-money dates (Broadie and Cao 2008), the
+per-path gap is never negative, and the upper bound is the lower bound plus the mean gap.
+The 95% interval runs from the lower bound minus 1.96 se to the upper bound plus 1.96 se.
+
+Both estimators use the discounted European price stopped at the exercise date,
+e^{-r tau} P(tau, S_tau, v_tau), as a control: it is a martingale, so its mean is P(0)
+(Rasmussen 2005). Under GBM P is Black-Scholes. Under Heston the characteristic function
+is exp(C(u, tau) + D(u, tau) v), so one set of COS coefficients prices every path at once
+with a matrix of exp(D v) terms. Paths are grouped into bands where v changes by at most a
+factor of two, each with its own truncation interval: one interval over the whole v range
+needed 256 terms for 1.3e-4 accuracy at tau = 0.005, the bands reach 2.2e-7 with 128.
+Inside the nested simulations the control enters with coefficient 1, which keeps each
+continuation estimate unbiased.
+
+The Longstaff-Schwartz put (S = 36, K = 40, r = 6%, sigma = 20%, T = 1, 50 dates) is a
+Bermudan, and a 20,000-step binomial tree that only allows exercise on the 50 dates gives
+4.4778. That is the "finite difference" 4.478 in their Table 1; the American price is
+4.4867. Twenty thousand paths and 200 x 100 nested paths bracket 4.4778 in intervals 0.021
+to 0.025 wide.
+
+Under Heston, the American put of Ikonen and Toivanen (K = 10, T = 0.25, r = 10%,
+kappa = 5, theta = 0.16, xi = 0.9, rho = 0.1), with 50 exercise dates, 200,000 regression
+and pricing paths and 1,000 x 200 nested paths:
+
+| v0 | S | Ikonen-Toivanen | lower (se) | upper (se) |
+|---|---|---|---|---|
+| 0.0625 | 9 | 1.107629 | 1.104920 (6.5e-5) | 1.108064 (2.0e-4) |
+| 0.0625 | 10 | 0.520038 | 0.518234 (3.5e-5) | 0.519898 (1.6e-4) |
+| 0.0625 | 11 | 0.213681 | 0.212834 (1.9e-5) | 0.213598 (1.4e-4) |
+| 0.0625 | 12 | 0.082046 | 0.081745 (1.0e-5) | 0.081936 (4.6e-5) |
+| 0.25 | 9 | 1.333640 | 1.330881 (6.0e-5) | 1.333709 (2.3e-4) |
+| 0.25 | 10 | 0.795983 | 0.793625 (4.2e-5) | 0.795860 (1.6e-4) |
+| 0.25 | 11 | 0.448277 | 0.447011 (2.9e-5) | 0.447968 (1.2e-4) |
+| 0.25 | 12 | 0.242813 | 0.241975 (2.1e-5) | 0.242789 (1.6e-4) |
+
+The reference prices are American, the bounds are for a Bermudan with 50 dates, so upper
+bounds a little below the reference (0.519898 against 0.520038) are expected; Haentjens
+and in 't Hout's table lists the same references to four digits. Six of the eight 95%
+intervals contain the American price and the other two end 2e-5 and 7e-5 below it. The
+widths run from 3e-4 to 3.7e-3, almost all of it on the lower side, where the regression
+policy gives away a little value.
+
+![Longstaff-Schwartz and Andersen-Broadie](docs/american_lsm.png)
+
+The right panel is the part that makes the dual bound usable. With plain inner paths the
+gap is mostly noise in the continuation estimates (a max of noisy terms is biased up): it
+falls from 0.154 with 10 inner paths to 0.0080 with 500, roughly as n^-0.76. With the
+stopped European control it is 0.0025 at 10 inner paths and flat at about 1.4e-3 from 50
+on. What is left is the real duality gap of the regression policy, not simulation noise.
+
 **Monte Carlo.** Antithetic pairs are averaged before computing the standard error.
 Treating 2n correlated draws as independent would misstate it, and a test checks the
 reported error against the spread of 400 independent runs. The arithmetic Asian uses
 the geometric Asian as a control (Kemna and Vorst), since it has a closed form. On
 the example above the control cuts the standard error by 36x.
+
+**Variance reduction, side by side.** `examples/variance_reduction.py` runs every Monte
+Carlo pricer in the repo with and without its variance reduction, at the same path count
+(2^16, or 2^20 for the European), three seeds each. The variance ratio is plain variance
+over reduced variance; the efficiency gain also charges for time, plain variance x time
+over reduced variance x time, so a trick that doubles the cost has to more than halve the
+variance to win.
+
+| case | technique | price | stderr | ms | variance ratio | efficiency |
+|---|---|---|---|---|---|---|
+| European call | plain | 10.4706 | 1.4e-2 | 23.2 | 1.0 | 1.0 |
+| European call | antithetic | 10.4630 | 1.0e-2 | 21.7 | 2.0 | 2.1 |
+| European call | stock control | 10.4565 | 5.5e-3 | 30.4 | 6.9 | 5.3 |
+| European call | both | 10.4519 | 2.7e-3 | 25.4 | 28.5 | 26.0 |
+| Asian call, 64 fixings | plain | 8.0357 | 4.8e-2 | 44.7 | 1.0 | 1.0 |
+| Asian call, 64 fixings | antithetic | 7.9692 | 3.5e-2 | 30.1 | 1.8 | 2.7 |
+| Asian call, 64 fixings | geometric control | 8.0465 | 2.0e-3 | 43.9 | 584 | 596 |
+| Asian call, 64 fixings | RQMC, forward | 8.0532 | 9.4e-3 | 126.6 | 25.6 | 9.1 |
+| Asian call, 64 fixings | RQMC, bridge | 8.0468 | 1.8e-3 | 139.7 | 719 | 230 |
+| Asian call, 64 fixings | RQMC, bridge + control | 8.0447 | 3.2e-4 | 139.4 | 22,933 | 7,359 |
+| Down-and-out call | plain | 9.0047 | 6.9e-2 | 67.0 | 1.0 | 1.0 |
+| Down-and-out call | antithetic | 8.9728 | 5.8e-2 | 53.6 | 1.4 | 1.7 |
+| Down-and-out call | vanilla control | 9.0778 | 3.2e-2 | 67.6 | 4.6 | 4.6 |
+| Down-and-out call | both | 9.0681 | 3.1e-2 | 57.8 | 4.8 | 5.6 |
+| Heston call, 5 years | plain | 33.8162 | 2.2e-1 | 201.7 | 1.0 | 1.0 |
+| Heston call, 5 years | antithetic | 33.5968 | 2.0e-1 | 170.5 | 1.3 | 1.5 |
+| Heston call, 5 years | forward control | 33.5212 | 6.2e-2 | 174.7 | 12.9 | 14.9 |
+| Heston call, 5 years | both | 33.5685 | 5.9e-2 | 161.0 | 14.2 | 17.7 |
+| Bermudan put, LSM lower bound | plain | 4.4738 | 1.1e-2 | 53.0 | 1.0 | 1.0 |
+| Bermudan put, LSM lower bound | stopped European control | 4.4746 | 7.9e-4 | 58.0 | 205 | 188 |
+| Bermudan put, duality gap | plain | 0.1965 | 7.9e-3 | 670.4 | 1.0 | 1.0 |
+| Bermudan put, duality gap | inner European control | 0.0107 | 8.1e-4 | 769.4 | 95.7 | 83.4 |
+
+![variance reduction](docs/variance_reduction.png)
+
+Notes on the table:
+
+- A control works as well as its correlation with the payoff, and the variance ratio is
+  1 / (1 - corr^2). The geometric Asian is almost the same payoff as the arithmetic one
+  (ratio 584); the stock is a weak control for an ATM call (6.9) and so is the vanilla for a
+  knock-out (4.6).
+- Antithetics help when the payoff is close to monotone in the normals and do nothing for
+  the rest. On the European they double the variance ratio, and with the stock control on top
+  it reaches 28.5. On the knock-out and on Heston they barely move.
+- `qmc.asian` is randomized quasi-Monte Carlo: 16 independent Owen-scrambled Sobol sets of
+  4,096 points, with the standard error taken from the spread of the 16 estimates (a test
+  checks it against 60 independent runs). With the forward construction (one dimension per
+  fixing) Sobol gains only 25x, because most of the variance sits in the last, badly
+  stratified dimensions. With a Brownian bridge the first dimension sets W_T, the next
+  W_{T/2}, and so on, so the low, well-stratified Sobol coordinates carry the large-scale
+  moves (Caflisch, Morokoff and Owen's effective dimension). That makes it 719x, and the
+  geometric control on top brings the standard error of the 64-fixing Asian down to 3.2e-4
+  with 65,536 paths. Scrambled Sobol plus the bridge costs about 3x per path in numpy.
+- The duality gap row is the most important one. Its "price" is the gap itself, and the
+  control does not just shrink the error bar: it removes the upward bias of a max over
+  noisy continuation estimates, so the gap drops from 0.197 to 0.011.
 
 **Forwards and rates.** For European options, a straight-line fit of C - P = D(F - K)
 gives both F and D. On SPY the same fit returned D > 1, a negative rate. In-the-money
@@ -853,6 +982,50 @@ sd of the P&L, per 100 of spot (the put is worth 0.976):
 - My first run also hedged with 3 month options. A hedge that expires with the target loses
   its vega in the last days, the ratio blows up, and the P&L sd came out at 5e10. A desk
   would roll into a longer option, so the study only uses 6 month hedges.
+
+**Vanna-volga hedging under SABR.** Heston has one mean-reverting variance factor, and the
+three-option vanna-volga hedge above did no better than plain vega. The same study under
+lognormal SABR (beta = 1, alpha = 0.2, rho = -0.6, nu = 1), where the vol itself is a
+geometric Brownian motion, is closer to the dynamics vanna and volga are meant to capture.
+`sabr.paths` simulates alpha exactly and steps ln F conditionally on the alpha path:
+since d alpha = nu alpha dZ, the correlated part of the integral of alpha dW is
+rho (alpha_{t+dt} - alpha_t) / nu exactly, and the rest is Gaussian with variance
+(1 - rho^2) times the integrated variance (trapezoid rule). `vegahedge.sabr_book` marks
+every option on every path with Hagan's formula at the path's (F, alpha). The SABR delta
+and vega are bumps of that price in F and in alpha. The Bartlett delta is the SABR delta
+plus rho nu / F times the alpha sensitivity, the same minimum-variance correction as for
+Heston (`pnl(..., rho_xi=rho * nu)`). Same short 3 month 90 put, same 6 month hedges, 4,000
+paths.
+
+![Vanna-volga under SABR](docs/sabr_hedging.png)
+
+sd of the P&L, per 100 of forward (the put is worth 1.122):
+
+| rebalances | 4 | 12 | 21 | 63 | 126 | 252 |
+|---|---|---|---|---|---|---|
+| BS delta | 1.676 | 1.173 | 1.012 | 0.847 | 0.817 | 0.789 |
+| SABR delta | 1.785 | 1.296 | 1.138 | 0.981 | 0.953 | 0.928 |
+| Bartlett delta | 1.635 | 1.128 | 0.971 | 0.807 | 0.778 | 0.750 |
+| BS vega, 6m | 1.196 | 0.728 | 0.561 | 0.332 | 0.241 | 0.180 |
+| SABR vega, 6m | 1.195 | 0.728 | 0.560 | 0.328 | 0.232 | 0.168 |
+| vanna-volga, 6m | 1.044 | 0.668 | 0.516 | 0.308 | 0.230 | 0.173 |
+
+- Here vanna-volga is the best hedge up to 126 rebalances: 1.044 against 1.196 with four,
+  0.308 against 0.332 daily. With nu = 1 the implied vols move a lot between trades, and
+  vol of vol is what volga prices; the -0.6 spot-vol correlation is what vanna prices. In
+  Heston the same Black-Scholes sensitivities measured the wrong thing.
+- BS vega and SABR vega ratios are almost the same hedge. With beta = 1 every implied vol is
+  close to alpha times a function of K/F, so a Black-Scholes vega ratio already scales with
+  the right factor. At 252 rebalances SABR vega edges ahead (0.168 against 0.180 and 0.173).
+- The deltas repeat the Heston story: holding alpha fixed (SABR delta) is the worst, and the
+  Bartlett correction beats Black-Scholes at every frequency.
+- The means are not zero, and the reason is the marks. Under simulated SABR (400,000 paths)
+  Hagan's formula is rich by 0.025 on the 3 month 90 put and by 0.077 on the 6 month 90
+  put, and cheap by 0.033 on the 6 month 110 call. A short put marked rich earns that
+  difference on average: daily, the delta and vega hedges make +0.017 to +0.023 (se 0.005 to
+  0.016). Vanna-volga buys the rich 90 put and sells the cheap 110 call, and loses 0.025
+  (se 0.005). The study measures hedge noise; the drift is the price of marking with an
+  approximation, and a desk using Hagan's vols would see the same thing.
 
 **Gamma scalping on SPX.** `scalp.scalp` buys a 21 trading day ATM straddle on every
 close from 1990-01-02 to 2026-10-02 (9,252 of them), prices it with Black-Scholes at an
