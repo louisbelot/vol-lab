@@ -70,18 +70,21 @@ def cos(
     u = np.arange(N) * np.pi / (b - a)
     terms = (cf(u) * np.exp(-1j * u * a)).real
     terms[0] *= 0.5
+    put = D * (put_coefficients(u, a, b, F, K) @ terms)
+    return put if payoff_sign(kind) < 0 else put + D * (F - K)
 
-    lo = (np.log(F / K) + a)[:, None]
-    hi = np.minimum(0.0, np.log(F / K) + b)[:, None]
+
+def put_coefficients(u: np.ndarray, a: float, b: float, F: ArrayLike, K: ArrayLike) -> np.ndarray:
+    F, K = np.broadcast_arrays(np.asarray(F, dtype=float), np.asarray(K, dtype=float))
+    lo = (np.log(F / K) + a)[..., None]
+    hi = np.minimum(0.0, np.log(F / K) + b)[..., None]
     span = hi - lo
     ud = u * span
     e = np.exp(hi)
     chi = (np.cos(ud) * e - np.exp(lo) + u * np.sin(ud) * e) / (1.0 + u * u)
     with np.errstate(divide="ignore", invalid="ignore"):
         psi = np.where(u > 0, np.sin(ud) / u, span)
-    V = np.where(span > 0, 2.0 / (b - a) * K[:, None] * (psi - chi), 0.0)
-    put = D * (V @ terms)
-    return put if payoff_sign(kind) < 0 else put + D * (F - K)
+    return np.where(span > 0, 2.0 / (b - a) * K[..., None] * (psi - chi), 0.0)
 
 
 def carr_madan(
