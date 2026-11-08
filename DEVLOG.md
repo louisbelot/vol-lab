@@ -1170,3 +1170,72 @@ Next: the joint SPX/VIX fit starting from these moments (where Heston, rough Ber
 two-factor Bergomi put E[VIX_T^2] and the VIX smile against this day's quotes), the
 quintic OU model, Cboe's bounded CMT spline for the rates, and a VIX history rebuilt
 from saved SPX snapshots.
+
+## 2026-11-08: VIX under the models, and the quintic OU fitted to SPX and VIX
+
+Built:
+
+- `vixmodel.py`: the law of VIX_T under each model, as nodes and weights (`Law`), with
+  futures, calls, puts and Black implied vols. `heston` bins the noncentral chi-square
+  v_T into equal-probability cells at their conditional means. `volterra` handles any
+  Bergomi kernel through the covariance of the Gaussian forward variance curve on
+  Gauss-Legendre nodes across the window, `gaussian` samples it by Gauss-Hermite when the
+  rank is one or two and by scrambled Sobol with antithetics otherwise, and `quintic` does
+  the polynomial-in-X_T VIX of the quintic OU. `law` dispatches on the model type.
+- `quintic.py`: the quintic OU model (Abi Jaber, Illand and Li 2022), its normalizer
+  E[p(X_t)^2] by an exact eight-node Gauss-Hermite rule, and SPX Monte Carlo on one time
+  grid for all maturities: exact OU steps drawn jointly with dW, antithetic pairs, and the
+  mixed estimator from the rough Bergomi module (C++ or numpy).
+- `joint.py`: `fit_quintic` fits rho, H, a0, a3, a5 and a factor on each forward
+  variance knot under the VIX windows to SPX smiles, VIX smiles and VIX futures at once,
+  both smile blocks weighted by their bid-ask spreads. `vix_fit` prices any model's VIX
+  future and smile on market strikes.
+- `ForwardVariance.scaled`, `examples/spx_vix_joint.py` and `docs/spx_vix_joint.png`.
+
+Checks:
+
+- Heston: E[VIX^2] exact to 1e-12, futures and three calls against direct integration
+  over the noncentral chi-square density to 2e-6 and 3e-6. Its VIX smile slopes down.
+- Volterra covariances against the exponential closed forms (1e-10) and the rough
+  diagonal eta^2((a+T)^{2H} - a^{2H}) (1e-8). The one-factor law against 400,000 exact
+  OU draws with the window integrated on 4,001 points. With a 1e-9 window and H = 0.4
+  the rough VIX smile is flat at the lognormal value 0.5 eta T^H / sqrt(T).
+- E[VIX^2] equals the forward variance over the window for one-factor, two-factor and
+  quintic to 1e-10 and rough Bergomi to 1e-3, with the stepped curve jumping inside it.
+- The quintic VIX^2 against the paper's binomial-moment expansion to 1e-10.
+- Quintic SPX: the variance formula against the squared kernel integral, the normalizer
+  against quadrature, a constant polynomial is Black-Scholes, spot and quadratic variation
+  are unbiased, the mixed and base estimators agree and the mixed one has smaller errors.
+- Joint fit: on common random numbers it recovers rho, H and the a's to 1e-3, and the
+  curve factors with a second SPX and VIX slice.
+- 798 Python tests (34 new), ruff clean.
+
+Results on the 6 November close are in the README table. Short version: Heston, rough
+Bergomi and two-factor Bergomi fitted to SPX alone are within 0.5 vol points on SPX past
+two weeks, then miss VIX smiles by 22 to 91 points and VIX futures by 0.6 to 4.1. The
+quintic fitted to both gets VIX smiles to 4 to 8 points and futures to 0.6, and misses
+SPX by about 2.7 points, mostly a level shift at the money. It took 79 seconds.
+
+Design notes and things that went wrong:
+
+- The first quintic simulator stored `qv.ravel()` in each maturity's result, which is a
+  view, so every earlier maturity silently ended up with the last one's quadratic
+  variation. The joint fits it produced were 3 to 17 points off on SPX. A test that every
+  maturity keeps its own paths now pins it, and the array is copied.
+- numpy's `hermegauss(400)` overflows its weights; scipy's `roots_hermitenorm` does not.
+- A 64 x 64 Gauss-Hermite grid put visible wiggles in the two-factor VIX smile, because
+  a call payoff has a kink and the error falls like 1/n with the node spacing near it.
+  256 per dimension cuts the second difference of the smile from 5e-3 to 1.5e-3.
+- My first lognormal-limit test used H = 0.1 and failed by 3%. It was the test: a^{2H}
+  at a = 1e-7 is still 0.04 when H = 0.1.
+- The first VIX residuals were raw vol differences, and since VIX vols are near 100% to
+  250% that block dominated; rho went to -0.999. Spread weights for both markets fixed it.
+- Freeing eps next to the a's is not identifiable. Scaling X by c is the same as scaling
+  a_k by c^{-k}, so only (1/2 - H)/eps matters; a synthetic fit hit zero cost with the
+  wrong eps. The option was dropped and a test shows the two parameterizations agree.
+- The first free curve included a knot that only the last half-day of the 105-day SPX
+  slice touched, and its factor ran to the bound e. Only knots under VIX windows move now.
+
+Next: SPX pricing for the quintic by Fourier (the polynomial-Volterra Riccati route), the
+quintic simulator in the C++ core, a smooth spline forward variance curve, and the same
+joint fit on several dates to see whether the SPX level miss persists.
