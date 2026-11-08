@@ -73,8 +73,7 @@ def fit_quintic(
         ok = vix_band(s, band)
         wt = 1.0 / (s.ask[ok] - s.bid[ok])
         picked.append((s, ok, np.sqrt(wt / wt.sum())))
-    horizon = max(T[-1], max(s.T for s in vix) + vm.WINDOW)
-    n_free = free_knots(xi, horizon) if free_curve else 0
+    n_free = free_knots(xi, max(s.T for s in vix) + vm.WINDOW) if free_curve else 0
 
     def model(x):
         rho, H, a0, a3, a5 = (float(v) for v in x[:5])
