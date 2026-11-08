@@ -1,10 +1,11 @@
 import numpy as np
 import pytest
 
-from vollab import bs, fourier
+from vollab import bs, fourier, heston
 
 F, T, SIGMA, D = 100.0, 0.75, 0.3, np.exp(-0.03 * 0.75)
 K = np.array([40.0, 70.0, 90.0, 100.0, 110.0, 140.0, 200.0])
+HESTON = heston.Heston(0.04, 1.5, 0.05, 0.6, -0.7)
 
 
 def black(K, kind):
@@ -73,3 +74,17 @@ def test_unknown_kind_is_rejected():
         fourier.cos(cf, F, K, bs_interval(), D, "Call")
     with pytest.raises(ValueError):
         fourier.carr_madan(cf, F, K, D, "straddle")
+
+
+def test_cumulants_from_black_scholes_cf():
+    kappa = fourier.cumulants(fourier.bs_cf(0.2, 1.0))
+    np.testing.assert_allclose(kappa, [-0.02, 0.04, 0.0, 0.0], atol=1e-13)
+
+
+def test_heston_cumulants():
+    def cf(u):
+        return HESTON.cf(u, 0.5)
+
+    kappa = fourier.cumulants(cf)
+    assert kappa[0] == pytest.approx(-0.5 * HESTON.integrated_variance(0.5), rel=1e-12)
+    assert kappa[3] == pytest.approx(fourier.fourth_cumulant(cf), rel=1e-4)

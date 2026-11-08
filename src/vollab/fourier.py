@@ -37,6 +37,15 @@ def lewis(cf: CharFn, F: float, K: ArrayLike, D: float = 1.0, kind: str = "call"
     return _from_call(out, F, K, D, kind)
 
 
+def cumulants(cf: CharFn, n: int = 4, radius: float = 0.25, N: int = 64) -> np.ndarray:
+    theta = 2.0 * np.pi * np.arange(N) / N
+    z = radius * np.exp(1j * theta)
+    K = np.log(cf(-1j * z))
+    j = np.arange(1, n + 1)
+    c = (K[None, :] * np.exp(-1j * np.outer(j, theta))).mean(1).real
+    return c * np.cumprod(j) / radius**j
+
+
 def fourth_cumulant(cf: CharFn, h: float = 0.02) -> float:
     lp = np.log(cf(np.array([-2 * h, -h, 0.0, h, 2 * h]))).real
     return float((lp[0] - 4 * lp[1] + 6 * lp[2] - 4 * lp[3] + lp[4]) / h**4)
