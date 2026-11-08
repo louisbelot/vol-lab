@@ -1108,3 +1108,65 @@ Next: local vol from per-expiry SVI slices for the barrier comparison, Longstaff
 for Bermudan swaptions or baskets where the regression basis matters more, the joint
 SPX/VIX work starting with CBOE's VIX from the strip, and a C++ kernel for the nested
 simulation, which is the slow part of the dual bound.
+
+## 2026-11-08: The VIX family from SPX quotes, VIX futures and options
+
+Built:
+
+- `vix.py`: Cboe's spot volatility index calculation. `term` takes one expiry's strip
+  and returns the forward, K0, the selected strikes with their prices and dK, and the
+  variance; `constant_maturity` mixes two terms by minutes. `Expiry` knows its
+  settlement instant (9:30 New York for SPX, VIX and VIXW, 16:00 for SPXW), `strips`
+  turns a Cboe delayed-quotes payload into strips keyed by root and date, and `weekly`,
+  `monthly` and `quarterly` are the expiry universes. `vol_index` computes VIX9D, VIX,
+  VIX3M, VIX6M or VIX1Y by name, and `total_variance` gives the curve W(T) across expiries.
+- `vixopt.py`: CFE settlement prices (cached per day, never caching an empty file),
+  Black-76 smiles for VIX options on the parity forward, the replicated E[VIX_T^2] from
+  the VIX option strip with a bid and an ask version, the lognormal-equivalent vol of
+  vol, and `forward_vix2`, which reads E[VIX_T^2] off the SPX variance curve.
+- `examples/vix_term.py` and `docs/vix_term.png`.
+
+Checks:
+
+- Cboe's worked example, from the full quote table in Appendix 4 of the methodology:
+  minutes, both forwards, K0, the strike ranges, single contributions, both contribution
+  sums, both variances and the final 13.927842 all match to the printed digits.
+- A flat Black-Scholes strip gives sigma to 2e-4 relative for 12%, 25% and 60% vol, and
+  a lognormal VIX strip gives E[X^2] = F^2 exp(sigma^2 T) to 1e-4 and its vol back to 2e-3.
+- Strike selection edge cases: an isolated zero bid is skipped, two in a row stop the
+  walk, ties in |C - P| take the lowest strike, and a side with nothing left raises.
+- The trimmed 6 November SPX strips give VIX = 25.64 with a flat 3.95% rate. VIX option
+  parity forwards are within 0.1 of the VX settlements.
+- 764 Python tests (29 new), ruff clean.
+
+Numbers on the 6 November 2026 close: VIX9D 27.175 (Cboe 27.18), VIX 25.643 (25.64),
+VIX3M 24.604 (24.60), VIX6M 24.705 (24.70), VIX1Y 24.302 (24.30). Parity-implied VIX
+futures are within 0.07 of all nine monthly settlements. The VIX option strip prices
+sqrt E[VIX_T^2] at 25.1 to 27.5 and the SPX strip at 23.1 to 27.6; through June the
+VIX options are higher even at their bids, by 0.3 to 3 points.
+
+Design notes and things that went wrong:
+
+- Subtracting two aware datetimes that share a tzinfo object is wall-clock arithmetic in
+  Python, not elapsed time. The first version of `Expiry.minutes` was an hour short
+  across the 1 November DST change; a test caught it and the subtraction now goes
+  through UTC.
+- The first universe for VIX6M and VIX1Y was the VIX one, and both came out about 0.7
+  low. The cause was end-of-month SPXW expiries, listed on 3,200 to 9,800 strikes when
+  the monthly SPX goes from 800 to 12,000, so the truncated strip loses about a vol point
+  of variance. Monthly SPX only reproduces VIX6M and the March quarterly cycle reproduces
+  VIX1Y. The VIX6M rule is inferred from the match, not from a Cboe document.
+- The same thin strips made W(T) non-monotone, so `forward_vix2` uses the monthly SPX
+  curve. It still has noisy long-dated forwards: the July window comes out at 27.58
+  because the July and August strips disagree.
+- Rates come from the Treasury bill curve already in `rates.py`, not Cboe's bounded cubic
+  spline on CMT yields. On this day the difference does not show at two decimals.
+- CFE's settlement CSV repeats the monthly price on every weekly VX row, so only the
+  monthly contracts are parsed.
+- `second_moment_band` swaps bids or asks into the strip chosen from mids. It is a
+  bound on the replication cost, not a re-run of strike selection on the other side.
+
+Next: the joint SPX/VIX fit starting from these moments (where Heston, rough Bergomi and
+two-factor Bergomi put E[VIX_T^2] and the VIX smile against this day's quotes), the
+quintic OU model, Cboe's bounded CMT spline for the rates, and a VIX history rebuilt
+from saved SPX snapshots.
