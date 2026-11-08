@@ -93,7 +93,7 @@ def volterra_cov(K: Callable[[np.ndarray], np.ndarray], T: float, lag: ArrayLike
 
 
 def gaussian(
-    C: np.ndarray, n_gh: int = 64, n_qmc: int = 2**14, seed: int = 0, tol: float = 1e-12
+    C: np.ndarray, n_gh: int = 256, n_qmc: int = 2**14, seed: int = 0, tol: float = 1e-12
 ) -> tuple[np.ndarray, np.ndarray]:
     lam, Q = np.linalg.eigh(C)
     keep = lam > tol * lam.max()
