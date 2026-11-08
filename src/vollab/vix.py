@@ -1,11 +1,12 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date, datetime, time, timezone
 
 import numpy as np
 
-from vollab.chains import NEW_YORK
+from vollab.chains import NEW_YORK, parse_occ
 
 MINUTES_PER_YEAR = 365 * 1440
 AM_SETTLE = time(9, 30)
@@ -124,3 +125,105 @@ class Expiry:
 
     def minutes(self, now: datetime) -> int:
         return int((self.settle.astimezone(timezone.utc) - now).total_seconds() // 60)
+
+
+def strips(payload: dict) -> dict[Expiry, Strip]:
+    rows: dict[Expiry, dict[float, list[float]]] = {}
+    for r in payload["data"]["options"]:
+        root, day, is_call, K = parse_occ(r["option"])
+        quotes = rows.setdefault(Expiry(root, day), {}).setdefault(K, [np.nan] * 4)
+        j = 0 if is_call else 2
+        quotes[j : j + 2] = [r["bid"], r["ask"]]
+    out = {}
+    for e, by_strike in rows.items():
+        K = np.array(sorted(by_strike))
+        q = np.array([by_strike[k] for k in K], dtype=float)
+        out[e] = Strip(K, q[:, 0], q[:, 1], q[:, 2], q[:, 3])
+    return out
+
+
+def _by_settle(expiries):
+    return sorted(expiries, key=lambda e: e.settle)
+
+
+def weekly(expiries) -> list[Expiry]:
+    standard = {e.day for e in expiries if e.root == "SPX"}
+    last_in_week: dict[tuple[int, int], date] = {}
+    for e in expiries:
+        if e.root == "SPXW":
+            week = e.day.isocalendar()[:2]
+            last_in_week[week] = max(last_in_week.get(week, e.day), e.day)
+    fridays = set(last_in_week.values()) - standard
+    return _by_settle(
+        e for e in expiries if e.root == "SPX" or (e.root == "SPXW" and e.day in fridays)
+    )
+
+
+def monthly(expiries) -> list[Expiry]:
+    return _by_settle(e for e in expiries if e.root == "SPX")
+
+
+def quarterly(expiries) -> list[Expiry]:
+    return _by_settle(e for e in expiries if e.root == "SPX" and e.day.month % 3 == 0)
+
+
+INDICES = {
+    "VIX9D": (9, weekly),
+    "VIX": (30, weekly),
+    "VIX3M": (93, weekly),
+    "VIX6M": (184, monthly),
+    "VIX1Y": (365, quarterly),
+}
+
+
+def bracket(expiries: list[Expiry], now: datetime, days: int) -> tuple[Expiry, Expiry]:
+    live = [e for e in expiries if e.minutes(now) > 0]
+    near = [e for e in live if (e.day - now.astimezone(NEW_YORK).date()).days <= days]
+    i = live.index(near[-1]) if near else 0
+    if i + 1 >= len(live):
+        raise ValueError(f"no expiry after the near term for a {days} day index")
+    return live[i], live[i + 1]
+
+
+@dataclass(frozen=True, eq=False)
+class VolIndex:
+    value: float
+    near: Term
+    next: Term
+    expiries: tuple[Expiry, Expiry]
+
+
+def _term_at(strips, e, now, rate):
+    n = e.minutes(now)
+    return term(strips[e], n, float(rate(n / MINUTES_PER_YEAR)))
+
+
+def vol_index(
+    strips: dict[Expiry, Strip],
+    now: datetime,
+    rate: Callable[[float], float],
+    name: str = "VIX",
+) -> VolIndex:
+    days, universe = INDICES[name]
+    e1, e2 = bracket(universe(list(strips)), now, days)
+    near, nxt = _term_at(strips, e1, now, rate), _term_at(strips, e2, now, rate)
+    return VolIndex(constant_maturity(near, nxt, days * 1440), near, nxt, (e1, e2))
+
+
+def total_variance(
+    strips: dict[Expiry, Strip],
+    now: datetime,
+    rate: Callable[[float], float],
+    universe: Callable[[list[Expiry]], list[Expiry]] = weekly,
+) -> tuple[np.ndarray, np.ndarray]:
+    minutes, W = [], []
+    for e in universe(list(strips)):
+        if e.minutes(now) <= 0:
+            continue
+        try:
+            t = _term_at(strips, e, now, rate)
+        except ValueError:
+            continue
+        minutes.append(t.minutes)
+        W.append(t.T * t.variance)
+    return np.array(minutes), np.array(W)

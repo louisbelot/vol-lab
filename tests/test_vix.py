@@ -1,4 +1,5 @@
 import csv
+import json
 from datetime import date, datetime
 from pathlib import Path
 
@@ -141,3 +142,63 @@ def test_expiry_settlement_times():
 def test_minutes_across_dst():
     now = datetime(2026, 10, 30, 16, 0, tzinfo=NEW_YORK)
     assert vix.Expiry("SPXW", date(2026, 11, 6)).minutes(now) == 7 * 1440 + 60
+
+
+def test_universes():
+    days = {
+        ("SPXW", date(2026, 11, 9)),
+        ("SPXW", date(2026, 11, 13)),
+        ("SPX", date(2026, 11, 20)),
+        ("SPXW", date(2026, 11, 20)),
+        ("SPXW", date(2026, 11, 25)),
+        ("SPXW", date(2026, 11, 26)),
+        ("SPX", date(2026, 12, 18)),
+        ("SPX", date(2027, 1, 15)),
+        ("SPX", date(2027, 3, 19)),
+    }
+    es = [vix.Expiry(root, d) for root, d in days]
+    assert [(e.root, e.day.day) for e in vix.weekly(es)][:3] == [
+        ("SPXW", 13),
+        ("SPX", 20),
+        ("SPXW", 26),
+    ]
+    assert len(vix.weekly(es)) == 6
+    assert [e.day.month for e in vix.monthly(es)] == [11, 12, 1, 3]
+    assert [e.day for e in vix.quarterly(es)] == [date(2026, 12, 18), date(2027, 3, 19)]
+
+
+def test_bracket():
+    now = datetime(2026, 11, 6, 16, 15, tzinfo=NEW_YORK)
+    es = [vix.Expiry("SPXW", date(2026, 12, d)) for d in (4, 6, 11)]
+    assert vix.bracket(es, now, 30) == (es[1], es[2])
+    assert vix.bracket(es, now, 9) == (es[0], es[1])
+    with pytest.raises(ValueError):
+        vix.bracket(es, now, 40)
+
+
+def test_strips_parse_both_sides():
+    p = json.loads((DATA / "spx_20261106.json").read_text())
+    s = vix.strips(p)
+    assert set(s) == {
+        vix.Expiry("SPXW", date(2026, 12, 4)),
+        vix.Expiry("SPXW", date(2026, 12, 11)),
+        vix.Expiry("SPX", date(2026, 12, 18)),
+    }
+    dec4 = s[vix.Expiry("SPXW", date(2026, 12, 4))]
+    assert np.all(np.diff(dec4.K) > 0)
+    assert np.all(dec4.call_ask >= dec4.call_bid)
+
+
+def test_vix_on_the_6_november_2026_close():
+    s = vix.strips(json.loads((DATA / "spx_20261106.json").read_text()))
+    now = datetime(2026, 11, 6, 16, 15, tzinfo=NEW_YORK)
+    v = vix.vol_index(s, now, lambda T: 0.0395)
+    assert [e.day for e in v.expiries] == [date(2026, 12, 4), date(2026, 12, 11)]
+    assert v.value == pytest.approx(25.64, abs=0.01)
+
+
+def test_total_variance_skips_expired_and_sorts():
+    s = vix.strips(json.loads((DATA / "spx_20261106.json").read_text()))
+    now = datetime(2026, 12, 7, 10, 0, tzinfo=NEW_YORK)
+    m, W = vix.total_variance(s, now, lambda T: 0.0395)
+    assert len(m) == 2 and np.all(np.diff(m) > 0) and np.all(W > 0)
