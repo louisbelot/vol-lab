@@ -95,8 +95,11 @@ def ou_vix(K, T, z):
     a = np.linspace(0.0, vm.WINDOW, 4001)
     load = exp_cov(K, T, a, 0.0) / s
     var = exp_cov(K, T, a, a)
-    f = 0.04 * np.exp(z[:, None] * load - 0.5 * var)
-    return np.sqrt(trapezoid(f, a, axis=1) / vm.WINDOW)
+    out = []
+    for zc in np.array_split(z, len(z) // 10_000 + 1):
+        f = 0.04 * np.exp(zc[:, None] * load - 0.5 * var)
+        out.append(np.sqrt(trapezoid(f, a, axis=1) / vm.WINDOW))
+    return np.concatenate(out)
 
 
 def test_one_factor_law_matches_an_exact_ou_sample():
