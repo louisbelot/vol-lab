@@ -1,0 +1,77 @@
+from dataclasses import replace
+
+import numpy as np
+import pytest
+
+from vollab import joint, surface, varswap, vixopt
+from vollab import quintic as qn
+from vollab import vixmodel as vm
+
+CURVE = varswap.ForwardVariance(np.array([0.05, 0.12, 0.3]), np.array([0.003, 0.0072, 0.0162]))
+TRUE = qn.Quintic(CURVE, -0.75, 0.08, (0.8, 1.0, 0.1, 0.3))
+MC = dict(n_paths=4_000, steps_per_year=500.0, seed=7)
+
+
+def market(m, T_spx=(0.08,), T_vix=(0.05,)):
+    x = np.linspace(0.9, 1.06, 9)
+    n, steps, seed = MC.values()
+    day = np.datetime64("2027-01-01")
+    spx = [
+        surface.Smile(day, T, 100.0, 1.0, 100 * x, r.iv, r.iv - 0.005, r.iv + 0.005, x, x)
+        for T, r in zip(T_spx, qn.smiles(m, [x] * len(T_spx), T_spx, n, steps, seed), strict=True)
+    ]
+    vix = []
+    for T in T_vix:
+        law = vm.quintic(m, T)
+        F = 100 * law.future
+        K = F * np.linspace(0.85, 2.0, 12)
+        iv = law.smile(K / 100, T)
+        vix.append(vixopt.Smile(None, T, 0.04, F, K, K < F, iv - 0.05, iv, iv + 0.05))
+    return spx, vix
+
+
+def test_joint_fit_recovers_a_model_on_common_random_numbers():
+    spx, vix = market(TRUE)
+    start = replace(TRUE, rho=-0.6, H=0.0, alpha=(0.6, 1.0, 0.2, 0.2))
+    fit = joint.fit_quintic(spx, vix, CURVE, start, free_curve=False, band=(0.0, 3.0), **MC)
+    m = fit.model
+    assert fit.cost < 1e-10
+    assert m.rho == pytest.approx(TRUE.rho, abs=1e-3)
+    assert m.H == pytest.approx(TRUE.H, abs=1e-3)
+    assert m.alpha == pytest.approx(TRUE.alpha, abs=2e-3)
+    assert fit.factors.size == 0
+
+
+def test_free_curve_moves_only_the_knots_in_play():
+    assert joint.free_knots(CURVE, 0.04) == 1
+    assert joint.free_knots(CURVE, 0.05 + 1e-9) == 2
+    assert joint.free_knots(CURVE, 5.0) == 3
+
+
+def test_vix_fit_reports_points():
+    _, (vix,) = market(TRUE)
+    f = joint.vix_fit(TRUE, vix)
+    assert f.future == pytest.approx(vix.F, rel=1e-12)
+    assert f.iv == pytest.approx(vix.mid, rel=1e-10)
+    assert joint.rmse(f.iv, vix.mid) < 1e-8
+
+
+def test_joint_fit_recovers_the_curve():
+    true = replace(TRUE, xi=CURVE.scaled([1.15, 0.9]))
+    spx, vix = market(true, (0.04, 0.1), (0.02, 0.06))
+    fit = joint.fit_quintic(spx, vix, CURVE, TRUE, band=(0.0, 3.0), **MC)
+    assert fit.cost < 1e-10
+    assert fit.factors[:2] == pytest.approx([1.15, 0.9], rel=1e-3)
+    assert fit.model.H == pytest.approx(true.H, abs=1e-3)
+
+
+def test_eps_only_matters_through_the_decay():
+    a = TRUE
+    eps = 1 / 30
+    b = replace(a, eps=eps, H=0.5 - a.decay * eps)
+    s = eps ** (b.H - 0.5) / a.eps ** (a.H - 0.5)
+    a0, a1, a3, a5 = a.alpha
+    b = replace(b, alpha=(a0, a1 / s, a3 / s**3, a5 / s**5))
+    assert vm.quintic(b, 0.05).vix == pytest.approx(vm.quintic(a, 0.05).vix, rel=1e-12)
+    (pa,), (pb,) = (qn.terminals(m, [0.08], 2_000, seed=3) for m in (a, b))
+    assert pb.qv == pytest.approx(pa.qv, rel=1e-10)

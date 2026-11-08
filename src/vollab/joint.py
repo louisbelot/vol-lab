@@ -1,0 +1,99 @@
+from __future__ import annotations
+
+from typing import NamedTuple
+
+import numpy as np
+from scipy.optimize import least_squares
+
+from vollab import quintic as qn
+from vollab import vixmodel as vm
+from vollab.core import Backend
+from vollab.rbergomi import quotes
+from vollab.surface import Smile
+from vollab.varswap import ForwardVariance
+from vollab.vixopt import Smile as VixSmile
+
+LO = [-0.999, -1.5, 1e-3, 0.0, 0.0]
+HI = [0.0, 0.45, 5.0, 5.0, 5.0]
+CURVE = 1.0
+
+
+class VixFit(NamedTuple):
+    T: float
+    future: float
+    K: np.ndarray
+    iv: np.ndarray
+
+
+class JointFit(NamedTuple):
+    model: qn.Quintic
+    factors: np.ndarray
+    cost: float
+    evals: int
+
+
+def vix_band(s: VixSmile, band: tuple[float, float]) -> np.ndarray:
+    x = s.K / s.F
+    return (x >= band[0]) & (x <= band[1])
+
+
+def vix_fit(m, s: VixSmile, band: tuple[float, float] = (0.0, np.inf), **kw) -> VixFit:
+    ok = vix_band(s, band)
+    law = vm.law(m, s.T, **kw)
+    K = s.K[ok]
+    return VixFit(s.T, 100.0 * law.future, K, law.smile(K / 100.0, s.T))
+
+
+def rmse(model: np.ndarray, mid: np.ndarray) -> float:
+    return float(100.0 * np.sqrt(np.nanmean((model - mid) ** 2)))
+
+
+def free_knots(xi: ForwardVariance, horizon: float) -> int:
+    return min(int(np.searchsorted(xi.T, horizon)) + 1, len(xi.T))
+
+
+def fit_quintic(
+    spx: list[Smile],
+    vix: list[VixSmile],
+    xi: ForwardVariance,
+    start: qn.Quintic,
+    free_curve: bool = True,
+    delta: tuple[float, float] = (0.05, 0.95),
+    band: tuple[float, float] = (0.8, 2.5),
+    future_weight: float = 1.0,
+    n_paths: int = 20_000,
+    steps_per_year: float = 1500.0,
+    seed: int = 0,
+    backend: Backend = "numpy",
+) -> JointFit:
+    data = sorted(quotes(spx, delta), key=lambda d: d[1])
+    T = [d[1] for d in data]
+    picked = []
+    for s in vix:
+        ok = vix_band(s, band)
+        wt = 1.0 / (s.ask[ok] - s.bid[ok])
+        picked.append((s, ok, np.sqrt(wt / wt.sum())))
+    horizon = max(T[-1], max(s.T for s in vix) + vm.WINDOW)
+    n_free = free_knots(xi, horizon) if free_curve else 0
+
+    def model(x):
+        rho, H, a0, a3, a5 = (float(v) for v in x[:5])
+        return qn.Quintic(xi.scaled(np.exp(x[5:])), rho, H, (a0, 1.0, a3, a5), start.eps)
+
+    def residuals(x):
+        m = model(x)
+        K = [d[0] for d in data]
+        sim = qn.smiles(m, K, T, n_paths, steps_per_year, seed, backend=backend)
+        out = [sc * (np.nan_to_num(r.iv) - iv) for r, (_, _, iv, sc) in zip(sim, data, strict=True)]
+        for s, ok, sc in picked:
+            law = vm.quintic(m, s.T)
+            iv = np.nan_to_num(law.smile(s.K[ok] / 100.0, s.T))
+            out.append(sc * (iv - s.mid[ok]))
+            out.append([future_weight * (100.0 * law.future / s.F - 1.0)])
+        return np.concatenate(out)
+
+    a0, a1, a3, a5 = start.alpha
+    lo, hi = np.r_[LO, [-CURVE] * n_free], np.r_[HI, [CURVE] * n_free]
+    x0 = np.clip(np.r_[start.rho, start.H, a0 / a1, a3 / a1, a5 / a1, np.zeros(n_free)], lo, hi)
+    res = least_squares(residuals, x0, bounds=(lo, hi), x_scale="jac", diff_step=1e-4)
+    return JointFit(model(res.x), np.exp(res.x[5:]), float(res.cost), int(res.nfev))
