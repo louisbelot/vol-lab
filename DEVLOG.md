@@ -1376,3 +1376,71 @@ Design notes and things that went wrong:
 Next: a parametric xi so the fit has 7 parameters instead of 12, the Gatheral-Radoicic
 rational approximation of h for speed, an L1-optimal kernel against the L2 one, and the
 fitted three-factor lift as the pricer inside the calibration.
+
+## 2026-11-09: Adjoint Greeks for the Heston QE simulator
+
+Built:
+
+- `cpp/include/vl/aad.hpp`: a reverse-mode tape. Nodes hold two parent indices and two
+  local partials; node 0 is a sink that constants point at, so constant subexpressions
+  record nothing. One tape per thread, rewound to a mark after every path.
+- `cpp/include/vl/dual.hpp`: forward mode with N tangents.
+- `cpp/include/vl/qe.hpp`: the QE step as a template on the number type, with theta passed
+  per step and the variance update split from the log-price step. `mc.cpp` uses it; the
+  paths are bit-identical to before (checked on all four martingale and antithetic
+  combinations).
+- `cpp/src/greeks.cpp`: call prices and the gradient in F, v0, kappa, xi, rho and every
+  theta bucket, by tape, by duals (8 tangents a sweep) or by central bumps on common random
+  numbers, with either the plain pathwise payoff or the conditional (mixed) one. Partial
+  sums are kept per 1024-path block and added in order, so results do not depend on the
+  thread count. C ABI version 4.
+- `heston.HestonTerm`: Heston with piecewise-constant theta, priced by COS through
+  C = kappa sum theta_j (J(T - t_j) - J(T - t_(j+1))).
+- `heston_mc.greeks`, `examples/aad_greeks.py` and `docs/aad_greeks.png`.
+
+Checks:
+
+- Tape gradients of a test function against the analytic gradient to 1e-13; a reused
+  variable accumulates; rewinding replays the same gradient; constants leave no nodes.
+- One QE step: tape and duals agree to 1e-12, and both match central differences to 1e-6,
+  in both branches, with and without the martingale correction.
+- Engine: price mode reproduces `heston_qe` payoffs exactly; tape equals duals to 1e-11;
+  tape equals bumps where no path switches branch (xi = 0.25); with K = 0, E[S_T] = F gives
+  Greeks of 1 and 0 within 4 standard errors; four equal buckets sum to the flat Greek to
+  1e-10; one thread and eight threads give identical bits.
+- `HestonTerm` against a direct Riccati ODE solve to 1e-9, and against `Heston` for flat
+  theta to 1e-12.
+- Every Greek of an ATM call with four buckets within 1.5 standard errors of central
+  differences of the COS price at a million paths (mixed); the pathwise estimator within
+  2.2.
+- 64 C++ tests (18 new), 866 Python tests (10 new), ruff clean.
+
+Results (README has the tables and chart): the tape costs about 8 pricings for 6 to 69
+inputs, forward mode is cheaper up to about 13 inputs, and bumps reach 102 pricings at 69.
+The pathwise QE Greek has infinite variance (the v0 standard error at a million paths was
+4.3, larger than at 200,000), and conditioning on the variance path cuts the standard
+errors by 1.7 to 24 times.
+
+Design notes and things that went wrong:
+
+- The first version's AD types computed x / y as x * (1 / y), which differs from the double
+  code by an ulp, so the tape's value of S_T was not the simulator's. Division now divides.
+- The first bump test failed by 1.2 to 10 on means of 0 to 3. I suspected the tape, but the
+  martingale test passed for the tape and not for the bumps: with h = 1e-5 a handful of
+  paths switch QE branch and each adds jump / 2h. The bump test now runs where no path
+  switches, and the effect is the right panel of the chart.
+- The pathwise estimator's standard errors moved by 30x across seeds. Tracing it: after the
+  exponential branch sets v = 0, the next step's sqrt(K3 (v + v')) has derivative
+  ~ 1 / sqrt(v'), and v' is linear in the uniform near the atom, so the second moment
+  diverges like the log. Conditioning on the variance path removes the square root from
+  every step; the mixed estimator's errors still move by 4x across seeds, so something
+  heavy-tailed remains, probably the product of step Jacobians.
+- Moving the TLS out of the hot path did nothing (MinGW emulates thread_local, which I
+  suspected first). Recording is 4.6 pricings and the sweep 3.4.
+- The Python Greeks need the C++ core; there is no numpy fallback, and the tests skip
+  without it like the other core-only functions.
+
+Next: expression templates for the tape (Savine) to bring the 8x down, a local
+preaccumulation of each QE step into a single node, and differential machine learning on
+these pathwise labels: a network fitted to payoffs and their tape gradients (Huge and
+Savine 2020). After that the deep hedging comparison against Leland and Whalley-Wilmott.
