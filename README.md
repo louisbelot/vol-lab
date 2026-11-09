@@ -47,7 +47,9 @@ needs four factors where the geometric partition needs 160), and on a fitted for
 variance curve with Merton jumps it fits the SPY short end better than Bates. The Heston QE
 simulator, the Asian and barrier path generators, the rough Bergomi simulator and the PDE
 solver also have a C++20 core, loaded through a small C ABI with ctypes, with numpy as the
-fallback.
+fallback. The core differentiates the QE simulator three ways (a reverse-mode tape, forward
+dual numbers and bumps) on a Heston with a term structure of theta, and a conditional
+estimator fixes the heavy tails of pathwise QE Greeks.
 
 ![SPY smiles](docs/spy_smile.png)
 
@@ -324,6 +326,16 @@ spx = vix.strips(json.loads(chains.snapshots("_SPX")[-1].read_text()))
 v = vix.vol_index(spx, close, rate=curve, name="VIX")  # 25.643 on the 2026-11-06 close
 v.near.F, v.near.K0, v.expiries  # forward, the strike below it, Dec 4 and Dec 11 SPXW
 vixopt.second_moment(t)  # E[VIX_T^2] from a VIX option strip, t = vix.term(...)
+
+from vollab.heston import HestonTerm
+
+h = Heston(v0=0.04, kappa=1.5, theta=0.04, xi=0.9, rho=-0.7)
+term = HestonTerm.buckets(h, [0.03, 0.05, 0.04, 0.06], T=1.0)  # theta per quarter
+term.price(100.0, [90.0, 100.0, 110.0], 1.0)  # array([13.3488, 6.1109, 1.7219]), exact CF
+g = heston_mc.greeks(term, 100.0, [90.0, 100.0, 110.0], 1.0, n_steps=64, n_paths=200_000,
+                     mixed=True, seed=1)  # adjoint Greeks of every input, all strikes
+g.names  # ('F', 'v0', 'kappa', 'xi', 'rho', 'theta1', 'theta2', 'theta3', 'theta4')
+g.grad[1]  # ATM: [0.677, 43.616, 0.736, -2.22, 1.225, 16.181, 15.46, 13.337, 6.56]
 ```
 
 `python examples/spy_smile.py`, `python examples/convergence.py`,
@@ -338,6 +350,8 @@ optional cached snapshot path and runs 10 to 20 minutes, mostly calibration),
 `python examples/spy_vannavolga.py` and `python examples/vega_hedging.py` (three minutes,
 most of it marking four options on 2,000 paths at 253 dates) redraw the charts,
 and `python examples/rbergomi_turbo.py` prints the estimator comparison below.
+`python examples/aad_greeks.py` needs the C++ core, prints the Greek tables below and
+draws `docs/aad_greeks.png` in about a minute.
 `python examples/vix_term.py` needs cached `_SPX` and `_VIX` snapshots
 (`chains.fetch_cboe("_SPX")`), downloads the five index closes and the day's VX
 settlements, prints the tables below and draws `docs/vix_term.png`.
@@ -1932,6 +1946,94 @@ barely see in strikes down to 5 delta), and on 21 October the jump size spread i
 floor of 0.01. Without jumps H ranges from 0.24
 to 0.47. The surface pins down the combination of roughness, mean reversion and jumps
 much better than any one of them.
+
+### Adjoint Greeks for the QE simulator
+
+`cpp/include/vl/aad.hpp` is a small reverse-mode tape. Every arithmetic operation on an
+`aad::Number` appends one node holding at most two parent indices and the two local
+partials, and the backward sweep walks the tape once from the output, adding
+`partial * adjoint` into each parent. Node 0 is a sink: constants carry index 0, so
+anything that touches only constants records nothing and adjoints sent to it are thrown
+away. Each thread has its own tape. Per Monte Carlo block the inputs and the QE step
+constants are recorded once, the tape position is marked, and every path rewinds to the
+mark, so the tape never grows past one path. `dual.hpp` is forward mode with N tangents per
+number.
+
+The QE step (`qe.hpp`) is a template on the number type, so the plain simulator, the tape
+and the duals all run the same code. The refactored double version gives bit-identical
+paths to the old one. Theta is passed to each step, which turns the model into Heston with
+a piecewise-constant mean-reversion level. Only the C term of the characteristic function
+depends on theta, and since C(T) = kappa int theta(s) D(T - s) ds, a piecewise theta gives
+C = kappa sum_j theta_j (J(T - t_j) - J(T - t_(j+1))) with J the theta-free Heston integral of
+D. `HestonTerm` prices with that, checked against a direct ODE solve of the Riccati system
+to 1e-9.
+
+The Greeks of an ATM call with four quarterly theta buckets, 64 steps and a million paths,
+against central differences of the COS price:
+
+| input | COS | pathwise AAD (se) | mixed AAD (se) |
+|---|---|---|---|
+| F | 0.6762 | 0.6764 (0.0005) | 0.6763 (0.0003) |
+| v0 | 44.0560 | 48.5376 (4.2612) | 43.8271 (0.1765) |
+| kappa | 0.7362 | 0.7604 (0.0200) | 0.7383 (0.0035) |
+| xi | -2.2690 | -2.8042 (0.4752) | -2.2555 (0.0241) |
+| rho | 1.2352 | 1.2113 (0.0192) | 1.2363 (0.0087) |
+| theta1 | 16.3023 | 17.5932 (1.3972) | 16.3005 (0.0841) |
+| theta2 | 15.4893 | 15.5133 (0.2121) | 15.5014 (0.0618) |
+| theta3 | 13.3487 | 13.6481 (0.2059) | 13.3909 (0.0631) |
+| theta4 | 6.5042 | 6.6258 (0.0562) | 6.5403 (0.0252) |
+
+The pathwise column is right on average but its errors are wild: the v0 standard error at
+a million paths (4.26) is larger than at 200,000 paths (0.89), and over six seeds at
+200,000 paths it ranged from 0.73 to 21.1. Chan, Joshi and Zhu (First and second order
+Greeks in the Heston model) saw the same fat tails in QE sensitivities. The cause is in the log-price step. When the exponential branch
+puts v at exactly zero and the next draw lands just above the atom, the term
+sqrt(K3 (v + v')) Z has derivative proportional to 1 / sqrt(v'), and v' is close to linear
+in the uniform near the atom, so the squared derivative integrates like 1 / u: the
+per-path Greek has infinite variance.
+
+The fix is to condition on the variance path. QE draws Z independently of the variance
+uniforms, so given the variance path log S_T is Gaussian with mean sum(K0 + K1 v + K2 v')
+and variance W = sum K3 (v + v'), and the call is a Black-Scholes price in those two
+numbers (Willard's mixing estimator, the same idea as `vl_mixed_otm` for rough Bergomi).
+The tape then differentiates two smooth outputs and the payoff is chained on afterwards,
+with one backward sweep for each of the two whatever the number of strikes. That is the
+mixed column: every Greek within 1.5 standard errors of COS and standard errors 1.7 to
+24 times smaller. It is not fully tamed either: over the same six seeds its v0 standard error
+ranged from 0.16 to 0.69.
+
+![AAD cost and bump noise](docs/aad_greeks.png)
+
+Cost, single thread, 20,000 paths of 64 steps, relative to pricing alone (about 43 ms):
+
+| inputs | adjoint | forward | central bumps | adjoint, mixed |
+|---|---|---|---|---|
+| 6 | 6.5 | 3.1 | 7.7 | 7.9 |
+| 9 | 8.7 | 8.2 | 14.8 | 10.7 |
+| 21 | 8.1 | 11.2 | 30.5 | 10.5 |
+| 69 | 7.9 | 33.4 | 101.8 | 10.0 |
+
+The adjoint costs about 8 pricings however many inputs there are; forward mode and bumps
+grow linearly, and forward mode wins up to about 13 inputs (two sweeps of 8 tangents). Of the 8, recording the
+tape is 4.6 and the backward sweep 3.4: each QE step records a few dozen 24-byte nodes.
+Hoisting the step-invariant expressions out of the loop took it from 8.5 to 8.0. Savine's
+book cuts this overhead with expression templates, which is what this tape needs next.
+
+The right panel is the other reason not to bump QE. With common random numbers, a bump
+that moves a path across the psi_c switch between the quadratic and exponential branches
+moves S_T by a finite amount, and that path contributes jump / 2h to the estimate. The
+chance of a switch is proportional to h, so the variance grows like 1 / h: at xi = 0.9 the
+pathwise bump goes from 0.25 at h = 1e-2 to 5.9 at h = 1e-6, and conditioning does not help
+because the switch is in the variance path. At xi = 0.25, where paths stay in the quadratic
+branch, the bump and the tape agree to three decimals for h from 1e-6 to 1e-4.
+
+Checks: the tape and the duals agree to 1e-11 on every Greek and strike (they run the same
+template, but along opposite directions); a single QE step's tape gradient matches central
+differences to 1e-6 in both branches, with and without the martingale correction; with K = 0
+the payoff is S_T itself, so E[S_T] = F gives a Greek of 1 for F and 0 for every other input,
+and both estimators pass that within 4 standard errors at 100,000 to 200,000 paths; four
+equal theta buckets give Greeks that sum to the flat-theta Greek to 1e-10; results do not
+depend on the thread count, since partial sums are kept per block and added in order.
 
 ## Data
 
