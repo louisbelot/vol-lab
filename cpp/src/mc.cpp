@@ -8,6 +8,7 @@
 
 #include "vl/normal.hpp"
 #include "vl/paths.hpp"
+#include "vl/qe.hpp"
 #include "vl/ziggurat.hpp"
 
 namespace vl {
@@ -18,59 +19,6 @@ std::size_t base_paths(std::size_t n_out, bool antithetic) {
         throw std::invalid_argument("antithetic output needs an even number of paths");
     return antithetic ? n_out / 2 : n_out;
 }
-
-class QEStep {
-public:
-    QEStep(const Heston& h, double dt, double psi_c, bool martingale)
-        : theta_(h.theta),
-          e_(std::exp(-h.kappa * dt)),
-          a_(-std::expm1(-h.kappa * dt)),
-          s2_(h.xi * h.xi / h.kappa * a_),
-          psi_c_(psi_c),
-          martingale_(martingale) {
-        const double c = 0.5 * dt * (h.kappa * h.rho / h.xi - 0.5);
-        K1_ = c - h.rho / h.xi;
-        K2_ = c + h.rho / h.xi;
-        K3_ = 0.5 * dt * (1.0 - h.rho * h.rho);
-        A_ = K2_ + 0.5 * K3_;
-        K0_ = -h.rho * h.kappa * h.theta / h.xi * dt;
-    }
-
-    bool operator()(double& x, double& v, double u, double z) const noexcept {
-        const double m = theta_ + (v - theta_) * e_;
-        const double psi = s2_ * (v * e_ + 0.5 * theta_ * a_) / (m * m);
-        double vn, log_mgf = 0.0;
-        if (psi <= psi_c_) {
-            const double t = 2.0 / psi;
-            const double b2 = t - 1.0 + std::sqrt(t * (t - 1.0));
-            const double a = m / (1.0 + b2);
-            const double w = std::sqrt(b2) + ndtri(u);
-            vn = a * w * w;
-            if (martingale_) {
-                const double q = 1.0 - 2.0 * A_ * a;
-                if (!(q > 0.0)) return false;
-                log_mgf = A_ * b2 * a / q - 0.5 * std::log(q);
-            }
-        } else {
-            const double p = (psi - 1.0) / (psi + 1.0);
-            const double beta = (1.0 - p) / m;
-            vn = u <= p ? 0.0 : std::log((1.0 - p) / (1.0 - u)) / beta;
-            if (martingale_) {
-                if (!(beta > A_)) return false;
-                log_mgf = std::log(p + beta * (1.0 - p) / (beta - A_));
-            }
-        }
-        const double K0 = martingale_ ? -log_mgf - (K1_ + 0.5 * K3_) * v : K0_;
-        x += K0 + K1_ * v + K2_ * vn + std::sqrt(K3_ * (v + vn)) * z;
-        v = vn;
-        return true;
-    }
-
-private:
-    double theta_, e_, a_, s2_, psi_c_;
-    bool martingale_;
-    double K0_, K1_, K2_, K3_, A_;
-};
 
 }
 
@@ -85,7 +33,7 @@ void heston_qe(const Heston& h, double F, double T, const QEOptions& opt, std::u
     if (S.size() != v.size()) throw std::invalid_argument("S and v differ in length");
 
     const std::size_t n = base_paths(S.size(), opt.antithetic);
-    const QEStep step(h, T / opt.n_steps, opt.psi_c, opt.martingale);
+    const QEStep<double> step(h.kappa, h.xi, h.rho, T / opt.n_steps, opt.psi_c, opt.martingale);
     const Ziggurat& normal = ziggurat();
     std::atomic<bool> ok{true};
     for_paths(n, seed, threads, [&](Xoshiro256& g, std::size_t i) {
@@ -93,7 +41,8 @@ void heston_qe(const Heston& h, double F, double T, const QEOptions& opt, std::u
         for (int k = 0; k < opt.n_steps; ++k) {
             const double u = g.uniform();
             const double z = normal(g);
-            if (!step(x, var, u, z) || (opt.antithetic && !step(xa, va, 1.0 - u, -z))) {
+            if (!step(x, var, h.theta, u, z) ||
+                (opt.antithetic && !step(xa, va, h.theta, 1.0 - u, -z))) {
                 ok.store(false, std::memory_order_relaxed);
                 return false;
             }
