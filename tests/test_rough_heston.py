@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 from scipy.special import gamma
 
-from vollab import calib, fourier
+from vollab import calib, fourier, varswap
 from vollab import rough_heston as rh
 from vollab.heston import Heston
 
@@ -151,3 +151,48 @@ def test_lifted_monte_carlo_converges_to_fourier():
     assert errs[0].max() > 0.05
     assert errs[1].max() < 0.04
     assert V.mean() == pytest.approx(m.theta, abs=4 * V.std() / np.sqrt(len(V)))
+
+
+def mean_curve(m, horizon=2.0, n=2000):
+    t = np.linspace(horizon / n, horizon, n)
+    return varswap.ForwardVariance(t, np.array([m.integrated_variance(s) for s in t]))
+
+
+def test_xi_with_the_mean_curve_is_flat_theta():
+    m = rh.RoughHeston(0.02, 1.5, 0.05, 0.3, -0.7, 0.1)
+    fv = mean_curve(m)
+
+    def gap(n):
+        x = rh.RoughHestonXi(fv, m.lam, m.nu, m.rho, m.H, n)
+        return np.abs(cos_fixed(x) - cos_fixed(replace(m, n_steps=n))).max()
+
+    errs = [gap(n) for n in (100, 200, 400)]
+    assert errs[2] < 3e-5
+    assert errs[0] / errs[1] > 2.5 and errs[1] / errs[2] > 2.5
+
+
+def test_xi_at_one_half_with_flat_curve_is_driftless_heston():
+    h = Heston(0.04, 1e-9, 0.04, 0.5, -0.6)
+    fv = varswap.ForwardVariance(np.array([1.0]), np.array([0.04]))
+    errs = [
+        np.abs(cos_fixed(rh.RoughHestonXi(fv, 0.0, 0.5, -0.6, 0.5, n)) - cos_fixed(h)).max()
+        for n in (100, 200, 400)
+    ]
+    assert errs[2] < 2e-6
+    assert errs[0] / errs[1] == pytest.approx(4.0, rel=0.05)
+
+
+def test_xi_first_cumulant_is_the_curve_integral():
+    fv = varswap.ForwardVariance(np.array([0.1, 0.3, 1.0]), np.array([0.003, 0.012, 0.05]))
+    m = rh.RoughHestonXi(fv, 2.0, 0.4, -0.7, 0.1)
+    for T in (0.05, 0.2, 0.7, 1.5):
+        c1 = fourier.cumulants(lambda u, T=T: m.cf(u, T))[0]
+        assert -2 * c1 == pytest.approx(fv.integral(T), rel=1e-9)
+    assert m.cf(np.array(-1j), 0.7) == pytest.approx(1.0, abs=1e-12)
+
+
+def test_xi_put_call_parity():
+    fv = varswap.ForwardVariance(np.array([0.1, 0.3]), np.array([0.003, 0.012]))
+    m = rh.RoughHestonXi(fv, 1.0, 0.5, -0.7, 0.1)
+    call, put = m.price(F, K, 0.25), m.price(F, K, 0.25, kind="put")
+    np.testing.assert_allclose(call - put, F - K, atol=1e-9)

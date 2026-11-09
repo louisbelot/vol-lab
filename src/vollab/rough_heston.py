@@ -8,6 +8,7 @@ from numpy.typing import ArrayLike
 from scipy.special import gamma
 
 from vollab import fourier
+from vollab.varswap import ForwardVariance
 
 
 def riccati_rhs(u, h, lam, nu, rho):
@@ -111,6 +112,43 @@ class RoughHeston:
         L: float = 12.0,
     ) -> np.ndarray:
         return fourier.cos_price(partial(self.cf, T=T), F, K, D, kind, N, L)
+
+
+def cumtrapz(y: np.ndarray, dt: float) -> np.ndarray:
+    out = np.zeros_like(y)
+    out[:, 1:] = np.cumsum(0.5 * dt * (y[:, 1:] + y[:, :-1]), axis=1)
+    return out
+
+
+def interp_rows(y: np.ndarray, t: np.ndarray, dt: float) -> np.ndarray:
+    pos = np.clip(t / dt, 0.0, y.shape[1] - 1)
+    i = np.minimum(pos.astype(int), y.shape[1] - 2)
+    w = pos - i
+    return y[:, i] * (1 - w) + y[:, i + 1] * w
+
+
+@dataclass(frozen=True)
+class RoughHestonXi:
+    xi: ForwardVariance
+    lam: float
+    nu: float
+    rho: float
+    H: float
+    n_steps: int = 200
+
+    alpha = RoughHeston.alpha
+
+    def cf(self, u: ArrayLike, T: float) -> np.ndarray:
+        u = np.asarray(u, dtype=complex)
+        h, f = fractional_adams(u.ravel(), T, self.alpha, self.lam, self.nu, self.rho, self.n_steps)
+        dt = T / self.n_steps
+        C = cumtrapz(f + self.lam * h, dt)
+        edges = np.r_[0.0, self.xi.T[self.xi.T < T], T]
+        xi = self.xi(0.5 * (edges[1:] + edges[:-1]))
+        at = interp_rows(C, T - edges, dt)
+        return np.exp((at[:, :-1] - at[:, 1:]) @ xi).reshape(u.shape)
+
+    price = RoughHeston.price
 
 
 def lift_weights(H: float, n: int) -> tuple[np.ndarray, np.ndarray]:
