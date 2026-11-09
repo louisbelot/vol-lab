@@ -39,7 +39,11 @@ give Black-76 smiles, implied VIX futures and a model-free E[VIX_T^2] to hold ag
 same number read off the SPX strip. The VIX at a future date has an exact law under Heston
 and under every Gaussian Volterra Bergomi model (one and two factors, rough), which shows
 how far SPX-calibrated models miss the VIX smile, and the quintic Ornstein-Uhlenbeck model
-of Abi Jaber, Illand and Li is fitted to both markets at once. The Heston QE
+of Abi Jaber, Illand and Li is fitted to both markets at once. Merton, Kou, variance gamma,
+CGMY and Bates are priced by COS and match Fang and Oosterlee's published values. Rough
+Heston is priced through its fractional Riccati equation with an implicit Adams step, next
+to Abi Jaber's lifted Heston as a Markovian approximation, and these models are fitted to
+the SPY short end. The Heston QE
 simulator, the Asian and barrier path generators, the rough Bergomi simulator and the PDE
 solver also have a C++20 core, loaded through a small C ABI with ctypes, with numpy as the
 fallback.
@@ -198,6 +202,23 @@ p = SABR(alpha=0.2, beta=1.0, rho=-0.5, nu=0.6)
 p.vol(100.0, [80.0, 100.0, 125.0], T=1.0)  # Hagan, or formula="obloj"
 # array([0.24020629, 0.20075   , 0.18069712])
 sabr.calibrate(smiles[0], beta=1.0)  # (rho, nu) by least squares, alpha from the ATM vol
+```
+
+Jump models and rough Heston:
+
+```python
+from vollab import calib, levy
+from vollab import rough_heston as rh
+
+levy.CGMY(C=1.0, G=5.0, M=5.0, Y=1.5).price(100 * np.exp(0.1), 100.0, 1.0, D=np.exp(-0.1))
+# array([49.79090547])   Fang and Oosterlee: 49.790905469
+levy.Merton(sigma=0.15, lam=0.8, mu=-0.12, delta=0.18).price(100.0, [90.0, 100.0, 110.0], 0.5)
+# array([12.68590759,  6.11453273,  2.31105971])
+m = rh.RoughHeston(v0=0.02, lam=0.3, theta=0.02, nu=0.3, rho=-0.7, H=0.1)
+m.price(100.0, [90.0, 100.0, 110.0], 0.5)  # array([11.10482052,  3.24209072,  0.20588954])
+rh.LiftedHeston.from_rough(m, n=20).price(100.0, [90.0, 100.0, 110.0], 0.5)
+# array([11.1061482 ,  3.32734358,  0.22285714])
+calib.fit(lambda x: levy.Bates(*x), x0, (lower, upper), smiles)  # any model with .price
 ```
 
 Arbitrage-free SABR and delta hedging:
@@ -1665,6 +1686,100 @@ the mean reversion (1/2 - H)/eps is identified, which is why the paper fixes eps
 checks that the two parameterizations give identical VIX laws and identical paths.
 
 ![SPX and VIX smiles under four models](docs/spx_vix_joint.png)
+
+### Jumps and rough Heston on the short end
+
+Every model here hands `fourier.cos` a characteristic function of X = ln(F_T / F). For the
+Levy models (`levy.py`) that is exp(T (psi(u) - i u psi(-i))), where psi is the Levy
+exponent and the second term is the martingale correction, so each model only writes psi:
+Merton's normal jumps, Kou's double exponential, variance gamma and CGMY. Bates multiplies
+the Heston characteristic function by the Merton jump factor. `fourier.cos_price` takes the
+COS interval from the first, second and fourth cumulants, which it reads off the Taylor
+coefficients of ln E[e^(zX)] on a small circle (a 64-point FFT), so no model needs its
+cumulants written out.
+
+The checks do not reuse the pricing path: Merton against its Poisson mixture of
+Black-Scholes prices to 1e-10, Kou against 400,000 exact compound-Poisson paths, cumulants
+against the closed forms, Bates against Heston with no jumps and Merton with frozen
+variance, and CGMY (Y = 0.5, 1.5 and 1.98) and variance gamma (T = 0.1 and 1) against Fang
+and Oosterlee's reference prices to 1e-8. Variance gamma at T = 0.1 needed the default
+L = 12; at their L = 10 the truncated tail costs 7.6e-8.
+
+**Rough Heston.** El Euch and Rosenbaum show that the rough Heston characteristic function
+is exp(lam theta I^1 h + v0 I^(1-alpha) h), where alpha = H + 1/2 and h solves the
+fractional Riccati equation D^alpha h = -(u^2 + iu)/2 + (i u rho nu - lam) h + nu^2 h^2 / 2.
+Since h = I^alpha F(h), the second term is just the ordinary integral of F(h), so both
+pieces are trapezoid sums over the grid the solver already has. The usual solver is the
+fractional Adams predictor-corrector of Diethelm, Ford and Freed. Its explicit predictor
+is unstable at the frequencies COS needs: the linearized equation has a rate of order
+nu |u| sqrt(1 - rho^2) and the step enters as dt^alpha, which shrinks slowly when alpha is
+0.6. With 200 steps on T = 1 it returns NaN from u = 150 on, and below that it adds 1e-3
+of noise to an out-of-the-money call (Boyarchenko and Levendorskii make the same point
+about Adams in their 2024 paper). The version here keeps the Adams weights but makes the
+corrector implicit. The equation for h_{k+1} is then a quadratic, solved in closed form
+with the root that stays continuous with h_k, and it is stable at any u.
+
+The checks: at H = 1/2 the scheme is the trapezoid rule and reproduces Heston with errors
+2.8e-5, 6.9e-6 and 1.7e-6 at 100, 200 and 400 steps (order two exactly). E[int V dt],
+read off the first cumulant, matches theta T + (v0 - theta) T E_(alpha,2)(-lam T^alpha)
+with E the Mittag-Leffler function. The short-maturity ATM skew matches the leading-order
+formula rho nu / (2 sqrt v0) T^(H - 1/2) / Gamma(H + 5/2): the ratio of the two is 0.946,
+0.973, 0.988 and 0.994 at T = 1e-3, 1e-4, 1e-5 and 1e-6, so the skew blows up like
+T^(-0.4) where Heston's stays flat at rho xi / (4 sqrt v0). One price takes 63 ms with 512
+COS terms and 200 time steps.
+
+**Lifted Heston.** Abi Jaber's lift writes the kernel t^(alpha-1) / Gamma(alpha) as a sum
+of n exponentials, with weights c_i and speeds x_i from a geometric partition of its
+Laplace measure, and gets an n-factor Markov model. Its Riccati system
+psi_i' = -x_i psi_i + F(sum c_j psi_j) is stiff (x_i reaches 137 at n = 20), so it is
+stepped with the exponential integrator ETD2RK, which is exact on the linear part. One
+factor at speed zero is Heston, and a test checks that to 1.7e-5 with 800 steps. The
+lift has a simulator, the implicit Euler scheme from the paper, and its prices converge to
+the Fourier ones as the step shrinks. With v0 = theta = 0.02, lam = 0.3, nu = 0.3,
+rho = -0.7 and H = 0.1, the largest vol gap to the Adams solution between 1.5 ATM standard
+deviations below the forward and 1 above, in vol points:
+
+| expiry | n = 10 | n = 20 | n = 40 | n = 160 |
+|---|---:|---:|---:|---:|
+| 1 month | 1.04 | 0.55 | 0.30 | 0.11 |
+| 6 months | 0.62 | 0.35 | 0.21 | 0.09 |
+| 2 years | 0.65 | 0.38 | 0.23 | 0.11 |
+
+With the paper's partition (r_n = 1 + 10 n^(-0.9)) the 20-factor kernel is only 85% to
+93% of the true one between 0.01 and 1 year, and the error falls slowly with n.
+
+**Fit to the SPY short end.** `examples/spy_jumps.py` fits Heston, Bates, Kou and rough
+Heston to eight expiries from 9 to 104 days (6 November close), with the same
+spread-weighted vol errors between 5 and 95 delta as the other calibrations:
+
+| days | quotes | Heston | Bates | Kou | rough Heston |
+|---:|---:|---:|---:|---:|---:|
+| 9 | 74 | 0.89 | 0.62 | 3.41 | 0.79 |
+| 13 | 86 | 0.95 | 0.79 | 3.44 | 0.93 |
+| 20 | 66 | 0.54 | 0.27 | 1.16 | 0.50 |
+| 27 | 76 | 0.45 | 0.11 | 0.87 | 0.43 |
+| 34 | 85 | 0.44 | 0.31 | 1.02 | 0.34 |
+| 47 | 75 | 0.31 | 0.22 | 1.76 | 0.25 |
+| 69 | 50 | 0.31 | 0.14 | 2.35 | 0.34 |
+| 104 | 58 | 0.40 | 0.39 | 3.13 | 0.29 |
+
+Bates wins on every expiry but the last. Its jumps are rare and large: 0.21 a year with a
+mean log jump of -0.26 and a standard deviation of 0.27, on top of a Heston part with
+v0 = 0.056, kappa = 20 (at its bound) and rho = -0.78. A start at half a jump a year
+found a worse minimum with 20 tiny jumps a year, so the example runs three starts and keeps
+the cheapest. Kou, with a constant diffusion vol, has nothing to carry the ATM term
+structure and puts all its jumps on the downside (p = 6e-11). Rough Heston chose H = 0.32,
+lam = 3.6 and nu = 1.19 and barely beats Heston: with a flat theta it spends its
+parameters on the ATM level term structure instead of the skew.
+
+The ATM skew (minus the slope of a quadratic fit between 25 and 75 delta) says the same.
+The market's goes from 1.54 at 9 days to 0.52 at 160, a log-log slope of -0.40. Heston
+and rough Heston start at 1.84 and 1.92, about 0.3 too steep through 20 days, and Bates
+starts at 1.535. The 104 day smile shows what none of them does: more than about 30%
+under the forward the market's put wing keeps rising in a straight line, and Heston,
+Bates and rough Heston end 6 to 7 vol points under it at the last quote.
+
+![jumps and rough Heston on SPY](docs/spy_jumps.png)
 
 ## Data
 
