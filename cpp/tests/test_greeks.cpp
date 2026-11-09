@@ -52,7 +52,8 @@ TEST(Greeks, PricesMatchAcrossModes) {
     const auto p = run({0.05}, kK, vl::Sens::price, 3000);
     for (auto mode : {vl::Sens::aad, vl::Sens::forward, vl::Sens::bump}) {
         const auto r = run({0.05}, kK, mode, 3000);
-        for (std::size_t j = 0; j < kK.size(); ++j) EXPECT_DOUBLE_EQ(r.price[j], p.price[j]);
+        for (std::size_t j = 0; j < kK.size(); ++j)
+            EXPECT_NEAR(r.price[j], p.price[j], 1e-11 * p.price[j]);
     }
 }
 

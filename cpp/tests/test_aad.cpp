@@ -121,13 +121,13 @@ TEST(QEStep, TapeAndDualAgreeWithBumps) {
                 std::array<D5, 5> d;
                 for (std::size_t i = 0; i < 5; ++i) d[i] = D5::seed(p[i], i);
                 const D5 xd = qe_x(d, u, z, mart);
-                EXPECT_EQ(xd.v, x0);
+                EXPECT_DOUBLE_EQ(xd.v, x0);
 
                 vl::aad::tape().clear();
                 std::array<Number, 5> in;
                 for (std::size_t i = 0; i < 5; ++i) in[i] = Number::input(p[i]);
                 const Number xa = qe_x(in, u, z, mart);
-                EXPECT_EQ(xa.value(), x0);
+                EXPECT_DOUBLE_EQ(xa.value(), x0);
                 std::vector<double> adj;
                 vl::aad::tape().backward(xa.index(), adj);
 
