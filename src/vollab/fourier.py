@@ -74,6 +74,43 @@ def cos(
     return put if payoff_sign(kind) < 0 else put + D * (F - K)
 
 
+def cos_converged(
+    cf: CharFn,
+    F: float,
+    K: ArrayLike,
+    interval: tuple[float, float],
+    D: float = 1.0,
+    kind: str = "call",
+    tol: float = 1e-11,
+    n_max: int = 65536,
+) -> np.ndarray:
+    prev = cos(cf, F, K, interval, D, kind, 128)
+    n = 256
+    while n <= n_max:
+        cur = cos(cf, F, K, interval, D, kind, n)
+        if np.max(np.abs(cur - prev)) <= tol * F:
+            return cur
+        prev, n = cur, 2 * n
+    raise ValueError(f"COS did not converge with {n_max} terms")
+
+
+def cos_price(
+    cf: CharFn,
+    F: float,
+    K: ArrayLike,
+    D: float = 1.0,
+    kind: str = "call",
+    N: int | None = None,
+    L: float = 12.0,
+    tol: float = 1e-11,
+) -> np.ndarray:
+    c1, c2, _, c4 = cumulants(cf)
+    interval = cos_interval(c1, c2, c4, L)
+    if N is not None:
+        return cos(cf, F, K, interval, D, kind, N)
+    return cos_converged(cf, F, K, interval, D, kind, tol)
+
+
 def put_coefficients(u: np.ndarray, a: float, b: float, F: ArrayLike, K: ArrayLike) -> np.ndarray:
     F, K = np.broadcast_arrays(np.asarray(F, dtype=float), np.asarray(K, dtype=float))
     lo = (np.log(F / K) + a)[..., None]
