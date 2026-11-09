@@ -79,6 +79,49 @@ class Heston:
         return 2.0 * self.kappa * self.theta - self.xi**2
 
 
+@dataclass(frozen=True)
+class HestonTerm:
+    v0: float
+    kappa: float
+    xi: float
+    rho: float
+    theta: tuple[float, ...]
+    knots: tuple[float, ...]
+
+    @classmethod
+    def buckets(cls, h: Heston, theta: ArrayLike, T: float) -> HestonTerm:
+        theta = tuple(float(t) for t in np.atleast_1d(theta))
+        knots = tuple(T * (j + 1) / len(theta) for j in range(len(theta)))
+        return cls(h.v0, h.kappa, h.xi, h.rho, theta, knots)
+
+    def cf(self, u: ArrayLike, T: float) -> np.ndarray:
+        unit = Heston(self.v0, self.kappa, 1.0 / self.kappa, self.xi, self.rho)
+        _, D = unit.cd(u, T)
+        C = np.zeros_like(D)
+        lo = 0.0
+        for j, th in enumerate(self.theta):
+            hi = T if j == len(self.theta) - 1 else min(self.knots[j], T)
+            if hi > lo:
+                C += th * (unit.cd(u, T - lo)[0] - unit.cd(u, T - hi)[0])
+            lo = hi
+        return np.exp(self.kappa * C + D * self.v0)
+
+    def price(
+        self,
+        F: float,
+        K: ArrayLike,
+        T: float,
+        D: float = 1.0,
+        kind: str = "call",
+        L: float = 12.0,
+        tol: float = 1e-11,
+    ) -> np.ndarray:
+        cf = partial(self.cf, T=T)
+        c1, c2, _, c4 = fourier.cumulants(cf)
+        interval = fourier.cos_interval(c1, c2, c4, L)
+        return fourier.cos_converged(cf, F, K, interval, D, kind, tol)
+
+
 class StateGreeks(NamedTuple):
     price: np.ndarray
     delta: np.ndarray

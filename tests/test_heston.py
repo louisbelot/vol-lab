@@ -4,6 +4,7 @@ from functools import partial
 import numpy as np
 import pytest
 import synthetic
+from scipy.integrate import solve_ivp
 from scipy.special import ndtr
 
 from vollab import bs, calib, fourier, heston
@@ -209,3 +210,43 @@ def test_state_greeks_dv_is_positive_and_largest_at_the_money():
     g = heston.state_greeks(SPY, F, 0.04, 100.0, 0.25)
     assert np.all(g.dv > 0)
     assert 90.0 < F[np.argmax(g.dv)] < 110.0
+
+
+def riccati_cf(h, theta, knots, u, T):
+    def rhs(tau, y):
+        D = y[1]
+        th = theta[min(np.searchsorted(knots, T - tau, side="right"), len(theta) - 1)]
+        dD = -0.5 * (u * u + 1j * u) + (1j * u * h.rho * h.xi - h.kappa) * D
+        return [h.kappa * th * D, dD + 0.5 * h.xi**2 * D * D]
+
+    edges = sorted({0.0, T, *(T - k for k in knots if 0.0 < k < T)})
+    y = np.zeros(2, dtype=complex)
+    for a, b in zip(edges[:-1], edges[1:], strict=True):
+        y = solve_ivp(rhs, (a, b), y, rtol=1e-12, atol=1e-14).y[:, -1]
+    return np.exp(y[0] + y[1] * h.v0)
+
+
+TERM = Heston(v0=0.04, kappa=1.5, theta=0.04, xi=0.9, rho=-0.7)
+
+
+def test_term_flat_theta_is_heston():
+    term = heston.HestonTerm.buckets(TERM, [0.04] * 4, 1.0)
+    u = np.array([0.3, 1.0, 5.0, 20.0])
+    np.testing.assert_allclose(term.cf(u, 1.0), TERM.cf(u, 1.0), rtol=1e-12, atol=1e-15)
+    K = np.array([80.0, 100.0, 125.0])
+    np.testing.assert_allclose(term.price(100.0, K, 1.0), TERM.price(100.0, K, 1.0), atol=1e-9)
+
+
+@pytest.mark.parametrize("u", [0.5, 2.0, 7.0])
+def test_term_cf_solves_the_riccati_system(u):
+    theta, knots = (0.02, 0.08, 0.05), (0.25, 0.6, 1.0)
+    term = heston.HestonTerm(TERM.v0, TERM.kappa, TERM.xi, TERM.rho, theta, knots)
+    for T in (0.4, 1.0, 1.7):
+        assert abs(term.cf(u, T) - riccati_cf(TERM, theta, knots, u, T)) < 1e-9
+
+
+def test_term_is_a_martingale_and_keeps_the_last_level():
+    term = heston.HestonTerm(0.04, 1.5, 0.9, -0.7, (0.03, 0.06), (0.5, 1.0))
+    assert abs(term.cf(-1j, 1.3) - 1.0) < 1e-12
+    longer = heston.HestonTerm(0.04, 1.5, 0.9, -0.7, (0.03, 0.06, 0.06), (0.5, 1.0, 2.0))
+    assert abs(term.cf(1.7, 2.5) - longer.cf(1.7, 2.5)) < 1e-14
