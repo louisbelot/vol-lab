@@ -54,6 +54,10 @@ class ForwardVariance:
         f[: len(factors)] = factors
         return ForwardVariance(self.T, np.cumsum(self.xi * f * np.diff(self.T, prepend=0.0)))
 
+    def minus(self, rate: float, floor: float = 1e-6) -> ForwardVariance:
+        xi = np.maximum(self.xi - rate, floor)
+        return ForwardVariance(self.T, np.cumsum(xi * np.diff(self.T, prepend=0.0)))
+
     def integral(self, t: ArrayLike) -> np.ndarray:
         t = np.asarray(t, dtype=float)
         inside = np.interp(t, np.r_[0.0, self.T], np.r_[0.0, self.W])

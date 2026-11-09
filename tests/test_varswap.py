@@ -68,3 +68,10 @@ def test_scaled_curve_multiplies_the_leading_levels():
     up = fv.scaled([2.0, 0.5])
     assert up.xi == pytest.approx(fv.xi * [2.0, 0.5, 1.0], rel=1e-14)
     assert np.array_equal(up.T, fv.T)
+
+
+def test_minus_takes_a_rate_off_every_level():
+    fv = varswap.ForwardVariance(np.array([0.1, 0.2, 0.5]), np.array([0.004, 0.01, 0.025]))
+    lo = fv.minus(0.03)
+    assert lo.xi == pytest.approx(fv.xi - 0.03, rel=1e-12)
+    assert fv.minus(0.045).xi[0] == pytest.approx(1e-6)
