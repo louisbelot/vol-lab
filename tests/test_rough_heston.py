@@ -1,0 +1,106 @@
+from dataclasses import replace
+
+import numpy as np
+import pytest
+from scipy.special import gamma
+
+from vollab import calib, fourier
+from vollab import rough_heston as rh
+from vollab.heston import Heston
+
+F = 100.0
+K = np.array([70.0, 90.0, 100.0, 110.0, 130.0])
+HESTON = Heston(0.04, 1.5, 0.05, 0.6, -0.7)
+ROUGH = rh.RoughHeston(0.02, 0.3, 0.02, 0.3, -0.7, 0.1)
+
+
+def as_rough(h, n_steps):
+    return rh.RoughHeston(h.v0, h.kappa, h.theta, h.xi, h.rho, 0.5, n_steps)
+
+
+def cos_fixed(m, T=1.0, N=256):
+    interval = fourier.cos_interval(*HESTON.cumulants(T), 0.002)
+    return fourier.cos(lambda u: m.cf(u, T), F, K, interval, N=N)
+
+
+def atm_skew(m, T, e=0.005):
+    k = e * np.sqrt(T)
+    v = calib.model_vols(m, 1.0, np.exp([-k, k]), T)
+    return (v[1] - v[0]) / (2 * k)
+
+
+def test_mittag_leffler_special_cases():
+    z = np.array([-3.0, -0.5, 0.0, 0.7])
+    np.testing.assert_allclose(rh.mittag_leffler(z, 1.0), np.exp(z), rtol=1e-14)
+    np.testing.assert_allclose(
+        rh.mittag_leffler(z, 1.0, 2.0)[z != 0], np.expm1(z[z != 0]) / z[z != 0]
+    )
+    np.testing.assert_allclose(rh.mittag_leffler(-(z**2), 2.0), np.cos(z), atol=1e-14)
+
+
+def test_half_is_heston_with_second_order_convergence():
+    errs = [
+        np.abs(cos_fixed(as_rough(HESTON, n)) - cos_fixed(HESTON)).max() for n in (100, 200, 400)
+    ]
+    assert errs[2] < 2e-6
+    assert errs[0] / errs[1] == pytest.approx(4.0, rel=0.02)
+    assert errs[1] / errs[2] == pytest.approx(4.0, rel=0.02)
+
+
+def test_explicit_adams_blows_up_where_the_implicit_step_does_not():
+    u = np.array([300.0, 600.0])
+    with np.errstate(all="ignore"):
+        h, _ = rh.fractional_adams(u, 1.0, 0.6, 0.3, 0.3, -0.7, 200, implicit=False)
+    assert not np.all(np.isfinite(h[:, -1])) or np.abs(h[:, -1]).max() > 1e6
+    phi = ROUGH.cf(u, 1.0)
+    assert np.all(np.isfinite(phi)) and np.abs(phi).max() < 1e-8
+
+
+def test_cf_is_a_martingale():
+    assert ROUGH.cf(np.array(-1j), 0.5) == pytest.approx(1.0, abs=1e-10)
+    assert ROUGH.cf(np.array(0.0), 0.5) == pytest.approx(1.0, abs=1e-15)
+
+
+def test_mean_variance_matches_mittag_leffler():
+    m = rh.RoughHeston(0.05, 1.2, 0.02, 0.3, -0.7, 0.1, 400)
+    for T in (0.1, 1.0):
+        c1 = fourier.cumulants(lambda u, T=T: m.cf(u, T))[0]
+        assert -2 * c1 == pytest.approx(m.integrated_variance(T), rel=1e-4)
+
+
+def test_mean_variance_curve():
+    m = rh.RoughHeston(0.05, 1.2, 0.02, 0.3, -0.7, 0.1)
+    assert m.mean_variance(0.0) == pytest.approx(0.05)
+    t = np.linspace(0.0, 2.0, 2001)
+    v = m.mean_variance(t)
+    assert np.all(np.diff(v) < 0) and v[-1] > m.theta
+    assert m.integrated_variance(2.0) == pytest.approx(np.trapezoid(v, t), rel=1e-4)
+
+
+def test_prices_converge_in_steps():
+    coarse = replace(ROUGH, n_steps=100).price(F, K, 0.5)
+    fine = replace(ROUGH, n_steps=800).price(F, K, 0.5)
+    assert np.abs(coarse - fine).max() < 2e-3
+    np.testing.assert_allclose(ROUGH.price(F, K, 0.5), fine, atol=2e-4)
+
+
+def test_put_call_parity():
+    call, put = ROUGH.price(F, K, 0.25, 0.98), ROUGH.price(F, K, 0.25, 0.98, "put")
+    np.testing.assert_allclose(call - put, 0.98 * (F - K), atol=1e-10)
+
+
+def test_short_skew_matches_the_leading_asymptotic():
+    m = ROUGH
+    lead = m.rho * m.nu / (2 * np.sqrt(m.v0)) / gamma(m.H + 2.5)
+    ratios = [atm_skew(m, T) / (lead * T ** (m.H - 0.5)) for T in (1e-3, 1e-4, 1e-6)]
+    assert ratios[0] < ratios[1] < ratios[2] < 1.0
+    assert ratios[2] == pytest.approx(1.0, abs=0.01)
+
+
+def test_short_skew_power_law():
+    T = np.array([0.002, 0.01])
+    s = np.array([atm_skew(ROUGH, t) for t in T])
+    slope = np.diff(np.log(-s))[0] / np.diff(np.log(T))[0]
+    assert slope == pytest.approx(ROUGH.H - 0.5, abs=0.04)
+    flat = np.array([atm_skew(HESTON, t) for t in T])
+    assert abs(np.diff(np.log(-flat))[0] / np.diff(np.log(T))[0]) < 0.01
