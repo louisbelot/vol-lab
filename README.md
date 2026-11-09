@@ -42,8 +42,9 @@ how far SPX-calibrated models miss the VIX smile, and the quintic Ornstein-Uhlen
 of Abi Jaber, Illand and Li is fitted to both markets at once. Merton, Kou, variance gamma,
 CGMY and Bates are priced by COS and match Fang and Oosterlee's published values. Rough
 Heston is priced through its fractional Riccati equation with an implicit Adams step, next
-to Abi Jaber's lifted Heston as a Markovian approximation, and these models are fitted to
-the SPY short end. The Heston QE
+to Abi Jaber's lifted Heston as a Markovian approximation (with an L2-optimal kernel that
+needs four factors where the geometric partition needs 160), and on a fitted forward
+variance curve with Merton jumps it fits the SPY short end better than Bates. The Heston QE
 simulator, the Asian and barrier path generators, the rough Bergomi simulator and the PDE
 solver also have a C++20 core, loaded through a small C ABI with ctypes, with numpy as the
 fallback.
@@ -207,7 +208,7 @@ sabr.calibrate(smiles[0], beta=1.0)  # (rho, nu) by least squares, alpha from th
 Jump models and rough Heston:
 
 ```python
-from vollab import calib, levy
+from vollab import calib, levy, varswap
 from vollab import rough_heston as rh
 
 levy.CGMY(C=1.0, G=5.0, M=5.0, Y=1.5).price(100 * np.exp(0.1), 100.0, 1.0, D=np.exp(-0.1))
@@ -218,6 +219,14 @@ m = rh.RoughHeston(v0=0.02, lam=0.3, theta=0.02, nu=0.3, rho=-0.7, H=0.1)
 m.price(100.0, [90.0, 100.0, 110.0], 0.5)  # array([11.10482052,  3.24209072,  0.20588954])
 rh.LiftedHeston.from_rough(m, n=20).price(100.0, [90.0, 100.0, 110.0], 0.5)
 # array([11.1061482 ,  3.32734358,  0.22285714])
+rh.LiftedHeston.from_rough(m, n=4, T=2.0).price(100.0, [90.0, 100.0, 110.0], 0.5)
+# array([11.10722203,  3.27088207,  0.21105366])   L2-optimal kernel on [0, 2]
+xi = varswap.ForwardVariance([0.1, 0.25, 0.5], [0.004, 0.011, 0.021])  # T, total variance
+r = rh.RoughHestonXi(xi, lam=1.0, nu=0.5, rho=-0.7, H=0.1)
+r.price(100.0, [90.0, 100.0, 110.0], 0.5)  # array([12.12855569,  4.78731142,  0.85270156])
+levy.Jumps(r, lam=0.2, mu=-0.25, delta=0.25).price(100.0, [90.0, 100.0, 110.0], 0.5)
+# array([13.11588512,  5.88247201,  1.39878182])
+rh.calibrate_xi(smiles, jumps=(0.3, -0.2, 0.2))  # lam, nu, rho, H, jumps and one xi per expiry
 calib.fit(lambda x: levy.Bates(*x), x0, (lower, upper), smiles)  # any model with .price
 ```
 
@@ -1780,6 +1789,149 @@ under the forward the market's put wing keeps rising in a straight line, and Hes
 Bates and rough Heston end 6 to 7 vol points under it at the last quote.
 
 ![jumps and rough Heston on SPY](docs/spy_jumps.png)
+
+### Few-factor lifts: an L2-optimal kernel
+
+The geometric partition above needs 160 factors to get within 0.1 vol points of rough
+Heston. Bayer and Breneis (2023) choose the nodes instead: pick weights c_i and speeds x_i
+to minimize the L2 distance between t^(H-1/2) / Gamma(H+1/2) and sum c_i e^(-x_i t) on
+[0, T]. That distance has a closed form. The kernel's own squared norm is
+T^(2H) / (2H Gamma(H+1/2)^2), its inner product with e^(-x t) is
+x^(-H-1/2) P(H+1/2, x T) with P the regularized lower incomplete gamma function, and two
+exponentials give (1 - e^(-(x_i+x_j) T)) / (x_i + x_j). `rough_heston.kernel_error` is
+that formula (a test checks it against adaptive quadrature to 1e-9), and
+`rough_heston.kernel_fit` minimizes it over log c and log x with BFGS. It grows the set
+one node at a time: the n-node start is the (n-1)-node optimum with the new node tried in
+every gap, below the smallest speed and above the largest, plus the old nodes re-spread
+over n points. A plain warm start that only appended a faster node stalled at 8 and 10
+nodes; with every slot tried the error falls at each step, and at three nodes the result
+matches the best of 30 random starts.
+
+The relative error depends only on n and H, since rescaling t rescales every speed. For
+H = 0.1 (`examples/lift_kernel.py`):
+
+| n | L2-optimal | partition | optimal speeds |
+|---:|---:|---:|---|
+| 1 | 0.552 | 0.790 | 1.08 |
+| 2 | 0.374 | 0.688 | 0.81, 180 |
+| 3 | 0.269 | 0.626 | 0.67, 57, 9.5e3 |
+| 4 | 0.201 | 0.584 | 0.58, 30, 1.8e3, 3.0e5 |
+| 6 | 0.120 | 0.530 | 0.46 to 1.1e8 |
+| 8 | 0.076 | 0.497 | 0.40 to 1.8e10 |
+
+The log error is close to linear in sqrt(n), with slope -1.10 between n = 1 and 10, the
+exp(-c sqrt(n)) shape of the bound in the paper. The optimal speeds spread over ten decades: they spend nodes on the
+singularity at zero, where the L2 norm puts its weight. The ETD2RK Riccati step is exact
+on the linear part, so a speed of 1e10 costs nothing.
+
+Prices tell the same story more strongly. With the kernel fitted once on [0, 2y] and the
+parameters of the lifted Heston table above, the largest vol gap to the Adams solution
+between 1.5 ATM standard deviations below the forward and 1 above, in vol points:
+
+| kernel | n | 1 month | 6 months | 2 years |
+|---|---:|---:|---:|---:|
+| L2-optimal | 1 | 1.864 | 0.248 | 0.066 |
+| L2-optimal | 2 | 0.689 | 0.157 | 0.044 |
+| L2-optimal | 3 | 0.126 | 0.131 | 0.030 |
+| L2-optimal | 4 | 0.055 | 0.113 | 0.021 |
+| L2-optimal | 8 | 0.024 | 0.021 | 0.007 |
+| partition | 20 | 0.554 | 0.364 | 0.392 |
+| partition | 160 | 0.116 | 0.093 | 0.114 |
+
+Four fitted factors beat 160 partition factors at every expiry. At one month the gap stops
+falling near 0.02 from six factors on, which is the size of the time-stepping error of
+the two solvers rather than the kernel.
+
+![L2-optimal lift](docs/lift_kernel.png)
+
+### Rough Heston on a forward variance curve
+
+With a flat theta, rough Heston has to spend v0, lam and theta on the ATM term structure,
+and on SPY that is most of what it fits. El Euch and Rosenbaum (2018, Perfect hedging in
+rough Heston models) let theta depend on time and write the characteristic function in
+terms of the forward variance curve xi(t) = E[V_t] instead:
+
+ln E[e^(iuX_T)] = int_0^T chi(u, T - s) xi(s) ds,
+chi(u, r) = -(u^2 + iu)/2 + i u rho nu h(u, r) + nu^2 h(u, r)^2 / 2,
+
+with h the same fractional Riccati solution as before. Since D^alpha h = F(h) and
+F(h) = chi - lam h, chi is just f + lam h on the solver's grid, so the new model reuses
+the Adams solver unchanged. Linearizing at u = 0 gives chi = -iu/2 exactly, so the first
+cumulant is -int xi / 2 for any lam, and the model reprices any variance swap curve by
+construction. `RoughHestonXi` takes a piecewise flat `varswap.ForwardVariance`; it
+integrates chi cumulatively by trapezoids and reads the integral off at the curve's knots,
+so the jumps in xi cost no accuracy.
+
+Checks: with xi set to the flat-theta model's own mean curve, the two agree to 8e-6 at 800
+steps, with errors falling by a factor of about 3 per halving of the step (the order
+1 + alpha the h ~ r^alpha behavior near zero allows). At H = 1/2 with lam = 0 and a flat
+curve it is Heston without mean reversion, with order-two convergence. The first cumulant
+equals int xi to 1e-9 at maturities inside and past the last knot, and a fit to synthetic
+smiles recovers nu, rho and H to 2e-3 and the curve to 1e-4.
+
+`rough_heston.calibrate_xi` fits (lam, nu, rho, H) together with one xi level per expiry,
+started from the ATM total variances, and with `jumps` adds an independent Merton jump
+part (`levy.Jumps`) started from the jump-free fit. `examples/spy_rough_xi.py` runs it on
+the same eight SPY expiries as above (6 November close), next to Bates, flat-theta rough
+Heston and rough Heston on the variance swap curve read off the eSSVI surface:
+
+| days | quotes | Bates | rough, flat theta | rough, strip xi | rough xi | rough xi + jumps |
+|---:|---:|---:|---:|---:|---:|---:|
+| 9 | 74 | 0.62 | 0.79 | 1.93 | 0.68 | 0.25 |
+| 13 | 86 | 0.79 | 0.93 | 2.34 | 0.54 | 0.39 |
+| 20 | 66 | 0.27 | 0.50 | 1.43 | 0.46 | 0.15 |
+| 27 | 76 | 0.11 | 0.43 | 0.96 | 0.39 | 0.05 |
+| 34 | 85 | 0.31 | 0.34 | 0.81 | 0.32 | 0.08 |
+| 47 | 75 | 0.22 | 0.25 | 0.64 | 0.24 | 0.12 |
+| 69 | 50 | 0.14 | 0.34 | 1.65 | 0.34 | 0.07 |
+| 104 | 58 | 0.39 | 0.29 | 0.60 | 0.30 | 0.10 |
+
+Rough Heston on a fitted curve with Merton jumps beats Bates on all eight expiries, by a
+factor of two to five past 20 days. Its parameters: H = 0.34, nu = 1.0, rho = -0.82,
+lam = 13.7, and 0.21 jumps a year with a mean log size of -0.27 and a standard deviation
+of 0.30, almost exactly Bates' jumps (0.21, -0.26, 0.27). Without jumps rough Heston on a
+fitted curve takes H = 0.27 and clearly beats the flat-theta version only at 9 and 13
+days, then ties it: the free curve fixes the ATM level, but a diffusion still cannot make
+the 9 day put wing, which the bottom left panel shows near 68% vol at ln(K/F) = -0.25.
+
+The model-free curve is the surprise. The variance swap strip is the log contract, so it
+includes all the variance in the far wings; interval by interval it runs 2 to 13 vol
+points above the ATM curve and is bumpy (36% between 9 and 13 days, 18% between 13 and 20), because each expiry's wing
+extrapolation moves it. A diffusion on that curve has to produce the ATM level with too
+much variance, so the fit pushes H to its bound of 0.01 and is the worst model in the
+table. The fitted curves sit between ATM and the strip. The jump model's curve plus its
+jump variance 2 lam_J (e^(mu + delta^2/2) - 1 - mu) comes within 1.3 vol points of the
+strip on every interval past 20 days except 47 to 69, where the strip jumps to 27%.
+
+The ATM skew term structure (25 to 75 delta quadratic fit) separates the models at the
+front: the market has 1.54 at 9 days and 0.64 at 104. Bates gives 1.535 and 0.630, rough
+Heston with jumps 1.676 and 0.630, and both rough Heston fits without jumps start at 1.92
+to 1.96. Rough volatility alone overshoots the front of the skew here; the jumps carry it.
+
+![rough Heston on a forward variance curve](docs/spy_rough_xi.png)
+
+`examples/spy_rough_dates.py` repeats the fit on the seven SPY sessions cached between
+19 October and 6 November, with the same eight target expiries. Mean spread-weighted
+RMSE over the expiries, in vol points:
+
+| quotes (UTC) | Bates | rough xi | rough xi + jumps |
+|---|---:|---:|---:|
+| 2026-10-19 20:37 | 0.26 | 0.38 | 0.14 |
+| 2026-10-21 03:56 | 0.25 | 0.38 | 0.14 |
+| 2026-10-23 02:06 | 0.23 | 0.36 | 0.09 |
+| 2026-10-23 20:00 | 0.26 | 0.40 | 0.16 |
+| 2026-10-27 19:08 | 0.26 | 0.36 | 0.15 |
+| 2026-10-29 01:31 | 0.28 | 0.40 | 0.16 |
+| 2026-11-07 13:42 | 0.36 | 0.41 | 0.15 |
+
+The ranking holds on every session: rough Heston with jumps first, Bates second, and rough
+Heston without jumps last. The fit quality is stable, the parameters are not. With jumps,
+H ranges from 0.14 to 0.47 and lam from 0.2 to 13.7, on two sessions the mean log jump
+sits at its bound of -0.6 with only 0.04 jumps a year (the fit wants a rare crash it can
+barely see in strikes down to 5 delta), and on 21 October the jump size spread is at its
+floor of 0.01. Without jumps H ranges from 0.24
+to 0.47. The surface pins down the combination of roughness, mean reversion and jumps
+much better than any one of them.
 
 ## Data
 
