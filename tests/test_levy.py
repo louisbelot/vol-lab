@@ -1,14 +1,18 @@
+from dataclasses import astuple
+
 import numpy as np
 import pytest
 import synthetic
 from scipy.stats import poisson
 
 from vollab import bs, calib, fourier, levy
+from vollab.heston import Heston
 
 F, T = 100.0, 0.5
 K = np.array([60.0, 80.0, 95.0, 100.0, 105.0, 120.0, 150.0])
 MERTON = levy.Merton(0.15, 0.8, -0.12, 0.18)
 KOU = levy.Kou(0.12, 1.5, 0.35, 12.0, 6.0)
+HESTON = Heston(0.04, 1.5, 0.05, 0.6, -0.7)
 
 MODELS = [
     MERTON,
@@ -16,6 +20,7 @@ MODELS = [
     levy.VarianceGamma(0.12, -0.14, 0.2),
     levy.CGMY(1.0, 5.0, 5.0, 0.5),
     levy.CGMY(0.3, 6.0, 9.0, 1.4, 0.1),
+    levy.Bates(*astuple(HESTON), 0.5, -0.1, 0.15),
 ]
 
 
@@ -107,6 +112,17 @@ def test_variance_gamma_fang_oosterlee(T, want):
     m = levy.VarianceGamma(0.12, -0.14, 0.2)
     got = m.price(100.0 * np.exp(r * T), 90.0, T, np.exp(-r * T))[0]
     assert got == pytest.approx(want, abs=1e-8)
+
+
+def test_bates_without_jumps_is_heston():
+    b = levy.Bates(*astuple(HESTON), 0.0, -0.1, 0.1)
+    np.testing.assert_allclose(b.price(F, K, T), HESTON.price(F, K, T), atol=1e-10)
+
+
+def test_bates_with_frozen_variance_is_merton():
+    b = levy.Bates(0.04, 1.0, 0.04, 1e-4, 0.0, 0.8, -0.12, 0.18)
+    m = levy.Merton(0.2, 0.8, -0.12, 0.18)
+    np.testing.assert_allclose(b.price(F, K, T), m.price(F, K, T), atol=1e-5)
 
 
 def test_jumps_steepen_the_short_skew():

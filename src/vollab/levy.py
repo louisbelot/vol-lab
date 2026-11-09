@@ -8,6 +8,7 @@ from numpy.typing import ArrayLike
 from scipy.special import gamma
 
 from vollab import fourier
+from vollab.heston import Heston
 
 
 class Model:
@@ -82,3 +83,21 @@ class CGMY(Model):
         G, M, Y = self.G, self.M, self.Y
         levy = self.C * gamma(-Y) * ((M - 1j * u) ** Y - M**Y + (G + 1j * u) ** Y - G**Y)
         return -0.5 * self.sigma**2 * u * u + levy
+
+
+@dataclass(frozen=True)
+class Bates:
+    v0: float
+    kappa: float
+    theta: float
+    xi: float
+    rho: float
+    lam: float
+    mu: float
+    delta: float
+
+    def cf(self, u: ArrayLike, T: float) -> np.ndarray:
+        h = Heston(self.v0, self.kappa, self.theta, self.xi, self.rho)
+        return h.cf(u, T) * Merton(0.0, self.lam, self.mu, self.delta).cf(u, T)
+
+    price = Model.price
