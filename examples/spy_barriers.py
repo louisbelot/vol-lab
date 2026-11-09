@@ -5,7 +5,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 from scipy.special import ndtr
 
-from vollab import bs, chains, essvi, heston, heston_mc, localvol, rates, surface, svi
+from vollab import bs, calib, chains, essvi, heston, heston_mc, localvol, rates, surface, svi
 from vollab import double_barrier as db
 from vollab import vannavolga as vv
 from vollab.iv import implied_vol
@@ -57,7 +57,7 @@ def iv_of(price, K):
 
 
 print("vanilla check at the pillars (vol %): market, eSSVI, local vol PDE, Heston")
-hv = heston.model_vols(h, s.F, pillars, T)
+hv = calib.model_vols(h, s.F, pillars, T)
 ev = np.sqrt(surf.w(np.log(pillars / s.F), T) / T)
 for K, v, evol, hvol in zip(pillars, vols, ev, hv, strict=True):
     kind = "put" if K < S else "call"

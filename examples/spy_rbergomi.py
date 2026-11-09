@@ -5,7 +5,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 from scipy.special import ndtri
 
-from vollab import chains, essvi, heston, rates, surface, svi, varswap
+from vollab import calib, chains, essvi, heston, rates, surface, svi, varswap
 from vollab import rbergomi as rb
 
 BLUE, ORANGE, GREEN, BAND, GRID, INK = (
@@ -64,7 +64,7 @@ for s in short:
     for lo, hi in (DELTA, (DELTA[1], 0.995)):
         ok = surface.delta_band(s, (lo, hi))
         wt = surface.vol_weights(s)[ok]
-        model = (heston.model_vols(h, s.F, s.K[ok], s.T), rb_vols(s, s.K[ok]))
+        model = (calib.model_vols(h, s.F, s.K[ok], s.T), rb_vols(s, s.K[ok]))
         errs = [v - s.iv[ok] for v in model]
         rmse = [100 * np.sqrt(np.sum(wt * e**2) / wt.sum()) for e in errs]
         row.append(f"{ok.sum():9d}  {rmse[0]:6.2f} {rmse[1]:8.2f}")
@@ -83,7 +83,7 @@ def skew(s, iv):
 
 skews = {
     "market": [skew(s, lambda s, ok: s.iv[ok]) for s in near],
-    "Heston": [skew(s, lambda s, ok: heston.model_vols(h, s.F, s.K[ok], s.T)) for s in near],
+    "Heston": [skew(s, lambda s, ok: calib.model_vols(h, s.F, s.K[ok], s.T)) for s in near],
     "rough Bergomi": [skew(s, lambda s, ok: rb_vols(s, s.K[ok])) for s in near],
 }
 print("days          " + " ".join(f"{T * 365:6.1f}" for T in Ts[::3]))
@@ -102,7 +102,7 @@ for ax, s in zip(axes.flat, short[:5], strict=False):
     ax.fill_between(s.k[keep], bid, 100 * s.iv_ask[keep], color=BAND, lw=0, label="bid/ask")
     ax.plot(s.k[keep], 100 * s.iv[keep], ".", color=INK, ms=2, label="mid")
     ax.plot(
-        k, 100 * heston.model_vols(h, s.F, s.F * np.exp(k), s.T), color=BLUE, lw=1.4, label="Heston"
+        k, 100 * calib.model_vols(h, s.F, s.F * np.exp(k), s.T), color=BLUE, lw=1.4, label="Heston"
     )
     ax.plot(k, 100 * rb_vols(s, s.F * np.exp(k)), color=ORANGE, lw=1.6, label="rough Bergomi")
     atm = float(np.interp(0.0, s.k, s.iv)) * np.sqrt(s.T)

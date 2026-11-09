@@ -8,7 +8,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 from vollab import bergomi as bg
-from vollab import chains, heston, joint, rates, surface, varswap, vix, vixopt
+from vollab import calib, chains, heston, joint, rates, surface, varswap, vix, vixopt
 from vollab import quintic as qn
 from vollab import rbergomi as rb
 from vollab.chains import NEW_YORK
@@ -87,7 +87,7 @@ def spx_vols(name, s):
     m = models[name]
     x = s.K / s.F
     if name == "Heston":
-        return heston.model_vols(m, 1.0, x, s.T)
+        return calib.model_vols(m, 1.0, x, s.T)
     if name == "rough Bergomi":
         kw = dict(estimator="mixed", antithetic=True, backend="cpp")
         return rb.smile(m, x, s.T, **PRICE, **kw).iv

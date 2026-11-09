@@ -2,7 +2,7 @@ import numpy as np
 import pytest
 from scipy.integrate import quad
 
-from vollab import heston, svi, varswap
+from vollab import calib, heston, svi, varswap
 
 
 @pytest.mark.parametrize("w0", [1e-4, 0.04, 1.0])
@@ -30,7 +30,7 @@ def test_heston_smile_gives_the_expected_integrated_variance():
 
     def w(k):
         with np.errstate(all="ignore"):
-            vol = heston.model_vols(h, 1.0, np.exp(k), T)
+            vol = calib.model_vols(h, 1.0, np.exp(k), T)
         return np.nan_to_num(vol, nan=1e-3) ** 2 * T
 
     got = varswap.total_variance(w, k_max=3.0)

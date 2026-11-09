@@ -168,7 +168,7 @@ localvol.local_variance(surf.w, k=-0.1, T=0.5)  # Dupire, through Gatheral's for
 eSSVI and Heston:
 
 ```python
-from vollab import essvi, heston
+from vollab import calib, essvi, heston
 from vollab.heston import Heston
 
 ext = essvi.fit(smiles, fits)  # (theta, psi, rho) per expiry, free of static arbitrage
@@ -177,7 +177,7 @@ ext.w(k=-0.1, T=0.5)
 h = Heston(v0=0.0175, kappa=1.5768, theta=0.0398, xi=0.5751, rho=-0.5711)
 h.price(100.0, [90.0, 100.0, 110.0], T=1.0)  # COS, undiscounted calls on F = 100
 # array([12.70953177,  5.78515543,  1.787135  ])
-heston.model_vols(h, 100.0, [90.0, 100.0, 110.0], T=1.0)
+calib.model_vols(h, 100.0, [90.0, 100.0, 110.0], T=1.0)
 # array([0.17258899, 0.14513964, 0.1283755 ])
 heston.calibrate(smiles)  # one Heston for every expiry, fitted between 5 and 95 delta
 ```

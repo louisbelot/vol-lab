@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from vollab import bs, heston
+from vollab import bs, calib
 from vollab import double_barrier as db
 from vollab import vannavolga as vv
 from vollab.heston import Heston
@@ -9,7 +9,7 @@ from vollab.heston import Heston
 F, T = 100.0, 0.25
 PILLARS = [94.0, 100.0, 104.0]
 SPY = Heston(v0=0.0276, kappa=3.55, theta=0.0505, xi=1.48, rho=-0.67)
-VOLS = list(heston.model_vols(SPY, F, PILLARS, T))
+VOLS = list(calib.model_vols(SPY, F, PILLARS, T))
 K = np.linspace(88.0, 108.0, 41)
 
 

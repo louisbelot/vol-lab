@@ -5,7 +5,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 from scipy.special import ndtr, ndtri
 
-from vollab import chains, essvi, heston, rates, surface, svi
+from vollab import calib, chains, essvi, heston, rates, surface, svi
 
 BLUE, ORANGE, BAND, GRID, INK = "#2a78d6", "#eb6834", "#d9d8d3", "#e3e2de", "#52514e"
 docs = Path(__file__).resolve().parent.parent / "docs"
@@ -39,7 +39,7 @@ print("expiry        T      n   heston  essvi   (spread-weighted vol RMSE inside
 for s in smiles:
     ok = band(s)
     wt = surface.vol_weights(s)[ok]
-    err_h = heston.model_vols(h, s.F, s.K[ok], s.T) - s.iv[ok]
+    err_h = calib.model_vols(h, s.F, s.K[ok], s.T) - s.iv[ok]
     err_e = np.sqrt(ext.w(s.k[ok], s.T) / s.T) - s.iv[ok]
     rmse = [100 * np.sqrt(np.sum(wt * e**2) / wt.sum()) for e in (err_h, err_e)]
     print(f"{str(s.expiry)[:10]}  {s.T:.3f}  {ok.sum():4d}  {rmse[0]:6.2f} {rmse[1]:6.2f}")
@@ -60,7 +60,7 @@ for ax, i in zip(axes.flat, picked, strict=False):
     ax.fill_between(s.k[keep], bid, 100 * s.iv_ask[keep], color=BAND, lw=0, label="bid/ask")
     ax.plot(s.k[keep], 100 * s.iv[keep], ".", color=INK, ms=2, label="mid")
     ax.plot(k, 100 * np.sqrt(ext.w(k, s.T) / s.T), "--", color=ORANGE, lw=1.4, label="eSSVI")
-    vol = heston.model_vols(h, s.F, s.F * np.exp(k), s.T)
+    vol = calib.model_vols(h, s.F, s.F * np.exp(k), s.T)
     ax.plot(k, 100 * vol, color=BLUE, lw=1.6, label="Heston")
     atm = float(np.interp(0.0, s.k, s.iv)) * np.sqrt(s.T)
     for d in DELTA:

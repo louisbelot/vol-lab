@@ -6,7 +6,7 @@ import pytest
 import synthetic
 from scipy.special import ndtr
 
-from vollab import bs, fourier, heston
+from vollab import bs, calib, fourier, heston
 from vollab.heston import Heston
 from vollab.iv import implied_vol
 
@@ -136,12 +136,12 @@ def test_model_vols_invert_heston_prices():
         implied_vol(call, 100.0, K, T, 0.0, 0.0, "call"),
         implied_vol(put, 100.0, K, T, 0.0, 0.0, "put"),
     )
-    np.testing.assert_allclose(heston.model_vols(h, 100.0, K, T), want, rtol=1e-10)
+    np.testing.assert_allclose(calib.model_vols(h, 100.0, K, T), want, rtol=1e-10)
 
 
 def heston_smiles(h, T=(0.1, 0.25, 0.5, 1.0, 2.0)):
     def w(k, t):
-        return heston.model_vols(h, 100.0, 100.0 * np.exp(k), t) ** 2 * t
+        return calib.model_vols(h, 100.0, 100.0 * np.exp(k), t) ** 2 * t
 
     return synthetic.smiles(w, T)
 
