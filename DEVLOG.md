@@ -1404,7 +1404,7 @@ Checks:
   variable accumulates; rewinding replays the same gradient; constants leave no nodes.
 - One QE step: tape and duals agree to 1e-12, and both match central differences to 1e-6,
   in both branches, with and without the martingale correction.
-- Engine: price mode reproduces `heston_qe` payoffs exactly; tape equals duals to 1e-11;
+- Engine: price mode reproduces `heston_qe` payoffs to 1e-12; tape equals duals to 1e-11;
   tape equals bumps where no path switches branch (xi = 0.25); with K = 0, E[S_T] = F gives
   Greeks of 1 and 0 within 4 standard errors; four equal buckets sum to the flat Greek to
   1e-10; one thread and eight threads give identical bits.
@@ -1437,6 +1437,9 @@ Design notes and things that went wrong:
   heavy-tailed remains, probably the product of step Jacobians.
 - Moving the TLS out of the hot path did nothing (MinGW emulates thread_local, which I
   suspected first). Recording is 4.6 pricings and the sweep 3.4.
+- CI on Linux gcc found the double, tape and dual values of one QE step differing by 2
+  ulps (equal on MinGW), probably compile-time folding of exp and log on the test's
+  constants. Cross-type value checks now allow a few ulps.
 - The Python Greeks need the C++ core; there is no numpy fallback, and the tests skip
   without it like the other core-only functions.
 
