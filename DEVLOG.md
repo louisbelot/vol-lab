@@ -1310,3 +1310,69 @@ El Euch-Rosenbaum theta(t) form) so it can fit the ATM term structure and spend 
 parameters on the skew, a least-squares kernel fit for the lift (Bayer and Breneis) to
 see how few factors really suffice, Merton and Kou jumps added to rough Heston, and the
 same short-end fit across several dates.
+
+## 2026-11-08: Rough Heston on a forward variance curve, and an L2-optimal lift
+
+Built:
+
+- `levy.Jumps`, an independent Merton jump factor on any model with a `cf`, and
+  `levy.jump_variance`, the jump part of the log contract, 2 lam (e^(mu + delta^2/2) - 1 - mu).
+- `varswap.ForwardVariance.minus`, a constant rate taken off every level.
+- `rough_heston.RoughHestonXi`: the El Euch-Rosenbaum characteristic function
+  exp(int chi(u, T - s) xi(s) ds) with chi = F(h) + lam h, so the Adams solver is reused as
+  is. The integral is a cumulative trapezoid read off at the curve's knots.
+- `rough_heston.calibrate_xi`: (lam, nu, rho, H) plus one xi level per expiry, optionally
+  with Merton jumps started from the jump-free fit.
+- `rough_heston.kernel_error` and `kernel_fit`: the closed-form L2 distance between the
+  fractional kernel and a sum of exponentials, and its minimizer (Bayer and Breneis 2023).
+  `LiftedHeston.from_rough(m, n, T=...)` uses it.
+- `examples/lift_kernel.py`, `examples/spy_rough_xi.py`, `examples/spy_rough_dates.py` and
+  two charts.
+
+Checks:
+
+- With xi equal to the flat-theta mean curve the new model matches `RoughHeston` to 8e-6
+  at 800 steps (errors fall about 3x per halving, order 1 + alpha). At H = 1/2, lam = 0 and
+  a flat curve it is Heston without mean reversion with order-two convergence. Its first
+  cumulant equals -int xi / 2 to 1e-9, inside and past the last knot. Parity holds to 1e-9.
+  A fit to synthetic smiles recovers nu, rho and H to 2e-3.
+- `kernel_error` against adaptive quadrature to 1e-9; the fit is the best of eight random
+  starts at three nodes, beats the partition at every n, and its error falls monotonically.
+- `Jumps` on Heston equals Bates to 1e-13; `jump_variance` equals -2 kappa_1 / T of the
+  Merton process to 1e-10.
+- 856 Python tests (12 new), ruff clean.
+
+Results are in the README. Four L2-optimal factors get within 0.12 vol points of rough
+Heston at every expiry, where the geometric partition needs 160. On the 6 November SPY
+short end, rough Heston on a fitted curve with Merton jumps beats Bates on all eight
+expiries (0.05 to 0.39 vol points against 0.11 to 0.79), with H = 0.34 and jumps that are
+almost Bates' own.
+
+Over the seven cached SPY sessions (19 October to 6 November) the same ranking holds every
+time: mean RMSE 0.09 to 0.16 with jumps, 0.23 to 0.36 for Bates, 0.36 to 0.41 for rough
+Heston without jumps. The parameters wander (H from 0.14 to 0.47 with jumps, the mean log
+jump at its -0.6 bound on two sessions with 0.04 jumps a year, the jump spread at its 0.01
+floor on another), so the surface
+identifies the mix of roughness, mean reversion and jumps, not each piece.
+
+Design notes and things that went wrong:
+
+- I first wrote the forward-variance integrand as F(h) against xi, copying the flat-theta
+  form. Linearizing at u = 0 showed that gives E[X_T] = -1/2 int E_alpha(-lam r^alpha)
+  xi(T - r) dr, which is wrong for lam > 0. The correct integrand is F(h) + lam h, whose
+  linear part is exactly -iu/2; the paper's chi agrees.
+- Model-free xi from the variance swap strip was the obvious input and the worst result.
+  The strip prices the far wings, so a diffusion handed that much variance has to bend
+  the smile to bring ATM down, and H ran to its bound of 0.01. Fitting xi per expiry
+  fixed it; the fitted curves sit between ATM and the strip.
+- The kernel fit's first warm start appended a faster node to the previous optimum and
+  stalled at 8 and 10 nodes, where the error did not move. Trying the new node in every
+  gap, plus the old nodes re-spread over n points, makes the error fall at every n.
+- Relative kernel error depends only on n and H (the kernel is self-similar), so one
+  table covers every horizon.
+- BFGS on log weights overflows in a few line search steps; the inf is rejected by the
+  line search and the warnings are silenced inside the fit only.
+
+Next: a parametric xi so the fit has 7 parameters instead of 12, the Gatheral-Radoicic
+rational approximation of h for speed, an L1-optimal kernel against the L2 one, and the
+fitted three-factor lift as the pricer inside the calibration.
