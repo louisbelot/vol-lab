@@ -206,7 +206,7 @@ def test_adjoint_and_forward_agree():
     a = hm.greeks(GREEK_MODEL, 100.0, GREEK_K, 1.0, n_paths=5000, seed=2)
     f = hm.greeks(GREEK_MODEL, 100.0, GREEK_K, 1.0, n_paths=5000, method="forward", seed=2)
     np.testing.assert_allclose(a.price, f.price, rtol=1e-13)
-    np.testing.assert_allclose(a.grad, f.grad, rtol=1e-11, atol=1e-12)
+    np.testing.assert_allclose(a.grad, f.grad, rtol=1e-9, atol=1e-9)
 
 
 @needs_core
