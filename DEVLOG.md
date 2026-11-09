@@ -1447,3 +1447,72 @@ Next: expression templates for the tape (Savine) to bring the 8x down, a local
 preaccumulation of each QE step into a single node, and differential machine learning on
 these pathwise labels: a network fitted to payoffs and their tape gradients (Huge and
 Savine 2020). After that the deep hedging comparison against Leland and Whalley-Wilmott.
+
+## 2026-11-09: Realized vol estimators, HAR forecasts and the variance risk premium
+
+Daily SPX bars from 1990 instead of closes only: five realized vol estimators, HAR
+forecasts of next-month variance run out of sample against VIX, the error of the variance
+swap strip in closed form, and the variance risk premium as a trade and as a return
+predictor.
+
+Built:
+
+- `realized.py`: `fetch_bars` and `parse_yahoo` for Yahoo's chart API (nulls dropped, high
+  and low widened to cover open and close, the bar of a session still open dropped),
+  `stale_opens`, close to close, overnight, Parkinson, Garman-Klass, Rogers-Satchell and
+  Yang-Zhang over rolling windows (NaN until the window is full, aligned to its last day),
+  and `simulate`, which samples the exact Brownian bridge maximum and minimum inside each
+  5-minute step.
+- `har.py`: HAR design matrices, OLS with Newey-West errors, an expanding or rolling
+  out-of-sample `forecast` (levels or logs, extra regressors), MSE and QLIKE,
+  Diebold-Mariano, Mincer-Zarnowitz.
+- `varswap.strip`, `varswap.otm_strip` and `varswap.log_variance`; `vix.Term.variance` now
+  goes through `strip`.
+- `examples/spx_har.py`, `examples/spx_vrp.py`, `docs/spx_har.png`, `docs/spx_vrp.png`.
+
+Checks:
+
+- Simulator: E[(ln H/L)^2] = 4 ln 2 sigma^2 to 0.1%, E[(ln H/L)^4] = 9 zeta(3) sigma^4 to
+  0.2%, E[ln H/O] = sigma sqrt(2/pi) to 0.1%. Parkinson's efficiency 4.95 against 4.91 in
+  closed form, Garman-Klass 7.53 against their 7.4.
+- Every estimator unbiased without drift; with 20% overnight variance and a drift of half a
+  daily sd, Yang-Zhang stays at 1.00, Rogers-Satchell at the session's 0.80, and close to
+  close picks up the drift squared (1.25).
+- HAR: OLS equals lstsq and White's errors with no lags; the Bartlett long-run variance of
+  an AR(1) is 1 / (1 - phi)^2 within 5%; the batched forecast equals a direct refit at three
+  origins to 1e-9 (levels, logs, rolling); no forecast up to T moves when data after T
+  changes; the fit recovers a simulated HAR within 4 standard errors.
+- Strip: Heston strip error equals dK^2 / (6 T F^2) to 0.2% at three spacings and to 3%
+  with an off-grid forward; under Merton the strip minus that bias is the log-contract
+  closed form to 1e-8, and below the quadratic variation.
+- 893 Python tests (27 new), ruff clean.
+
+Results (README has the tables): VIX^2 ties HAR on next-month SPX variance, HAR with VIX
+is best by a margin no Diebold-Mariano test calls significant, and only the random walk
+loses clearly. The short variance swap made 2.68 vol points a month on vega notional with
+a skew of -5.4. Bollerslev, Tauchen and Zhou's return predictability is there from 1990 to
+2007 (t 3.60 at 63 days) and gone from 2008 to 2026 (t 0.28).
+
+Design notes and things that went wrong:
+
+- Yahoo's SPX open equals the previous close on 84% of days before 2006 and 20% from 2011
+  to 2013. Overnight and Yang-Zhang numbers are only reported from 2014, and the range
+  proxy in the HAR falls back to the squared return on those days.
+- The range estimators read 11% lower vol than close to close on real SPX even with the
+  overnight term added (12.87 against 14.48 from 2014). That makes them win on squared
+  error and lose on QLIKE as forecasts, and the range-based HAR does no better than the
+  one on squared returns. I have not pinned down the cause; asynchronous trading inside
+  the index smoothing the intraday path is my guess.
+- My first drift test expected E[r^2] = v (1 + 0.25 * 0.8^2); the drift is applied in the
+  session only, so the extra term is the full 0.25 v.
+- The first chart put bias and efficiency / 10 on one axis, and estimators that missed the
+  overnight variance looked the most efficient. They are now separate panels. The t-stat
+  panel also showed the full sample under the 1990-2007 label, because both runs were
+  keyed by their start year.
+- Overriding `__len__` on the `Bars` NamedTuple broke `_replace`, which checks the field
+  count through `len`. Dropped.
+- Stooq answers with a JavaScript proof-of-work page now, so the bars come from Yahoo.
+
+Next: differential machine learning on the tape's pathwise labels (Huge and Savine 2020),
+then a HARQ model (Bollerslev, Patton and Quaedvlieg) once intraday data is in, and the
+deep hedging comparison against Leland and Whalley-Wilmott.
