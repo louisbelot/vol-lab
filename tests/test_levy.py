@@ -146,3 +146,16 @@ def test_fit_recovers_merton():
     np.testing.assert_allclose(
         [got.sigma, got.lam, got.mu, got.delta], [0.15, 0.8, -0.12, 0.18], atol=1e-5
     )
+
+
+def test_jump_variance_is_the_log_contract_excess():
+    m = levy.Merton(0.0, 0.8, -0.12, 0.18)
+    c1 = fourier.cumulants(lambda u: m.cf(u, 0.5))[0]
+    assert -2 * c1 / 0.5 == pytest.approx(levy.jump_variance(0.8, -0.12, 0.18), rel=1e-10)
+
+
+def test_jumps_on_heston_is_bates():
+    b = levy.Bates(*astuple(HESTON), 0.8, -0.12, 0.18)
+    j = levy.Jumps(HESTON, 0.8, -0.12, 0.18)
+    u = np.array([0.3, 2.0, 7.5])
+    np.testing.assert_allclose(j.cf(u, 0.7), b.cf(u, 0.7), rtol=1e-13)

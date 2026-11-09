@@ -85,6 +85,23 @@ class CGMY(Model):
         return -0.5 * self.sigma**2 * u * u + levy
 
 
+def jump_variance(lam: float, mu: float, delta: float) -> float:
+    return 2.0 * lam * (np.exp(mu + 0.5 * delta**2) - 1.0 - mu)
+
+
+@dataclass(frozen=True)
+class Jumps:
+    model: object
+    lam: float
+    mu: float
+    delta: float
+
+    def cf(self, u: ArrayLike, T: float) -> np.ndarray:
+        return self.model.cf(u, T) * Merton(0.0, self.lam, self.mu, self.delta).cf(u, T)
+
+    price = Model.price
+
+
 @dataclass(frozen=True)
 class Bates:
     v0: float
