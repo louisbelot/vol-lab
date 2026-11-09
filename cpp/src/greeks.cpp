@@ -1,0 +1,279 @@
+#include "vl/greeks.hpp"
+
+#include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <numbers>
+#include <span>
+#include <stdexcept>
+#include <utility>
+#include <vector>
+
+#include "vl/aad.hpp"
+#include "vl/dual.hpp"
+#include "vl/paths.hpp"
+#include "vl/qe.hpp"
+#include "vl/ziggurat.hpp"
+
+namespace vl {
+namespace {
+
+constexpr std::size_t kLanes = 8;
+using Lane = fwd::Dual<kLanes>;
+
+template <class R>
+class Path {
+public:
+    Path(std::vector<R> p, double T, const QEOptions& opt, bool mixed)
+        : p_(std::move(p)),
+          step_(p_[2], p_[3], p_[4], T / opt.n_steps, opt.psi_c, opt.martingale),
+          per_(static_cast<std::size_t>(opt.n_steps) / (p_.size() - 5)),
+          mixed_(mixed) {}
+
+    bool operator()(std::span<const double> u, std::span<const double> z, R& a, R& b) const {
+        R x = 0.0, v = p_[1];
+        if (mixed_) {
+            R dx = 0.0, w = 0.0;
+            b = 0.0;
+            for (std::size_t k = 0; k < u.size(); ++k) {
+                if (!step_.variance(v, p_[5 + k / per_], u[k], dx, w)) return false;
+                x += dx;
+                b += w;
+            }
+            a = x;
+            return true;
+        }
+        for (std::size_t k = 0; k < u.size(); ++k)
+            if (!step_(x, v, p_[5 + k / per_], u[k], z[k])) return false;
+        a = p_[0] * exp(x);
+        b = 0.0;
+        return true;
+    }
+
+private:
+    std::vector<R> p_;
+    QEStep<R> step_;
+    std::size_t per_;
+    bool mixed_;
+};
+
+struct Payoff {
+    double c, da, db, dF;
+};
+
+constexpr double kInvSqrt2 = 1.0 / std::numbers::sqrt2;
+constexpr double kInvSqrt2Pi = std::numbers::inv_sqrtpi * kInvSqrt2;
+
+double ndtr(double x) { return 0.5 * std::erfc(-x * kInvSqrt2); }
+
+Payoff call(double F, double a, double b, double K, bool mixed) {
+    if (!mixed) return a > K ? Payoff{a - K, 1.0, 0.0, 0.0} : Payoff{0.0, 0.0, 0.0, 0.0};
+    const double G = F * std::exp(a + 0.5 * b);
+    double c = std::max(G - K, 0.0), cg = G > K ? 1.0 : 0.0, cw = 0.0;
+    if (K <= 0.0) {
+        c = G - K;
+        cg = 1.0;
+    } else if (b > 0.0) {
+        const double sd = std::sqrt(b);
+        const double d1 = (std::log(G / K) + 0.5 * b) / sd, d2 = d1 - sd;
+        cg = ndtr(d1);
+        c = G * cg - K * ndtr(d2);
+        cw = K * kInvSqrt2Pi * std::exp(-0.5 * d2 * d2) / (2.0 * sd);
+    }
+    return {c, cg * G, 0.5 * cg * G + cw, cg * G / F};
+}
+
+void check(std::span<const double> p) {
+    const bool theta_ok = std::all_of(p.begin() + 5, p.end(), [](double t) { return t > 0.0; });
+    if (!(p[0] > 0.0 && p[1] >= 0.0 && p[2] > 0.0 && p[3] > 0.0 && std::fabs(p[4]) < 1.0 &&
+          theta_ok))
+        throw std::invalid_argument("heston parameters out of range");
+}
+
+class Sums {
+public:
+    Sums(std::span<double> s, std::size_t n_in) : s_(s), w_(2 + 2 * n_in) {}
+
+    void add(std::size_t j, double c, std::span<const double> g) {
+        double* a = s_.data() + j * w_;
+        a[0] += c;
+        a[1] += c * c;
+        for (std::size_t i = 0; i < g.size(); ++i) {
+            a[2 + 2 * i] += g[i];
+            a[3 + 2 * i] += g[i] * g[i];
+        }
+    }
+
+private:
+    std::span<double> s_;
+    std::size_t w_;
+};
+
+}
+
+void heston_qe_greeks(const HestonTerm& h, double F, double T, const QEOptions& opt,
+                      std::span<const double> K, const GreeksSpec& spec, std::uint64_t seed,
+                      unsigned threads, std::size_t n_paths, const GreeksOut& out) {
+    const std::size_t m = h.theta.size(), n_in = greek_inputs(m), n_k = K.size();
+    if (m == 0 || opt.n_steps < 1 || opt.n_steps % static_cast<int>(m))
+        throw std::invalid_argument("n_steps must be a positive multiple of the theta buckets");
+    if (!(T > 0.0) || n_paths < 2) throw std::invalid_argument("need T > 0 and two paths");
+    if (!(opt.psi_c >= 1.0 && opt.psi_c <= 2.0))
+        throw std::invalid_argument("psi_c must lie in [1, 2]");
+    if (opt.antithetic) throw std::invalid_argument("greeks do not take antithetic paths");
+    if (out.price.size() != n_k || out.price_se.size() != n_k || out.grad.size() != n_k * n_in ||
+        out.grad_se.size() != n_k * n_in)
+        throw std::invalid_argument("output spans do not match the strikes and inputs");
+
+    std::vector<double> p{F, h.v0, h.kappa, h.xi, h.rho};
+    p.insert(p.end(), h.theta.begin(), h.theta.end());
+    check(p);
+
+    std::vector<double> dh(n_in);
+    std::vector<std::vector<double>> bumped;
+    if (spec.mode == Sens::bump) {
+        if (!(spec.bump > 0.0)) throw std::invalid_argument("bump must be positive");
+        for (std::size_t i = 0; i < n_in; ++i) {
+            dh[i] = spec.bump * std::max(std::fabs(p[i]), 1.0);
+            for (double s : {1.0, -1.0}) {
+                bumped.push_back(p);
+                bumped.back()[i] += s * dh[i];
+                check(bumped.back());
+            }
+        }
+    }
+
+    const bool mixed = spec.mixed;
+    const std::size_t steps = static_cast<std::size_t>(opt.n_steps);
+    const std::size_t w = (2 + 2 * n_in) * n_k;
+    const std::size_t blocks = (n_paths + kBlock - 1) / kBlock;
+    std::vector<double> sums(blocks * w, 0.0);
+    std::atomic<bool> ok{true};
+    const Ziggurat& normal = ziggurat();
+
+    for_blocks(n_paths, seed, threads, [&](Xoshiro256& g, std::size_t begin, std::size_t end) {
+        Sums acc{std::span<double>(sums).subspan(begin / kBlock * w, w), n_in};
+        std::vector<double> u(steps), z(steps), da(n_in), db(n_in), gk(n_in);
+        const auto draw = [&] {
+            for (std::size_t k = 0; k < steps; ++k) {
+                u[k] = g.uniform();
+                z[k] = normal(g);
+            }
+        };
+        const auto chain = [&](double a, double b, bool with_grad) {
+            for (std::size_t j = 0; j < n_k; ++j) {
+                const Payoff c = call(F, a, b, K[j], mixed);
+                for (std::size_t i = 0; i < n_in; ++i) gk[i] = c.da * da[i] + c.db * db[i];
+                gk[0] += c.dF;
+                acc.add(j, c.c, std::span<const double>(gk).first(with_grad ? n_in : 0));
+            }
+        };
+        const auto fail = [&] { ok.store(false, std::memory_order_relaxed); };
+
+        switch (spec.mode) {
+        case Sens::price: {
+            const Path<double> path(p, T, opt, mixed);
+            for (std::size_t i = begin; i < end; ++i) {
+                draw();
+                double a = 0.0, b = 0.0;
+                if (!path(u, z, a, b)) return fail();
+                chain(a, b, false);
+            }
+            break;
+        }
+        case Sens::aad: {
+            aad::Tape& tape = aad::tape();
+            tape.clear();
+            std::vector<aad::Number> in;
+            for (double x : p) in.push_back(aad::Number::input(x));
+            const Path<aad::Number> path(in, T, opt, mixed);
+            const std::size_t mark = tape.size();
+            std::vector<double> adj;
+            const auto sweep = [&](const aad::Number& y, std::vector<double>& d) {
+                std::fill(d.begin(), d.end(), 0.0);
+                if (!y.index()) return;
+                tape.backward(y.index(), adj);
+                for (std::size_t k = 0; k < n_in; ++k) d[k] = adj[in[k].index()];
+            };
+            for (std::size_t i = begin; i < end; ++i) {
+                draw();
+                tape.rewind(mark);
+                aad::Number a, b;
+                if (!path(u, z, a, b)) return fail();
+                sweep(a, da);
+                sweep(b, db);
+                chain(a.value(), b.value(), true);
+            }
+            break;
+        }
+        case Sens::forward: {
+            std::vector<Path<Lane>> group;
+            for (std::size_t lo = 0; lo < n_in; lo += kLanes) {
+                std::vector<Lane> in;
+                for (std::size_t k = 0; k < n_in; ++k)
+                    in.push_back(k >= lo && k < lo + kLanes ? Lane::seed(p[k], k - lo)
+                                                            : Lane(p[k]));
+                group.emplace_back(std::move(in), T, opt, mixed);
+            }
+            for (std::size_t i = begin; i < end; ++i) {
+                draw();
+                Lane a, b;
+                for (std::size_t r = 0; r < group.size(); ++r) {
+                    if (!group[r](u, z, a, b)) return fail();
+                    for (std::size_t l = 0; l < kLanes && r * kLanes + l < n_in; ++l) {
+                        da[r * kLanes + l] = a.d[l];
+                        db[r * kLanes + l] = b.d[l];
+                    }
+                }
+                chain(a.v, b.v, true);
+            }
+            break;
+        }
+        case Sens::bump: {
+            const Path<double> base(p, T, opt, mixed);
+            std::vector<Path<double>> shifted;
+            for (const auto& q : bumped) shifted.emplace_back(q, T, opt, mixed);
+            std::vector<double> sa(shifted.size()), sb(shifted.size());
+            for (std::size_t i = begin; i < end; ++i) {
+                draw();
+                double a = 0.0, b = 0.0;
+                if (!base(u, z, a, b)) return fail();
+                for (std::size_t k = 0; k < shifted.size(); ++k)
+                    if (!shifted[k](u, z, sa[k], sb[k])) return fail();
+                for (std::size_t j = 0; j < n_k; ++j) {
+                    for (std::size_t k = 0; k < n_in; ++k) {
+                        const std::size_t up = 2 * k, dn = 2 * k + 1;
+                        const double cu = call(bumped[up][0], sa[up], sb[up], K[j], mixed).c;
+                        const double cd = call(bumped[dn][0], sa[dn], sb[dn], K[j], mixed).c;
+                        gk[k] = (cu - cd) / (2.0 * dh[k]);
+                    }
+                    acc.add(j, call(F, a, b, K[j], mixed).c, gk);
+                }
+            }
+            break;
+        }
+        }
+    });
+    if (!ok)
+        throw std::domain_error(
+            "martingale correction undefined at this step size, use a smaller dt");
+
+    const double N = static_cast<double>(n_paths);
+    const auto moments = [&](std::size_t col, double& mean, double& se) {
+        double s = 0.0, s2 = 0.0;
+        for (std::size_t b = 0; b < blocks; ++b) {
+            s += sums[b * w + col];
+            s2 += sums[b * w + col + 1];
+        }
+        mean = s / N;
+        se = std::sqrt(std::max(s2 / N - mean * mean, 0.0) / (N - 1.0));
+    };
+    const std::size_t stride = 2 + 2 * n_in;
+    for (std::size_t j = 0; j < n_k; ++j) {
+        moments(j * stride, out.price[j], out.price_se[j]);
+        for (std::size_t i = 0; i < n_in; ++i)
+            moments(j * stride + 2 + 2 * i, out.grad[j * n_in + i], out.grad_se[j * n_in + i]);
+    }
+}
+
+}
