@@ -2,6 +2,7 @@ from dataclasses import astuple, replace
 
 import numpy as np
 import pytest
+import synthetic
 from scipy.integrate import quad
 from scipy.optimize import minimize
 from scipy.special import gamma
@@ -251,3 +252,12 @@ def test_xi_put_call_parity():
     m = rh.RoughHestonXi(fv, 1.0, 0.5, -0.7, 0.1)
     call, put = m.price(F, K, 0.25), m.price(F, K, 0.25, kind="put")
     np.testing.assert_allclose(call - put, F - K, atol=1e-9)
+
+
+def test_calibrate_xi_recovers_the_model():
+    fv = varswap.ForwardVariance(np.array([0.05, 0.2]), np.array([0.0015, 0.0075]))
+    true = rh.RoughHestonXi(fv, 2.0, 0.6, -0.65, 0.15, n_steps=50)
+    w = lambda k, t: calib.model_vols(true, 100.0, 100.0 * np.exp(k), t) ** 2 * t  # noqa: E731
+    got = rh.calibrate_xi(synthetic.smiles(w, [0.05, 0.2]), n_steps=50)
+    np.testing.assert_allclose([got.nu, got.rho, got.H], [0.6, -0.65, 0.15], atol=2e-3)
+    np.testing.assert_allclose(got.xi.W, fv.W, rtol=1e-4)

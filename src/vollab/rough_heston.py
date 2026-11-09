@@ -8,7 +8,8 @@ from numpy.typing import ArrayLike
 from scipy.optimize import minimize
 from scipy.special import gamma, gammainc
 
-from vollab import fourier
+from vollab import calib, fourier, levy
+from vollab.surface import Smile
 from vollab.varswap import ForwardVariance
 
 
@@ -150,6 +151,39 @@ class RoughHestonXi:
         return np.exp((at[:, :-1] - at[:, 1:]) @ xi).reshape(u.shape)
 
     price = RoughHeston.price
+
+
+def atm_curve(smiles: list[Smile]) -> ForwardVariance:
+    T = np.array([s.T for s in smiles])
+    W = np.array([np.interp(0.0, s.k, s.iv) ** 2 * s.T for s in smiles])
+    return ForwardVariance(T, np.maximum.accumulate(W))
+
+
+def calibrate_xi(
+    smiles: list[Smile],
+    jumps: tuple[float, float, float] | None = None,
+    delta: tuple[float, float] = (0.05, 0.95),
+    n_steps: int = 100,
+    N: int = 256,
+    start: RoughHestonXi | None = None,
+):
+    smiles = sorted(smiles, key=lambda s: s.T)
+    base = atm_curve(smiles)
+    n = len(smiles)
+    x0 = [1.0, 0.5, -0.7, 0.1, *[1.0] * n]
+    lo = [0.0, 0.01, -0.999, 0.01, *[0.2] * n]
+    hi = [30.0, 5.0, 0.999, 0.49, *[5.0] * n]
+    if jumps is not None:
+        m = start or calibrate_xi(smiles, None, delta, n_steps, N)
+        x0 = [m.lam, m.nu, m.rho, m.H, *jumps, *(m.xi.xi / base.xi)]
+        lo[4:4] = [0.0, -0.6, 0.01]
+        hi[4:4] = [10.0, 0.2, 0.6]
+
+    def make(x):
+        m = RoughHestonXi(base.scaled(x[-n:]), *x[:4], n_steps=n_steps)
+        return m if jumps is None else levy.Jumps(m, *x[4:7])
+
+    return calib.fit(make, x0, (lo, hi), smiles, delta, N)
 
 
 def lift_weights(H: float, n: int) -> tuple[np.ndarray, np.ndarray]:
