@@ -1,4 +1,4 @@
-from dataclasses import replace
+from dataclasses import astuple, replace
 
 import numpy as np
 import pytest
@@ -104,3 +104,50 @@ def test_short_skew_power_law():
     assert slope == pytest.approx(ROUGH.H - 0.5, abs=0.04)
     flat = np.array([atm_skew(HESTON, t) for t in T])
     assert abs(np.diff(np.log(-flat))[0] / np.diff(np.log(T))[0]) < 0.01
+
+
+def test_lift_kernel_improves_with_factors():
+    t = np.array([0.01, 0.1, 1.0])
+    want = t ** (ROUGH.H - 0.5) / gamma(ROUGH.H + 0.5)
+
+    def err(n):
+        c, x = rh.lift_weights(ROUGH.H, n)
+        return np.abs((c * np.exp(-np.outer(t, x))).sum(1) / want - 1).max()
+
+    assert err(20) > err(80) > err(320)
+    assert err(320) < 0.05
+
+
+def test_one_factor_lift_at_zero_speed_is_heston():
+    def lift(n):
+        return rh.LiftedHeston(*astuple(HESTON), np.array([1.0]), np.array([0.0]), n)
+
+    errs = [np.abs(cos_fixed(lift(n)) - cos_fixed(HESTON)).max() for n in (200, 400, 800)]
+    assert errs[2] < 3e-5
+    assert errs[0] / errs[1] == pytest.approx(4.0, rel=0.05)
+
+
+def test_lift_converges_to_rough():
+    T = 0.5
+    want = calib.model_vols(ROUGH, F, K, T)
+    errs = [
+        np.abs(calib.model_vols(rh.LiftedHeston.from_rough(ROUGH, n), F, K, T) - want).max()
+        for n in (10, 40, 160)
+    ]
+    assert errs[0] > errs[1] > errs[2]
+    assert errs[2] < 1.5e-3
+
+
+def test_lifted_monte_carlo_converges_to_fourier():
+    m = rh.LiftedHeston.from_rough(ROUGH, 20)
+    T = 0.5
+    want = m.price(F, K, T)
+    errs = []
+    for n in (50, 400):
+        X, V = m.simulate(T, n, 50_000, seed=3)
+        payoff = np.maximum(F * np.exp(X)[:, None] - K, 0.0)
+        mc, se = payoff.mean(0), payoff.std(0) / np.sqrt(len(X))
+        errs.append(np.abs(mc - want) - 4 * se)
+    assert errs[0].max() > 0.05
+    assert errs[1].max() < 0.04
+    assert V.mean() == pytest.approx(m.theta, abs=4 * V.std() / np.sqrt(len(V)))
