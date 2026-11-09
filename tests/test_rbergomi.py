@@ -143,6 +143,20 @@ def test_mixed_estimator_agrees_with_plain_payoffs_at_lower_variance(backend):
     assert np.all(mixed.iv_stderr[1:] < 0.65 * base.iv_stderr[1:])
 
 
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_mixed_estimator_survives_a_degenerate_control(backend):
+    m = rb.RoughBergomi(xi=0.0137, eta=0.189, H=0.457, rho=-0.234)
+    K = np.exp(np.linspace(-0.35, 0.23, 11))
+    kw = dict(n_paths=20_000, seed=1, antithetic=True, backend=backend)
+    mixed = rb.smile(m, K, 1.0, 64, estimator="mixed", **kw)
+    base = rb.smile(m, K, 1.0, 64, estimator="base", **kw)
+    assert np.all(np.isfinite(mixed.iv))
+    assert np.all(np.abs(mixed.iv / np.sqrt(m.xi) - 1.0) < 0.1)
+    near = slice(3, 9)
+    gap = np.abs(base.iv[near] - mixed.iv[near])
+    assert np.all(gap < 4 * np.hypot(base.iv_stderr[near], mixed.iv_stderr[near]))
+
+
 @needs_core
 def test_cpp_mixed_estimator_matches_numpy_on_the_same_paths():
     t = rb.terminal(BLP, 0.25, 32, 20_000, antithetic=True, seed=4)

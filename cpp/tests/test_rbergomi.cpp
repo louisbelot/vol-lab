@@ -183,6 +183,27 @@ TEST(MixedEstimator, ExactWithoutCorrelationOrVolOfVol) {
     }
 }
 
+TEST(MixedEstimator, DropsAControlThatMissesItsMean) {
+    const std::size_t n = 200'000;
+    const double xi = 0.0137, rho = -0.234;
+    const auto o = simulate({0.189, 0.457, rho}, 1.0, std::vector<double>(64, xi), n, true, 3);
+    const std::vector<double> k{-0.35, -0.3, -0.25, -0.19};
+    std::vector<double> price(4), se(4);
+    vl::mixed_otm(o.log_s1, o.qv, rho, true, k, 0, price, se);
+    for (int j = 0; j < 4; ++j) {
+        const double K = std::exp(k[j]);
+        std::vector<double> pay(n / 2);
+        for (std::size_t i = 0; i < n / 2; ++i)
+            pay[i] = 0.5 * (std::max(K - std::exp(o.log_s[i]), 0.0) +
+                            std::max(K - std::exp(o.log_s[n / 2 + i]), 0.0));
+        EXPECT_GT(price[j], 0.0);
+        EXPECT_LT(std::fabs(price[j] - mean(pay)), 4 * std::hypot(se[j], stderr_of_mean(pay)));
+        if (j > 0) {
+            EXPECT_GT(price[j], price[j - 1]);
+        }
+    }
+}
+
 TEST(MixedEstimator, AgreesWithThePlainEstimatorAndBeatsIt) {
     const std::size_t n = 200'000;
     const auto o = simulate(kBLP, 0.25, std::vector<double>(64, 0.235 * 0.235), n, true, 11);

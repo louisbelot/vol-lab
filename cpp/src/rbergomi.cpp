@@ -135,6 +135,8 @@ void rbergomi(const RoughBergomi& m, double T, std::span<const double> xi, bool 
     });
 }
 
+constexpr double kControlZ = 5.0;
+
 void mixed_otm(std::span<const double> log_s1, std::span<const double> qv, double rho,
                bool antithetic, std::span<const double> k, unsigned threads,
                std::span<double> price, std::span<double> se) {
@@ -177,9 +179,10 @@ void mixed_otm(std::span<const double> log_s1, std::span<const double> qv, doubl
         }
         const double N = static_cast<double>(n);
         const double cxx = sxx - sx * sx / N, cxy = sxy - sx * sy / N, cyy = syy - sy * sy / N;
-        const double alpha = cyy > 0.0 ? -cxy / cyy : 0.0;
-        const double ey = black_otm(1.0, 0.0, K, kj, r2 * q_max, s);
-        price[j] = x0 + sx / N + alpha * (y0 + sy / N - ey);
+        const double dy = y0 + sy / N - black_otm(1.0, 0.0, K, kj, r2 * q_max, s);
+        const bool usable = cyy > 0.0 && dy * dy * N * (N - 1.0) < kControlZ * kControlZ * cyy;
+        const double alpha = usable ? -cxy / cyy : 0.0;
+        price[j] = x0 + sx / N + alpha * dy;
         const double v = (cxx + 2.0 * alpha * cxy + alpha * alpha * cyy) / (N - 1.0);
         se[j] = std::sqrt(std::max(v, 0.0) / N);
     });

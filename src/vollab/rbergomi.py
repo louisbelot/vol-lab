@@ -20,6 +20,7 @@ from vollab.surface import Smile, delta_band, vol_weights
 
 Scheme = Literal["hybrid", "exact"]
 Estimator = Literal["base", "mixed"]
+CONTROL_Z = 5.0
 BOUNDS = ([0.01, 0.05, -0.999], [0.49, 6.0, 0.999])
 
 
@@ -231,9 +232,12 @@ def mixed_otm(
         Y = _pairs(black_otm(log_s1, kj, rho**2 * (q_max - qv)), antithetic)
         dy = Y - Y.mean()
         cyy = dy @ dy
-        alpha = -((X - X.mean()) @ dy) / cyy if cyy > 0.0 else 0.0
+        n = len(Y)
+        miss = Y.mean() - black_otm(0.0, kj, rho**2 * q_max)
+        usable = cyy > 0.0 and miss**2 * n * (n - 1) < CONTROL_Z**2 * cyy
+        alpha = -((X - X.mean()) @ dy) / cyy if usable else 0.0
         Z = X + alpha * Y
-        price[j] = Z.mean() - alpha * black_otm(0.0, kj, rho**2 * q_max)
+        price[j] = X.mean() + alpha * miss
         se[j] = Z.std(ddof=1) / np.sqrt(len(Z))
     return price, se
 
