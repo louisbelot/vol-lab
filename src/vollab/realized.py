@@ -26,9 +26,6 @@ class Bars(NamedTuple):
     low: np.ndarray
     close: np.ndarray
 
-    def since(self, day: str) -> Bars:
-        return Bars(*(x[self.date >= np.datetime64(day)] for x in self))
-
 
 def parse_yahoo(payload: dict) -> Bars:
     r = payload["chart"]["result"][0]
