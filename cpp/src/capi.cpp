@@ -5,6 +5,7 @@
 #include <stdexcept>
 #include <string>
 
+#include "vl/greeks.hpp"
 #include "vl/mc.hpp"
 #include "vl/normal.hpp"
 #include "vl/parallel.hpp"
@@ -39,7 +40,7 @@ std::size_t count(int64_t n) {
 
 extern "C" {
 
-int vl_abi_version(void) { return 3; }
+int vl_abi_version(void) { return 4; }
 
 const char* vl_last_error(void) { return last_error.c_str(); }
 
@@ -57,6 +58,24 @@ int vl_heston_qe(double v0, double kappa, double theta, double xi, double rho, d
         const auto n = count(n_out);
         vl::heston_qe({v0, kappa, theta, xi, rho}, F, T, opt, seed, threads_arg(threads),
                       std::span(S, n), std::span(v, n));
+    });
+}
+
+int vl_heston_qe_greeks(double F, double v0, double kappa, double xi, double rho,
+                        const double* theta, int n_theta, double T, int n_steps, int martingale,
+                        double psi_c, const double* K, int64_t n_k, int mode, int mixed,
+                        double bump, uint64_t seed, int threads, int64_t n_paths,
+                        double* price, double* price_se, double* grad, double* grad_se) {
+    return guarded([&] {
+        if (n_theta < 1 || mode < 0 || mode > 3) throw std::invalid_argument("bad theta or mode");
+        const auto m = static_cast<std::size_t>(n_theta), nk = count(n_k);
+        const auto ng = nk * vl::greek_inputs(m);
+        const vl::QEOptions opt{n_steps, martingale != 0, psi_c, false};
+        const vl::GreeksSpec spec{static_cast<vl::Sens>(mode), mixed != 0, bump};
+        vl::heston_qe_greeks({v0, kappa, xi, rho, std::span(theta, m)}, F, T, opt,
+                             std::span(K, nk), spec, seed, threads_arg(threads), count(n_paths),
+                             {std::span(price, nk), std::span(price_se, nk), std::span(grad, ng),
+                              std::span(grad_se, ng)});
     });
 }
 

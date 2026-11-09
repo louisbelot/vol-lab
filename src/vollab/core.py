@@ -13,7 +13,7 @@ from vollab.heston import Heston
 
 Backend = Literal["numpy", "cpp"]
 
-ABI = 3
+ABI = 4
 _LIBS = {"win32": "libvollab_core.dll", "darwin": "libvollab_core.dylib"}
 _F64 = np.ctypeslib.ndpointer(np.float64, flags="C_CONTIGUOUS")
 
@@ -38,6 +38,23 @@ def _lib() -> ctypes.CDLL | None:
     lib.vl_ndtri.argtypes = [_F64, _F64, i64]
     lib.vl_ndtri.restype = None
     lib.vl_heston_qe.argtypes = [d] * 7 + [i, i, d, i, u64, i, i64, _F64, _F64]
+    lib.vl_heston_qe_greeks.argtypes = [d] * 5 + [
+        _F64,
+        i,
+        d,
+        i,
+        i,
+        d,
+        _F64,
+        i64,
+        i,
+        i,
+        d,
+        u64,
+        i,
+        i64,
+    ]
+    lib.vl_heston_qe_greeks.argtypes += [_F64] * 4
     lib.vl_gbm_averages.argtypes = [d] * 5 + [i, i, u64, i, i64, _F64, _F64]
     lib.vl_barrier_paths.argtypes = [d] * 6 + [i, i, i, i, u64, i, i64, _F64, _F64, _F64]
     lib.vl_rbergomi.argtypes = [d] * 4 + [_F64, i, i, u64, i, i64, _F64, _F64, _F64]
@@ -109,6 +126,38 @@ def heston_qe(
     )
     _check(lib, code)
     return S, v
+
+
+SENS = {"price": 0, "aad": 1, "forward": 2, "bump": 3}
+
+
+def heston_qe_greeks(
+    params: tuple[float, float, float, float, float],
+    theta: np.ndarray,
+    T: float,
+    K: np.ndarray,
+    n_steps: int,
+    n_paths: int,
+    method: str = "aad",
+    mixed: bool = False,
+    martingale: bool = True,
+    psi_c: float = 1.5,
+    bump: float = 1e-4,
+    seed: int | np.random.Generator | None = None,
+    threads: int = 0,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    if method not in SENS:
+        raise ValueError(f"method must be one of {sorted(SENS)}, got {method!r}")
+    lib = _require()
+    theta = np.ascontiguousarray(theta, dtype=np.float64)
+    K = np.ascontiguousarray(K, dtype=np.float64)
+    n_in = 5 + theta.size
+    out = np.empty(K.size), np.empty(K.size), np.empty(K.size * n_in), np.empty(K.size * n_in)
+    grid = (theta, theta.size, T, n_steps, martingale, psi_c, K, K.size)
+    run = (SENS[method], mixed, bump, seed64(seed), threads, n_paths)
+    _check(lib, lib.vl_heston_qe_greeks(*params, *grid, *run, *out))
+    price, price_se, grad, grad_se = out
+    return price, price_se, grad.reshape(K.size, n_in), grad_se.reshape(K.size, n_in)
 
 
 def gbm_averages(
