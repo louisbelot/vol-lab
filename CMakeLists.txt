@@ -42,7 +42,7 @@ if(VL_TESTS)
 
   enable_testing()
   add_executable(vl_tests cpp/tests/test_rng.cpp cpp/tests/test_ziggurat.cpp cpp/tests/test_mc.cpp
-    cpp/tests/test_pde.cpp cpp/tests/test_rbergomi.cpp)
+    cpp/tests/test_pde.cpp cpp/tests/test_rbergomi.cpp cpp/tests/test_aad.cpp)
   target_link_libraries(vl_tests PRIVATE vl GTest::gtest_main)
   if(MINGW)
     target_link_options(vl_tests PRIVATE -static)
