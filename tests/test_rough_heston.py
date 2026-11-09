@@ -2,6 +2,8 @@ from dataclasses import astuple, replace
 
 import numpy as np
 import pytest
+from scipy.integrate import quad
+from scipy.optimize import minimize
 from scipy.special import gamma
 
 from vollab import calib, fourier, varswap
@@ -151,6 +153,59 @@ def test_lifted_monte_carlo_converges_to_fourier():
     assert errs[0].max() > 0.05
     assert errs[1].max() < 0.04
     assert V.mean() == pytest.approx(m.theta, abs=4 * V.std() / np.sqrt(len(V)))
+
+
+def test_kernel_error_matches_quadrature():
+    H, T = 0.1, 1.0
+    c, x = rh.lift_weights(H, 5)
+
+    def gap(t):
+        return t ** (H - 0.5) / gamma(H + 0.5) - (c * np.exp(-x * t)).sum()
+
+    num = quad(lambda t: gap(t) ** 2, 0, T, limit=500, points=[1e-8, 1e-6, 1e-4, 1e-2])[0]
+    den = T ** (2 * H) / (2 * H * gamma(H + 0.5) ** 2)
+    assert rh.kernel_error(H, c, x, T) == pytest.approx(np.sqrt(num / den), rel=1e-9)
+    assert rh.kernel_error(H, [1.0], [0.0], T) == pytest.approx(
+        rh.kernel_error(H, [1.0], [1e-12], T), rel=1e-8
+    )
+
+
+def test_kernel_fit_beats_the_partition():
+    errs = [rh.kernel_error(0.1, *rh.kernel_fit(0.1, n, 1.0), 1.0) for n in (1, 2, 4, 6)]
+    assert all(a > b for a, b in zip(errs, errs[1:], strict=False))
+    assert errs[-1] < 0.125
+    assert errs[2] < rh.kernel_error(0.1, *rh.lift_weights(0.1, 40), 1.0)
+
+
+def test_kernel_fit_is_the_multistart_minimum():
+    H, T, n = 0.1, 1.0, 3
+    rng = np.random.default_rng(0)
+
+    def err2(z):
+        return rh.kernel_error(H, np.exp(z[:n]), np.exp(z[n:]), T) ** 2
+
+    best = min(
+        minimize(
+            err2,
+            np.r_[rng.normal(0, 1, n), np.sort(rng.uniform(-2, 10, n))],
+            method="BFGS",
+            options=dict(gtol=1e-14, maxiter=5000),
+        ).fun
+        for _ in range(8)
+    )
+    c, x = rh.kernel_fit(H, n, T)
+    assert np.all(c > 0) and np.all(np.diff(x) > 0)
+    assert rh.kernel_error(H, c, x, T) <= np.sqrt(best) * (1 + 1e-6)
+
+
+def test_fitted_lift_needs_few_factors():
+    T = 0.5
+    want = calib.model_vols(ROUGH, F, K, T)
+    fitted = rh.LiftedHeston.from_rough(ROUGH, 4, T=2.0)
+    wide = rh.LiftedHeston.from_rough(ROUGH, 20)
+    gap = np.abs(calib.model_vols(fitted, F, K, T) - want).max()
+    assert gap < 2.5e-3
+    assert gap < np.abs(calib.model_vols(wide, F, K, T) - want).max() / 2
 
 
 def mean_curve(m, horizon=2.0, n=2000):

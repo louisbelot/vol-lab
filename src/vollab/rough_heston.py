@@ -5,7 +5,8 @@ from functools import partial
 
 import numpy as np
 from numpy.typing import ArrayLike
-from scipy.special import gamma
+from scipy.optimize import minimize
+from scipy.special import gamma, gammainc
 
 from vollab import fourier
 from vollab.varswap import ForwardVariance
@@ -166,6 +167,46 @@ def lift_weights(H: float, n: int) -> tuple[np.ndarray, np.ndarray]:
     return c, x
 
 
+def kernel_error(H: float, c: ArrayLike, x: ArrayLike, T: float) -> float:
+    alpha = H + 0.5
+    c, x = np.asarray(c, dtype=float), np.asarray(x, dtype=float)
+    norm = T ** (2 * H) / (2 * H * gamma(alpha) ** 2)
+    xs = np.where(x > 0, x, 1.0)
+    b = np.where(x > 0, xs**-alpha * gammainc(alpha, x * T), T**alpha / gamma(alpha + 1))
+    s = x[:, None] + x[None, :]
+    ss = np.where(s > 0, s, 1.0)
+    G = np.where(s > 0, -np.expm1(-s * T) / ss, T)
+    return float(np.sqrt(max(norm - 2 * c @ b + c @ G @ c, 0.0) / norm))
+
+
+def kernel_fit(H: float, n: int, T: float) -> tuple[np.ndarray, np.ndarray]:
+    def solve(z0):
+        k = len(z0) // 2
+        with np.errstate(over="ignore", invalid="ignore"):
+            return minimize(
+                lambda z: kernel_error(H, np.exp(z[:k]), np.exp(z[k:]), T) ** 2,
+                z0,
+                method="BFGS",
+                options=dict(gtol=1e-14, maxiter=5000),
+            )
+
+    best = solve(np.array([np.log(T ** (H - 0.5) / gamma(H + 0.5)), -np.log(T)])).x
+    for k in range(1, n):
+        order = np.argsort(best[k:])
+        c, x = best[:k][order], best[k:][order]
+        edges = np.r_[x[0] - 2.0, x, x[-1] + 2.0]
+        starts = [
+            np.r_[c, c.min(), x, 0.5 * (lo + hi)]
+            for lo, hi in zip(edges[:-1], edges[1:], strict=True)
+        ]
+        if k > 1:
+            old, new = np.linspace(0.0, 1.0, k), np.linspace(0.0, 1.0, k + 1)
+            starts.append(np.r_[np.interp(new, old, c) - np.log1p(1 / k), np.interp(new, old, x)])
+        best = min((solve(z0) for z0 in starts), key=lambda r: r.fun).x
+    order = np.argsort(best[n:])
+    return np.exp(best[:n])[order], np.exp(best[n:])[order]
+
+
 @dataclass(frozen=True)
 class LiftedHeston:
     v0: float
@@ -178,8 +219,10 @@ class LiftedHeston:
     n_steps: int = 400
 
     @classmethod
-    def from_rough(cls, m: RoughHeston, n: int = 20, n_steps: int = 400) -> LiftedHeston:
-        c, x = lift_weights(m.H, n)
+    def from_rough(
+        cls, m: RoughHeston, n: int = 20, n_steps: int = 400, T: float | None = None
+    ) -> LiftedHeston:
+        c, x = lift_weights(m.H, n) if T is None else kernel_fit(m.H, n, T)
         return cls(m.v0, m.lam, m.theta, m.nu, m.rho, c, x, n_steps)
 
     def g0(self, t: ArrayLike) -> np.ndarray:
