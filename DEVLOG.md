@@ -1239,3 +1239,74 @@ Design notes and things that went wrong:
 Next: SPX pricing for the quintic by Fourier (the polynomial-Volterra Riccati route), the
 quintic simulator in the C++ core, a smooth spline forward variance curve, and the same
 joint fit on several dates to see whether the SPX level miss persists.
+
+## 2026-11-08: Jump models, rough Heston and lifted Heston on the SPY short end
+
+Built:
+
+- `fourier.cos_price`: COS with the interval taken from cumulants read off a contour FFT of
+  ln E[e^(zX)], so any characteristic function prices without hand-written cumulants.
+  `cos_converged` is the doubling loop that `Heston.price` had inline.
+- `calib.py`: `model_vols` (moved out of `heston.py`) and `fit`, the spread-weighted
+  least squares between two deltas, which now serves Heston, Bates, Kou and rough Heston.
+- `levy.py`: Merton, Kou, variance gamma and CGMY written as Levy exponents with one shared
+  martingale correction, and Bates as Heston times the Merton jump factor.
+- `rough_heston.py`: the fractional Riccati equation by Adams weights with an implicit
+  corrector solved as a quadratic, Mittag-Leffler means, Abi Jaber's lifted Heston (ETD2RK
+  for the stiff factors) and its implicit Euler simulator.
+- `examples/spy_jumps.py` and `docs/spy_jumps.png`: Heston, Bates, Kou and rough Heston
+  fitted to eight SPY expiries from 9 to 104 days, plus the ATM skew term structure.
+
+Checks:
+
+- CGMY at Y = 0.5, 1.5, 1.98 and variance gamma at T = 0.1 and 1 against Fang and
+  Oosterlee's published prices to 1e-8. Merton against the Poisson series to 1e-10, Kou
+  against 400,000 exact paths, Merton and Kou cumulants against closed forms, Bates against
+  Heston and Merton in the two limits, Lewis against COS for every model.
+- Rough Heston at H = 1/2 against Heston with order-two convergence (error ratios 4.0),
+  the mean integrated variance against the Mittag-Leffler formula, convergence in steps,
+  parity, and the short-maturity skew against rho nu / (2 sqrt v0) T^(H-1/2) / Gamma(H+5/2)
+  (ratio 0.994 at T = 1e-6). The explicit Adams predictor returns NaN from u = 150 on
+  with 200 steps; a test pins that the implicit step stays finite there.
+- Lifted Heston: one factor at speed zero is Heston, the kernel error falls with n, prices
+  approach rough Heston as n grows, and the simulator approaches the Fourier price as the
+  step shrinks.
+- 844 Python tests (46 new), ruff clean.
+
+SPY results (6 November close) are in the README. Bates fits best on seven of eight
+expiries and matches the market's ATM skew at 9 days (1.535 against 1.542) with rare big
+jumps, 0.21 a year at a mean log size of -0.26. Heston and rough Heston are 0.3 too steep
+through 20 days; rough Heston picked H = 0.32 and barely beats Heston, because with a flat
+theta it spends itself on the ATM term structure. Kou cannot carry the ATM term structure
+at all.
+
+Design notes and things that went wrong:
+
+- The first rough Heston solver was the textbook explicit predictor-corrector. At
+  H = 1/2 it matched Heston, so it looked fine, but the prices moved by 1e-3 between 160
+  and 320 COS terms and went NaN at 640. The explicit step is unstable once
+  dt^alpha nu |u| is order one, and dt^alpha shrinks slowly for alpha = 0.6. Making only
+  the corrector implicit turns each step into a quadratic with a closed-form root and
+  removes the problem; the predictor is not needed at all.
+- The quadratic has two roots. The stable form 2 a0 / (q - a1) gives the one near the
+  history term while the step is small, but the code keeps whichever root is closer to
+  the previous h, so the branch never jumps.
+- I first tested H = 1/2 convergence with each model's own COS interval, and the ratio
+  came out 3.7 instead of 4: the COS error of the two intervals was in the difference. A
+  fixed shared interval gives 4.00.
+- The lifted simulator has an Euler bias of 0.15 at 50 steps and 0.03 at 400 on an ATM
+  call worth 3.3; my first test compared 200 steps against the Fourier price at 4 standard
+  errors and failed. The test now checks that the gap shrinks with the step.
+- Bates from one start landed on 20 jumps a year of size 1%: a diffusion in disguise
+  and a worse fit. Three starts, keep the cheapest.
+- The 20-factor lift with the paper's partition is 0.35 to 0.55 vol points off rough
+  Heston on this parameter set, more than I expected; the kernel itself is 7% to 15% low
+  between 0.01 and 1 year. The table is in the README.
+- The Mittag-Leffler series loses everything to cancellation past |z| of about 10. It is
+  only used for means at moderate lam T^alpha.
+
+Next: rough Heston with a forward variance curve in place of flat theta (the
+El Euch-Rosenbaum theta(t) form) so it can fit the ATM term structure and spend its
+parameters on the skew, a least-squares kernel fit for the lift (Bayer and Breneis) to
+see how few factors really suffice, Merton and Kou jumps added to rough Heston, and the
+same short-end fit across several dates.
