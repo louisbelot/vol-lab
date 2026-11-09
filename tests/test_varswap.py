@@ -2,7 +2,7 @@ import numpy as np
 import pytest
 from scipy.integrate import quad
 
-from vollab import calib, heston, svi, varswap
+from vollab import calib, heston, levy, svi, varswap
 
 
 @pytest.mark.parametrize("w0", [1e-4, 0.04, 1.0])
@@ -75,3 +75,56 @@ def test_minus_takes_a_rate_off_every_level():
     lo = fv.minus(0.03)
     assert lo.xi == pytest.approx(fv.xi - 0.03, rel=1e-12)
     assert fv.minus(0.045).xi[0] == pytest.approx(1e-6)
+
+
+F, T30 = 100.0, 30 / 365
+HESTON = heston.Heston(v0=0.04, kappa=2.0, theta=0.05, xi=0.6, rho=-0.7)
+
+
+def heston_strip(K):
+    return varswap.strip(
+        K, varswap.otm_strip(lambda k, kind: HESTON.price(F, k, T30, kind=kind), K, F), F, T30
+    )
+
+
+@pytest.mark.parametrize("dK", [2.5, 1.0, 0.25])
+def test_strip_bias_is_dk_squared(dK):
+    K = np.arange(dK, 400.0, dK)
+    true = HESTON.integrated_variance(T30) / T30
+    bias = dK**2 / (6.0 * T30 * F**2)
+    assert heston_strip(K) - true == pytest.approx(bias, rel=2e-3)
+
+
+def test_strip_truncation():
+    true = HESTON.integrated_variance(T30) / T30
+    narrow, wide = (
+        heston_strip(np.arange(90.0, 110.5, 0.5)),
+        heston_strip(np.arange(60.0, 140.5, 0.5)),
+    )
+    assert narrow < true - 1e-3
+    assert wide == pytest.approx(true + 0.25 / (6 * T30 * F**2), abs=1e-7)
+
+
+def test_strip_off_grid_forward():
+    K = np.arange(0.37, 400.0, 1.0)
+    true = HESTON.integrated_variance(T30) / T30
+    assert heston_strip(K) - true == pytest.approx(1.0 / (6.0 * T30 * F**2), rel=0.03)
+
+
+def test_strip_prices_log_contract_under_jumps():
+    m = levy.Merton(sigma=0.15, lam=1.0, mu=-0.1, delta=0.1)
+    K = np.arange(0.25, 400.0, 0.25)
+    Q = varswap.otm_strip(lambda k, kind: m.price(F, k, T30, kind=kind), K, F)
+    log_contract = m.sigma**2 + 2 * m.lam * (np.exp(m.mu + 0.5 * m.delta**2) - 1 - m.mu)
+    qv = m.sigma**2 + m.lam * (m.mu**2 + m.delta**2)
+    est = varswap.strip(K, Q, F, T30) - 0.0625 / (6 * T30 * F**2)
+    assert est == pytest.approx(log_contract, abs=1e-8)
+    assert qv - est > 1e-3
+
+
+def test_log_variance():
+    r = np.array([-0.2, -0.01, 0.0, 0.01, 0.2])
+    lv = varswap.log_variance(r)
+    assert lv[2] == 0.0
+    assert np.allclose(lv, r**2 + r**3 / 3 + r**4 / 12, atol=1e-5)
+    assert lv[0] < r[0] ** 2 and lv[-1] > r[-1] ** 2

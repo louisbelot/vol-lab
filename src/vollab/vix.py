@@ -6,6 +6,7 @@ from datetime import date, datetime, time, timezone
 
 import numpy as np
 
+from vollab import varswap
 from vollab.chains import NEW_YORK, parse_occ
 
 MINUTES_PER_YEAR = 365 * 1440
@@ -54,7 +55,7 @@ class Term:
 
     @property
     def variance(self) -> float:
-        return (2.0 * self.contributions.sum() - (self.F / self.K0 - 1.0) ** 2) / self.T
+        return varswap.strip(self.K, self.Q, self.F, self.T, np.exp(-self.R * self.T))
 
 
 def _quoted(bid, ask):

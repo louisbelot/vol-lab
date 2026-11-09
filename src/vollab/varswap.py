@@ -25,6 +25,25 @@ def total_variance(w: Callable[[np.ndarray], np.ndarray], k_max: float = np.inf)
     return quad(f, -k_max, 0.0, **opts)[0] + quad(f, 0.0, k_max, **opts)[0]
 
 
+def strip(K: ArrayLike, Q: ArrayLike, F: float, T: float, D: float = 1.0) -> float:
+    K, Q = np.asarray(K, dtype=float), np.asarray(Q, dtype=float)
+    K0 = K[np.searchsorted(K, F, side="right") - 1]
+    return float((2.0 * np.sum(np.gradient(K) / K**2 * Q) / D - (F / K0 - 1.0) ** 2) / T)
+
+
+def otm_strip(price: Callable[..., np.ndarray], K: ArrayLike, F: float) -> np.ndarray:
+    K = np.asarray(K, dtype=float)
+    k0 = np.searchsorted(K, F, side="right") - 1
+    Q = np.where(K < K[k0], price(K, "put"), price(K, "call"))
+    Q[k0] = 0.5 * (price(K[k0 : k0 + 1], "put")[0] + price(K[k0 : k0 + 1], "call")[0])
+    return Q
+
+
+def log_variance(r: ArrayLike) -> np.ndarray:
+    r = np.asarray(r, dtype=float)
+    return 2.0 * (np.expm1(r) - r)
+
+
 @dataclass(frozen=True, eq=False)
 class ForwardVariance:
     T: np.ndarray
