@@ -1,10 +1,12 @@
+from dataclasses import replace
+
 import numpy as np
 import pytest
-from backends import BACKENDS
+from backends import BACKENDS, needs_core
 from scipy.stats import ncx2
 
 from vollab import heston_mc as hm
-from vollab.heston import Heston
+from vollab.heston import Heston, HestonTerm
 from vollab.mc import estimate
 
 CASES = {
@@ -153,3 +155,68 @@ def test_paths_are_martingales_with_mean_reverting_variance():
         m = estimate(v[i])
         expected = h.theta + (h.v0 - h.theta) * np.exp(-h.kappa * ti)
         assert m.price == pytest.approx(expected, abs=4 * m.stderr)
+
+
+GREEK_MODEL = HestonTerm.buckets(Heston(0.04, 1.5, 0.04, 0.9, -0.7), [0.03, 0.06], 1.0)
+GREEK_K = np.array([80.0, 100.0, 120.0])
+
+
+def cos_greeks(term, F, K, T):
+    out = []
+    for name in ("F", "v0", "kappa", "xi", "rho", "theta0", "theta1"):
+        e = 1e-5 * (F if name == "F" else 1.0)
+        if name == "F":
+            up, dn = term.price(F + e, K, T), term.price(F - e, K, T)
+        elif name.startswith("theta"):
+            j = int(name[-1])
+            th = np.array(term.theta)
+            th[j] += e
+            up = replace(term, theta=tuple(th)).price(F, K, T)
+            th[j] -= 2 * e
+            dn = replace(term, theta=tuple(th)).price(F, K, T)
+        else:
+            x = getattr(term, name)
+            up = replace(term, **{name: x + e}).price(F, K, T)
+            dn = replace(term, **{name: x - e}).price(F, K, T)
+        out.append((up - dn) / (2 * e))
+    return np.array(out).T
+
+
+@needs_core
+def test_adjoint_greeks_match_cos():
+    g = hm.greeks(GREEK_MODEL, 100.0, GREEK_K, 1.0, n_steps=64, n_paths=400_000, seed=5)
+    assert g.names == ("F", "v0", "kappa", "xi", "rho", "theta1", "theta2")
+    ref = cos_greeks(GREEK_MODEL, 100.0, GREEK_K, 1.0)
+    assert np.all(np.abs(g.price - GREEK_MODEL.price(100.0, GREEK_K, 1.0)) < 4 * g.price_se)
+    assert np.all(np.abs(g.grad - ref) < 4 * g.grad_se + 1e-3 * np.abs(ref))
+
+
+@needs_core
+def test_mixed_adjoint_greeks_match_cos_with_smaller_errors():
+    kw = dict(n_steps=64, n_paths=200_000, seed=6)
+    plain = hm.greeks(GREEK_MODEL, 100.0, GREEK_K, 1.0, **kw)
+    g = hm.greeks(GREEK_MODEL, 100.0, GREEK_K, 1.0, mixed=True, **kw)
+    ref = cos_greeks(GREEK_MODEL, 100.0, GREEK_K, 1.0)
+    assert np.all(np.abs(g.grad - ref) < 4 * g.grad_se + 1e-3 * np.abs(ref))
+    assert np.all(g.grad_se < plain.grad_se)
+
+
+@needs_core
+def test_adjoint_and_forward_agree():
+    a = hm.greeks(GREEK_MODEL, 100.0, GREEK_K, 1.0, n_paths=5000, seed=2)
+    f = hm.greeks(GREEK_MODEL, 100.0, GREEK_K, 1.0, n_paths=5000, method="forward", seed=2)
+    np.testing.assert_array_equal(a.price, f.price)
+    np.testing.assert_allclose(a.grad, f.grad, rtol=1e-11, atol=1e-12)
+
+
+@needs_core
+def test_flat_heston_greeks_have_one_theta():
+    h = Heston(0.04, 1.5, 0.04, 0.9, -0.7)
+    g = hm.greeks(h, 100.0, 100.0, 1.0, n_paths=2000, seed=1)
+    assert g.grad.shape == (1, 6) and g.names[-1] == "theta"
+
+
+def test_greeks_reject_uneven_buckets():
+    term = HestonTerm(0.04, 1.5, 0.9, -0.7, (0.03, 0.06), (0.3, 1.0))
+    with pytest.raises(ValueError, match="evenly"):
+        hm.greeks(term, 100.0, 100.0, 1.0)

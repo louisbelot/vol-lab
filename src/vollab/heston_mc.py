@@ -1,18 +1,20 @@
 from __future__ import annotations
 
 from collections import deque
-from typing import Literal
+from typing import Literal, NamedTuple
 
 import numpy as np
+from numpy.typing import ArrayLike
 from scipy.special import ndtri
 
 from vollab import core
 from vollab.bs import Kind, payoff_sign
 from vollab.core import Backend
-from vollab.heston import Heston
+from vollab.heston import Heston, HestonTerm
 from vollab.mc import MCResult, Seed, estimate
 
 Scheme = Literal["qe", "euler"]
+Method = Literal["aad", "forward", "bump"]
 
 
 def variance_moments(h: Heston, v: np.ndarray, dt: float) -> tuple[np.ndarray, np.ndarray]:
@@ -167,3 +169,39 @@ def european(
         half = len(y) // 2
         y, x = 0.5 * (y[:half] + y[half:]), 0.5 * (x[:half] + x[half:])
     return estimate(y, x, D * F) if control else estimate(y)
+
+
+class Greeks(NamedTuple):
+    price: np.ndarray
+    price_se: np.ndarray
+    grad: np.ndarray
+    grad_se: np.ndarray
+    names: tuple[str, ...]
+
+
+def greeks(
+    h: Heston | HestonTerm,
+    F: float,
+    K: ArrayLike,
+    T: float,
+    n_steps: int = 32,
+    n_paths: int = 100_000,
+    method: Method = "aad",
+    mixed: bool = False,
+    martingale: bool = True,
+    psi_c: float = 1.5,
+    bump: float = 1e-4,
+    seed: Seed = None,
+    threads: int = 0,
+) -> Greeks:
+    theta = np.atleast_1d(np.asarray(h.theta, dtype=float))
+    m = theta.size
+    if isinstance(h, HestonTerm) and not np.allclose(h.knots, T * np.arange(1, m + 1) / m):
+        raise ValueError("the theta buckets must split [0, T] evenly")
+    params = (F, h.v0, h.kappa, h.xi, h.rho)
+    opts = dict(mixed=mixed, martingale=martingale, psi_c=psi_c, bump=bump, seed=seed)
+    out = core.heston_qe_greeks(
+        params, theta, T, np.atleast_1d(K), n_steps, n_paths, method, threads=threads, **opts
+    )
+    buckets = ("theta",) if m == 1 else tuple(f"theta{j + 1}" for j in range(m))
+    return Greeks(*out, names=("F", "v0", "kappa", "xi", "rho", *buckets))
