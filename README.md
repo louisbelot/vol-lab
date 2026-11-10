@@ -50,6 +50,9 @@ solver also have a C++20 core, loaded through a small C ABI with ctypes, with nu
 fallback. The core differentiates the QE simulator three ways (a reverse-mode tape, forward
 dual numbers and bumps) on a Heston with a term structure of theta, and a conditional
 estimator fixes the heavy tails of pathwise QE Greeks.
+Local-stochastic vol is calibrated with Guyon and Henry-Labordere's particle method on a
+Heston base, checked at both ends of the mixing fraction against the local vol PDE and
+pure Heston, and used to show how far barriers and the forward skew move on one SPY smile.
 Daily SPX bars since 1990 feed five realized vol estimators (close to close, Parkinson,
 Garman-Klass, Rogers-Satchell, Yang-Zhang), checked on simulated paths with exact
 Brownian-bridge highs and lows, and HAR forecasts of next-month variance that are run out
@@ -371,6 +374,17 @@ net = nc.fit(data, seed=0)  # (log xi T, eta T^H, rho, H, k / sqrt(xi T)) -> vol
 fit = nc.calibrate(net, k, T, iv)  # flat xi, eta, rho and H from quotes, about 6 ms
 fit = nc.calibrate(net, k, T, iv, term=True)  # one xi per expiry
 fit.model, fit.rmse  # a RoughBergomi that rbergomi.smile can reprice
+
+from dataclasses import replace
+
+from vollab import lsv
+
+h = Heston(0.04, 1.5, 0.04, 0.8, -0.7)
+h.local_variance([-0.1, 0.0, 0.1], T=0.5)  # E[V_T | x_T = k] = [0.0609, 0.0206, 0.0106]
+half = replace(h, xi=0.4)  # mixing fraction 0.5
+t = lsv.time_grid(1.0, 1008)  # four steps a day
+lev = lsv.calibrate(half, lambda t, k: h.local_variance(k, t), t, 200_000)  # leverage L(t, x)
+x = lsv.paths(half, lev, 100_000, every=4)  # log(F_t / F_0) at the daily fixings
 ```
 
 `python examples/spy_smile.py`, `python examples/convergence.py`,
@@ -395,6 +409,9 @@ below and draw `docs/dml.png` and `docs/deep_hedging.png`.
 first run simulates the training and test smiles (15 minutes, kept under `data/`); after
 that it trains for 5 minutes, runs the calibrations and draws `docs/neural_calibration.png`,
 about 8 minutes in all.
+`python examples/lsv_mixing.py` (about 7 minutes) and `python examples/spy_lsv.py`
+(about 10 minutes, a cached SPY snapshot) print the LSV tables below and draw
+`docs/lsv_mixing.png` and `docs/spy_lsv.png`.
 `python examples/aad_greeks.py` needs the C++ core, prints the Greek tables below and
 draws `docs/aad_greeks.png` in about a minute.
 `python examples/vix_term.py` needs cached `_SPX` and `_VIX` snapshots
@@ -2389,6 +2406,124 @@ that is off by many standard errors, and prices came back as large as 1e21. The 
 the control applies equals -corr(X, Y) z se(X), with z the control's own z-score against
 its known mean, so it is safe exactly when z is ordinary. The estimator now drops the
 control for a strike when |z| > 5 and falls back to the conditional price alone.
+
+### Local-stochastic volatility by the particle method
+
+Local vol reprices every vanilla but has the wrong dynamics (its forward smile flattens),
+and Heston has sensible dynamics but cannot fit a short-dated equity smile. LSV multiplies
+a Heston variance by a leverage function,
+
+    dX = -1/2 L(t, X)^2 V dt + L(t, X) sqrt(V) dW,   X = log(F_t / F_0),
+
+and by Gyongy's theorem the model has the market's marginals when
+L(t, k)^2 E[V_t | X_t = k] = sigma_Dup(t, k)^2. The conditional expectation depends on the
+law of the process being calibrated, so this is a McKean-Vlasov SDE. Guyon and
+Henry-Labordere (2011) simulate N particles forward and replace E[V_t | X_t = k] at each
+step by a kernel regression across the particles. Calibration and pricing then cost one
+simulation each. A mixing fraction (the share of the Heston vol of vol kept) moves the
+model from pure local vol at 0 to Heston plus a small correction at 1, with the same
+vanillas all along.
+
+`lsv.py` uses a quartic kernel with bandwidth 1.5 sd(X_t) N^(-1/5), evaluated at 81 points
+between the 0.1% and 99.9% quantiles of the particles. The particles are sorted once per
+step and each grid point only touches the ones inside its window, so a step costs about
+two passes over the particles. The variance moves by Andersen's QE step, and X by the
+central scheme with the leverage frozen at the start of the step: the Brownian increment
+driving V is recovered as (V_{n+1} - V_n - kappa (theta - Vbar) dt) / xi. Prices come from
+a second simulation with the stored leverage, so the calibration noise is independent of
+the pricing noise.
+
+The first version also stored L on the 81-point kernel grid. On SPY that put the
+up-and-out call at zero vol of vol 0.10 below the local vol PDE (4 standard errors). The
+conditional variance is smooth, but the short-dated SPY local vol is not (66% at k = -0.1
+against 14% at the money on day one), and linear interpolation of L between 81 nodes
+missed it. Now E[V | X] stays on the kernel grid and the local vol is evaluated on 401
+points, which brought the same price to 12.24 against 12.25 for a plain local vol Monte
+Carlo and 12.23 for the PDE.
+
+A Heston surface is the natural target for checking the method, since at mixing 1 the
+leverage should come out as 1. Its local variance is E[V_T | x_T = k] by the same theorem,
+and `Heston.local_variance` computes it from two Fourier integrals,
+
+    sigma_loc^2(T, k) = int Re[e^{-iuk} psi(u)] du / int Re[e^{-iuk} phi(u)] du,
+    psi(u) = E[V_T e^{iu x_T}] = -2 d_T phi(u) / (u^2 + iu),
+
+because the generator applied to e^{iux} is -1/2 V (iu + u^2) e^{iux}. With
+phi = exp(C + D v0), d_T phi = phi (kappa theta D + v0 D') and D' comes straight from the
+Riccati equation. It matches Dupire on COS prices to 1e-3 at 6 months and 2 years. At 1.5
+days the price finite differences are the worse of the two (a 2e-3 strike step against a
+1.3% standard deviation). Accuracy goes where the density drops below about 1e-8, since
+both integrals become small and oscillatory.
+
+The tests check the kernel against its bias formula: for a local constant regression of
+x^2 on a normal x the bias is h^2 mu_2 (m''/2 + m' f'/f) = h^2 (1 - 2 x^2) / 7, and the
+estimate matches it to 2e-3 where the raw error is up to 8e-3. Other tests: an SSVI
+surface is repriced within 0.25 vol points at 6 months for mixing 0, 0.5 and 1; on a
+Heston target the leverage is within 3% of 1 inside 1.5 standard deviations and a daily
+up-and-out call matches pure Heston Monte Carlo; with no vol of vol the same barrier
+matches the local vol PDE.
+
+![LSV mixing](docs/lsv_mixing.png)
+
+`examples/lsv_mixing.py` calibrates five LSV models to one Heston surface (v0 = theta =
+0.04, kappa 1.5, vol of vol 0.8, rho -0.7) with 200,000 particles at four steps a day and
+prices one-year barriers with daily fixings on 400,000 fresh paths. Every model reprices
+the 1-year 0.74, 1 and 1.22 strikes within 0.08 vol points. Standard errors are 0.0001 or
+less on the options and 0.0008 on the digitals:
+
+| product | mixing 0 | 0.25 | 0.5 | 0.75 | 1 | pure Heston | local vol PDE |
+|---|---|---|---|---|---|---|---|
+| up-and-out call K = 1, U = 1.2 | 0.0377 | 0.0389 | 0.0405 | 0.0418 | 0.0426 | 0.0425 | 0.0377 |
+| down-and-out put K = 1, L = 0.8 | 0.0109 | 0.0103 | 0.0100 | 0.0099 | 0.0101 | 0.0101 | 0.0108 |
+| double no-touch 0.85 / 1.15 | 0.4297 | 0.4375 | 0.4648 | 0.4956 | 0.5236 | 0.5213 | 0.4308 |
+| one-touch 0.85 | 0.3259 | 0.3291 | 0.3279 | 0.3234 | 0.3170 | 0.3184 | 0.3256 |
+
+Both ends land on independent prices: mixing 0 on the PDE and mixing 1 on Heston, each
+within two standard errors. In between, the vanillas are fixed and the double no-touch
+still moves by 22% and the up-and-out by 13%. Local vol is the cheap end for both. The
+forward smile below explains it: six months out, local vol leaves a higher at-the-money
+vol than Heston (16.57% against 14.20%), so more paths reach a barrier in the second half
+of the year. The one-touch moves by only 3% and turns over, since a touch at 0.85 is a
+question about the downside, where the two models agree more.
+
+The right panel is the forward smile, the implied vol of (S(1y) / S(6m) - K)+. The 90-110
+forward skew grows from 4.24 vol points under local vol to 5.79 at mixing 1 (5.74 for
+pure Heston), and forward ATM vol falls from 16.57% to 14.20%. That is the textbook
+weakness of local vol in numbers: today's skew is a statement about spot dependence, so
+six months later the smile has spent itself and a cliquet priced under local vol is
+priced on a flatter, higher forward smile.
+
+![SPY LSV](docs/spy_lsv.png)
+
+`examples/spy_lsv.py` does the same on the 29 January 2027 SPY expiry (83 days, 59 daily
+fixings) from the 7 November close. The target is the eSSVI fit to 20 expiries, the base
+is Heston fitted to the same expiries past two weeks (v0 0.060, kappa 8.6, theta 0.050,
+vol of vol 2.20, rho -0.76), and the barriers need 32 steps a day: a plain local vol
+Monte Carlo gives 12.18 for the up-and-out at 8 steps a day and 12.27 at 32, against
+12.23 for the PDE, while the vanillas had converged at 8. Pure Heston misses the smile by
+up to 1.34 vol points; every LSV model reprices 23 strikes from 640 to 838 within 0.12
+(within 0.01 at mixing 0, the extra 0.1 on the downside at higher mixing being particle
+and time-step bias). Prices in dollars, standard errors 0.001 on the digital and 0.03 or
+less on the options:
+
+| product | mixing 0 | 0.25 | 0.5 | 0.75 | 1 | pure Heston | local vol PDE |
+|---|---|---|---|---|---|---|---|
+| double no-touch 90/110 | 0.621 | 0.625 | 0.638 | 0.653 | 0.668 | 0.641 | 0.621 |
+| up-and-out call K = S, U = 1.08 S | 12.200 | 12.802 | 13.843 | 14.673 | 15.216 | 13.593 | 12.229 |
+| down-and-out put K = S, L = 0.9 S | 2.332 | 2.145 | 2.022 | 1.945 | 1.944 | 2.478 | 2.308 |
+
+On the same smile the up-and-out call is worth 25% more at mixing 1 than under local vol
+and the down-and-out put 17% less. The left panel shows how the work is shared: at mixing 0.5
+the leverage on day 9 is around 3 below 700 and close to 1 just above the money, so on
+the short end the local part still carries most of the skew. By expiry the leverage is
+between 0.5 and 1 at every strike, because the fitted Heston variance (theta = 0.050) sits
+well above the three-month local variance near the money. Pure Heston is not a fair comparison
+on its own: its up-and-out lands near mixing 0.5 by accident, and its down-and-out put is
+above every calibrated model because its smile is wrong at the put strike. The choice of
+mixing fraction is a view on forward skew, and the market quotes no vanilla that settles
+it; FX desks set it from quoted one-touches and double no-touches.
+
+One calibration with 200,000 particles over 1,888 steps takes 40 to 70 seconds in numpy.
 
 ## Data
 
