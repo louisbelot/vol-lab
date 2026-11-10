@@ -1516,3 +1516,78 @@ Design notes and things that went wrong:
 Next: differential machine learning on the tape's pathwise labels (Huge and Savine 2020),
 then a HARQ model (Bollerslev, Patton and Quaedvlieg) once intraday data is in, and the
 deep hedging comparison against Leland and Whalley-Wilmott.
+
+## 2026-11-09 (evening): Three networks: differential ML, deep hedging, neural calibration
+
+A small numpy network module with hand-written backward passes, used three ways: Huge and
+Savine's differential machine learning with pathwise and likelihood-ratio labels, a deep
+hedger with a no-transaction band under proportional costs, and a surrogate for the rough
+Bergomi smile that calibrates a surface in milliseconds. Generating labels for the last
+one found a bug in the mixed estimator.
+
+Built:
+
+- `nn.py`: softplus MLP, forward pass that keeps activations, a vector-Jacobian product,
+  Adam.
+- `dml.py`: the twin network (value and input gradient from one set of weights), the
+  combined value and derivative loss with its gradient written out, one-cycle schedule,
+  `fit` and `predict`. `dmldata.py`: calls, a call surface in (S, sigma, tau), digitals,
+  a once-monitored down-and-out call with pathwise, likelihood-ratio and mixed labels, a
+  Bachelier basket, and exact references for each.
+- `deephedge.py`: GBM market with proportional costs, entropic risk, Black-Scholes, Leland
+  and Whalley-Wilmott baselines, the band network (position = last position clamped into
+  a band around delta) and a direct network, with the adjoint of the clamp run backwards
+  in time.
+- `neuralcal.py`: `reduce` (the scaling to unit maturity), Sobol `sample`, `labels` with
+  random strikes, `fit`, `vols`, `vols_jac`, and `calibrate` with a flat xi or one per
+  expiry.
+- `rbergomi.mixed_otm` and `vl::mixed_otm` drop the control variate for a strike when its
+  sample mean is more than 5 standard errors from its exact mean.
+- `examples/dml.py`, `examples/deep_hedging.py`, `examples/neural_calibration.py` and
+  their charts.
+
+Checks:
+
+- Every backward pass against central differences: the twin loss to 1e-8 (both with and
+  without derivative labels), the hedging loss to 1e-7 for both policies, the calibration
+  Jacobian in (xi, eta, rho, H) to 1e-8.
+- Labels: likelihood-ratio and mixed barrier labels average to the quadrature delta, and
+  pathwise labels miss it by exactly the boundary term C(B) phi(z_B) / (S vol).
+- Hedging: delta hedging without costs replicates the Black-Scholes price and its P&L sd
+  halves when the rebalances go from 16 to 64; Whalley-Wilmott tends to delta as lambda
+  grows; entropic risk of a Gaussian is -mu + lambda sigma^2 / 2.
+- Scaling: `rbergomi.smile` at T = 0.05, 0.4 and 1.7 equals the unit-maturity smile with
+  variance xi T and vol of vol eta T^H to 1e-10 on the same seed.
+- Surrogate: 0.08% median and 0.41% 95th percentile error in the vol on 32,745 points
+  from 2,048 unseen parameter sets at 400,000 paths. 256 synthetic calibrations recover H
+  to 0.0014 and rho to 0.0015 at the median, in 6.3 ms each against 2.8 s for least
+  squares on Monte Carlo, which ends at the same parameters.
+- Both examples from the afternoon were rerun from scratch and print the same tables.
+- The control variate regression tests fail on the old code in both backends.
+  936 Python tests, 65 C++ tests.
+
+Notes:
+
+- The mixed estimator's control is a Black-Scholes price at variance
+  rho^2 (max QV - QV). For a far strike at small |rho| it is about 1e-70 on nearly every
+  path and its mean lives on paths the sample does not contain, so the regression
+  coefficient multiplies a mean that is wrong by many standard errors. Prices came back
+  at 1e21. The control's correction is -corr z se(X) with z its own z-score, which gives
+  the test for when to trust it. None of the earlier results used strikes that far out
+  at low |rho|.
+- A pointwise network (strike as an input) with random strikes per parameter set replaced
+  the paper's fixed grid: quotes do not sit on a grid, and the strike derivative is needed
+  anyway for the xi column of the Jacobian.
+- With one xi per expiry the scaling is an approximation. On SPY it is off by 0.04 to
+  0.23 vol points against Monte Carlo on the implied curve, below the fit error. An exact
+  treatment needs the curve as an input.
+- The network's error is below the noise of its own labels (0.19% each), so more paths
+  per label would be wasted; more parameter sets would not.
+- A direct-position hedger cannot see what it holds and pays nearly the full delta-hedging
+  cost. The band is what makes not trading learnable.
+- Softplus through numpy costs 13 ms per layer on a 7,000-row batch, which is most of the
+  5 minute training time.
+
+Next: the forward variance curve as a network input (two or three principal components of
+the curve) so the term structure is exact, differential labels for the surrogate from the
+AAD tape, and the quintic model in the same reduced form if its scaling allows it.
