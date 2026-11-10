@@ -50,20 +50,20 @@ def leverage_slice(
     v: np.ndarray,
     lv: Callable[[np.ndarray], np.ndarray],
     n_grid: int = 81,
+    n_lv: int = 401,
     kappa: float = 1.5,
     tail: float = 1e-3,
 ) -> tuple[np.ndarray, np.ndarray]:
     h = bandwidth(x, kappa)
     if h == 0.0:
         grid = x[:1].copy()
-        ev = np.array([v.mean()])
-    else:
-        lo, hi = np.quantile(x, [tail, 1.0 - tail])
-        grid = np.linspace(lo, hi, n_grid)
-        ev = conditional_mean(x, v, grid, h)
-        keep = np.isfinite(ev) & (ev > 0.0)
-        grid, ev = grid[keep], ev[keep]
-    return grid, np.sqrt(lv(grid) / ev)
+        return grid, np.sqrt(lv(grid) / v.mean())
+    lo, hi = np.quantile(x, [tail, 1.0 - tail])
+    coarse = np.linspace(lo, hi, n_grid)
+    ev = conditional_mean(x, v, coarse, h)
+    keep = np.isfinite(ev) & (ev > 0.0)
+    fine = np.linspace(lo, hi, n_lv)
+    return fine, np.sqrt(lv(fine) / np.interp(fine, coarse[keep], ev[keep]))
 
 
 def step(
@@ -92,6 +92,7 @@ def calibrate(
     t: ArrayLike,
     n_paths: int,
     n_grid: int = 81,
+    n_lv: int = 401,
     kappa: float = 1.5,
     seed: Seed = None,
 ) -> Leverage:
@@ -104,7 +105,7 @@ def calibrate(
     grids, values = [], []
     for t0, t1 in zip(t[:-1], t[1:], strict=True):
         tm = 0.5 * (t0 + t1)
-        grid, L = leverage_slice(x, v, lambda k, tm=tm: lv(tm, k), n_grid, kappa)
+        grid, L = leverage_slice(x, v, lambda k, tm=tm: lv(tm, k), n_grid, n_lv, kappa)
         grids.append(grid)
         values.append(L)
         x, v = step(h, x, v, np.interp(x, grid, L), t1 - t0, rng)

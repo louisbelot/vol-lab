@@ -57,6 +57,17 @@ def test_first_slice_is_unconditional():
     np.testing.assert_allclose(L, [1.5])
 
 
+def test_local_vol_is_resolved_finer_than_the_kernel():
+    x = np.random.default_rng(1).normal(0.0, 0.1, 100_000)
+
+    def lv(k):
+        return 0.04 * (1.0 + 50.0 * k * k)
+
+    grid, L = lsv.leverage_slice(x, np.full_like(x, 0.04), lv, n_grid=11)
+    assert len(grid) == 401
+    np.testing.assert_allclose(L * L, lv(grid) / 0.04, rtol=1e-12)
+
+
 def test_times_must_start_at_zero():
     with pytest.raises(ValueError):
         lsv.calibrate(BASE, ssvi_lv, [0.1, 0.2], 100)
