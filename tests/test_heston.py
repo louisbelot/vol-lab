@@ -7,7 +7,7 @@ import synthetic
 from scipy.integrate import solve_ivp
 from scipy.special import ndtr
 
-from vollab import bs, calib, fourier, heston
+from vollab import bs, calib, fourier, heston, localvol
 from vollab.heston import Heston
 from vollab.iv import implied_vol
 
@@ -250,3 +250,25 @@ def test_term_is_a_martingale_and_keeps_the_last_level():
     assert abs(term.cf(-1j, 1.3) - 1.0) < 1e-12
     longer = heston.HestonTerm(0.04, 1.5, 0.9, -0.7, (0.03, 0.06, 0.06), (0.5, 1.0, 2.0))
     assert abs(term.cf(1.7, 2.5) - longer.cf(1.7, 2.5)) < 1e-14
+
+
+def test_local_variance_matches_dupire_in_prices():
+    h = Heston(0.04, 1.5, 0.04, 0.6, -0.7)
+    for T in (0.5, 2.0):
+        sd = np.sqrt(h.cumulants(T)[1])
+        k = np.linspace(-2.0 * sd, 2.0 * sd, 9)
+        fd = localvol.price_local_variance(lambda k, T: h.price(1.0, np.exp(k), T), k, T)
+        np.testing.assert_allclose(h.local_variance(k, T), fd, rtol=1e-3)
+
+
+def test_local_variance_without_vol_of_vol_is_the_mean():
+    h = Heston(0.03, 2.0, 0.06, 1e-5, -0.5)
+    T = 0.7
+    k = np.linspace(-0.3, 0.3, 7)
+    mean = h.theta + (h.v0 - h.theta) * np.exp(-h.kappa * T)
+    np.testing.assert_allclose(h.local_variance(k, T), mean, rtol=1e-4)
+
+
+def test_local_variance_starts_at_spot_variance():
+    h = Heston(0.04, 1.5, 0.04, 0.6, -0.7)
+    assert h.local_variance(0.0, 1e-4) == pytest.approx(h.v0, rel=1e-3)

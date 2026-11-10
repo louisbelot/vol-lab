@@ -78,6 +78,24 @@ class Heston:
     def feller(self) -> float:
         return 2.0 * self.kappa * self.theta - self.xi**2
 
+    def local_variance(self, k: ArrayLike, T: float, n_sd: float = 12.0) -> np.ndarray:
+        k = np.asarray(k, dtype=float)
+        c1, c2 = self.cumulants(T)
+        sd = np.sqrt(c2)
+        du = np.pi / (2.0 * (np.abs(k - c1).max(initial=0.0) + n_sd * sd))
+        u_max = np.sqrt(64.0 / c2)
+        while np.abs(self.cf(u_max, T)) > 1e-14 * u_max:
+            u_max *= 2.0
+        u = du * (np.arange(int(u_max / du) + 1) + 0.5)
+        C, D = self.cd(u, T)
+        phi = np.exp(C + D * self.v0)
+        b = self.kappa - self.rho * self.xi * 1j * u
+        dD = -0.5 * (u * u + 1j * u) - b * D + 0.5 * self.xi**2 * D * D
+        psi = -2.0 * phi * (self.kappa * self.theta * D + self.v0 * dD) / (u * u + 1j * u)
+        e = np.exp(-1j * np.outer(k.ravel(), u))
+        out = (e @ psi).real / (e @ phi).real
+        return out.reshape(k.shape)
+
 
 @dataclass(frozen=True)
 class HestonTerm:

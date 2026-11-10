@@ -20,7 +20,7 @@ def ssvi_lv(t, k):
 
 
 def heston_lv(t, k):
-    return localvol.price_local_variance(lambda k, T: HES.price(1.0, np.exp(k), T), k, t)
+    return HES.local_variance(k, t)
 
 
 def up_and_out(F, U):
