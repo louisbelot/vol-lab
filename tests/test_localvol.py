@@ -45,3 +45,21 @@ def test_monte_carlo_reprices_the_smile():
         vol = implied_vol(c, 1.0, np.exp(k), T, 0.0)
         band = implied_vol(c + 4 * se, 1.0, np.exp(k), T, 0.0) - vol
         assert abs(vol - np.sqrt(SURF.w(k, T) / T)) < band
+
+
+def test_price_local_variance_flat():
+    def call(k, T):
+        return bs.price(1.0, np.exp(k), T, 0.0, 0.25)
+
+    v = localvol.price_local_variance(call, np.linspace(-0.5, 0.4, 10), 0.6)
+    np.testing.assert_allclose(v, 0.0625, rtol=1e-4)
+
+
+def test_price_local_variance_matches_total_variance_form():
+    def call(k, T):
+        return bs.price(1.0, np.exp(k), T, 0.0, np.sqrt(SURF.w(k, T) / T))
+
+    k = np.linspace(-0.4, 0.3, 8)
+    for T in (0.2, 0.9):
+        v = localvol.price_local_variance(call, k, T)
+        np.testing.assert_allclose(v, localvol.local_variance(SURF.w, k, T), rtol=1e-3)

@@ -49,3 +49,18 @@ def spot_vol(w: TotalVariance, S0: float, r: float, q: float = 0.0):
         return np.sqrt(local_variance(w, k, t))
 
     return sigma
+
+
+def price_local_variance(
+    call: Callable[[np.ndarray, float], np.ndarray],
+    k: ArrayLike,
+    T: float,
+    dk: float = 2e-3,
+    dT: float = 1e-5,
+) -> np.ndarray:
+    k = np.asarray(k, dtype=float)
+    c0, up, dn = call(k, T), call(k + dk, T), call(k - dk, T)
+    ck = (up - dn) / (2.0 * dk)
+    ckk = (up - 2.0 * c0 + dn) / dk**2
+    cT = (call(k, T + dT) - call(k, T - dT)) / (2.0 * dT)
+    return 2.0 * cT / (ckk - ck)
