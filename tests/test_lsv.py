@@ -1,6 +1,44 @@
-import numpy as np
+from dataclasses import replace
 
-from vollab import lsv
+import numpy as np
+import pytest
+
+from vollab import double_barrier as db
+from vollab import heston_mc, localvol, lsv, ssvi
+from vollab.heston import Heston
+from vollab.iv import implied_vol
+
+T_KNOTS = np.linspace(0.02, 2.5, 125)
+SURF = ssvi.SSVI(T_KNOTS, 0.03 * T_KNOTS + 0.01 * T_KNOTS**1.5, rho=-0.6, eta=1.0, gamma=0.4)
+BASE = Heston(0.03, 2.0, 0.035, 0.8, -0.7)
+HES = Heston(0.04, 1.5, 0.04, 0.6, -0.7)
+T, N_STEPS = 0.5, 100
+
+
+def ssvi_lv(t, k):
+    return localvol.local_variance(SURF.w, k, t)
+
+
+def heston_lv(t, k):
+    return localvol.price_local_variance(lambda k, T: HES.price(1.0, np.exp(k), T), k, t)
+
+
+def up_and_out(F, U):
+    alive = (F[1:] < U).all(axis=0)
+    y = alive * np.maximum(F[-1] - 1.0, 0.0)
+    return y.mean(), y.std() / np.sqrt(len(y))
+
+
+@pytest.fixture(scope="module", params=[0.0, 0.5, 1.0])
+def ssvi_fit(request):
+    h = replace(BASE, xi=request.param * BASE.xi)
+    lev = lsv.calibrate(h, ssvi_lv, lsv.time_grid(T, N_STEPS), 100_000, seed=1)
+    return h, lev, np.exp(lsv.paths(h, lev, 200_000, seed=2))
+
+
+@pytest.fixture(scope="module")
+def heston_fit():
+    return lsv.calibrate(HES, heston_lv, lsv.time_grid(T, N_STEPS), 100_000, seed=3)
 
 
 def test_kernel_bias_is_second_order():
@@ -17,3 +55,61 @@ def test_first_slice_is_unconditional():
     grid, L = lsv.leverage_slice(np.zeros(100), np.full(100, 0.04), lambda k: 0.09 + 0 * k)
     np.testing.assert_allclose(grid, [0.0])
     np.testing.assert_allclose(L, [1.5])
+
+
+def test_times_must_start_at_zero():
+    with pytest.raises(ValueError):
+        lsv.calibrate(BASE, ssvi_lv, [0.1, 0.2], 100)
+    with pytest.raises(ValueError):
+        lsv.calibrate(BASE, ssvi_lv, [0.0, 0.2, 0.2], 100)
+
+
+def test_paths_stay_inside_calibration(heston_fit):
+    with pytest.raises(ValueError):
+        lsv.paths(HES, heston_fit, 10, n_steps=N_STEPS + 1)
+
+
+def test_forward_is_a_martingale(ssvi_fit):
+    _, _, F = ssvi_fit
+    for i in (25, 50, 100):
+        assert abs(F[i].mean() - 1.0) < 4.0 * F[i].std() / np.sqrt(F.shape[1])
+
+
+@pytest.mark.parametrize("k", [-0.3, -0.15, 0.0, 0.1, 0.2])
+def test_reprices_the_smile(ssvi_fit, k):
+    _, _, F = ssvi_fit
+    K = np.exp(k)
+    kind = "put" if k < 0.0 else "call"
+    pay = np.maximum(K - F[-1], 0.0) if k < 0.0 else np.maximum(F[-1] - K, 0.0)
+    vol = implied_vol(pay.mean(), 1.0, K, T, 0.0, 0.0, kind)
+    assert abs(vol - np.sqrt(SURF.w(k, T) / T)) < 2.5e-3
+
+
+def test_heston_target_gives_unit_leverage(heston_fit):
+    for i in (1, 25, 50, 99):
+        sd = np.sqrt(HES.v0 * heston_fit.t[i])
+        g = np.linspace(-1.5 * sd, 1.5 * sd, 21)
+        np.testing.assert_allclose(heston_fit(i, g), 1.0, atol=0.03)
+
+
+def test_heston_target_prices_barriers_like_heston(heston_fit):
+    m, se = up_and_out(np.exp(lsv.paths(HES, heston_fit, 200_000, seed=4)), 1.15)
+    Fp, _ = heston_mc.paths(HES, 1.0, T, N_STEPS, 200_000, seed=5)
+    mh, seh = up_and_out(Fp, 1.15)
+    assert abs(m - mh) < 4.0 * np.hypot(se, seh)
+
+
+def test_paths_keep_every_fixing(heston_fit):
+    full = lsv.paths(HES, heston_fit, 1000, seed=6)
+    np.testing.assert_array_equal(lsv.paths(HES, heston_fit, 1000, every=4, seed=6), full[::4])
+    with pytest.raises(ValueError):
+        lsv.paths(HES, heston_fit, 10, every=3)
+
+
+def test_no_vol_of_vol_is_local_vol():
+    h = replace(BASE, xi=0.0)
+    lev = lsv.calibrate(h, ssvi_lv, lsv.time_grid(T, 4 * N_STEPS), 100_000, seed=7)
+    m, se = up_and_out(np.exp(lsv.paths(h, lev, 200_000, every=4, seed=8)), 1.15)
+    sigma = localvol.spot_vol(SURF.w, 1.0, 0.0)
+    p = db.pde(1.0, 1.0, 0.2, 1.15, T, 0.0, sigma, 0.0, "call", n_mon=N_STEPS, nt=4 * N_STEPS)
+    assert abs(m - p.price) < 4.0 * se

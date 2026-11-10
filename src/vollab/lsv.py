@@ -1,8 +1,30 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import dataclass
 
 import numpy as np
+from numpy.typing import ArrayLike
+
+from vollab.heston import Heston
+from vollab.heston_mc import qe_variance
+from vollab.mc import Seed
+
+LocalVariance = Callable[[float, np.ndarray], np.ndarray]
+
+
+@dataclass(frozen=True)
+class Leverage:
+    t: np.ndarray
+    grids: tuple[np.ndarray, ...]
+    values: tuple[np.ndarray, ...]
+
+    @property
+    def n_steps(self) -> int:
+        return len(self.grids)
+
+    def __call__(self, i: int, x: np.ndarray) -> np.ndarray:
+        return np.interp(x, self.grids[i], self.values[i])
 
 
 def bandwidth(x: np.ndarray, kappa: float = 1.5) -> float:
@@ -42,3 +64,73 @@ def leverage_slice(
         keep = np.isfinite(ev) & (ev > 0.0)
         grid, ev = grid[keep], ev[keep]
     return grid, np.sqrt(lv(grid) / ev)
+
+
+def step(
+    h: Heston, x: np.ndarray, v: np.ndarray, L: np.ndarray, dt: float, rng: np.random.Generator
+) -> tuple[np.ndarray, np.ndarray]:
+    z = rng.standard_normal(len(x))
+    if h.xi == 0.0:
+        vn = h.theta + (v - h.theta) * np.exp(-h.kappa * dt)
+        vbar = 0.5 * (v + vn)
+        return x - 0.5 * L * L * vbar * dt + L * np.sqrt(vbar * dt) * z, vn
+    vn, _ = qe_variance(h, v, dt, rng.random(len(x)))
+    vbar = 0.5 * (v + vn)
+    dw_v = (vn - v - h.kappa * (h.theta - vbar) * dt) / h.xi
+    rho = h.rho
+    dw = rho * dw_v + np.sqrt((1.0 - rho * rho) * vbar * dt) * z
+    return x - 0.5 * L * L * vbar * dt + L * dw, vn
+
+
+def time_grid(T: float, n_steps: int, power: float = 1.0) -> np.ndarray:
+    return T * np.linspace(0.0, 1.0, n_steps + 1) ** power
+
+
+def calibrate(
+    h: Heston,
+    lv: LocalVariance,
+    t: ArrayLike,
+    n_paths: int,
+    n_grid: int = 81,
+    kappa: float = 1.5,
+    seed: Seed = None,
+) -> Leverage:
+    t = np.asarray(t, dtype=float)
+    if t[0] != 0.0 or np.any(np.diff(t) <= 0.0):
+        raise ValueError("times must start at 0 and increase")
+    rng = np.random.default_rng(seed)
+    x = np.zeros(n_paths)
+    v = np.full(n_paths, h.v0)
+    grids, values = [], []
+    for t0, t1 in zip(t[:-1], t[1:], strict=True):
+        tm = 0.5 * (t0 + t1)
+        grid, L = leverage_slice(x, v, lambda k, tm=tm: lv(tm, k), n_grid, kappa)
+        grids.append(grid)
+        values.append(L)
+        x, v = step(h, x, v, np.interp(x, grid, L), t1 - t0, rng)
+    return Leverage(t, tuple(grids), tuple(values))
+
+
+def paths(
+    h: Heston,
+    lev: Leverage,
+    n_paths: int,
+    n_steps: int | None = None,
+    every: int = 1,
+    seed: Seed = None,
+) -> np.ndarray:
+    rng = np.random.default_rng(seed)
+    n_steps = lev.n_steps if n_steps is None else n_steps
+    if n_steps > lev.n_steps:
+        raise ValueError(f"leverage covers {lev.n_steps} steps, asked for {n_steps}")
+    if n_steps % every:
+        raise ValueError(f"{n_steps} steps do not split into blocks of {every}")
+    out = np.zeros((n_steps // every + 1, n_paths))
+    x = out[0].copy()
+    v = np.full(n_paths, h.v0)
+    dt = np.diff(lev.t)
+    for i in range(n_steps):
+        x, v = step(h, x, v, lev(i, x), dt[i], rng)
+        if (i + 1) % every == 0:
+            out[(i + 1) // every] = x
+    return out
