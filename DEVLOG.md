@@ -1591,3 +1591,63 @@ Notes:
 Next: the forward variance curve as a network input (two or three principal components of
 the curve) so the term structure is exact, differential labels for the surrogate from the
 AAD tape, and the quintic model in the same reduced form if its scaling allows it.
+
+## 2026-11-10: Local-stochastic vol by the particle method, and what the mixing fraction does to barriers
+
+Built:
+
+- `lsv.py`: Guyon and Henry-Labordere's particle calibration of a Heston-based LSV model.
+  `conditional_mean` is a quartic-kernel Nadaraya-Watson regression on sorted particles,
+  `leverage_slice` builds L(t, x) from it, `step` moves (X, V) with QE for V and the
+  central scheme for X, `calibrate` runs the particles over any time grid starting at 0,
+  and `paths` reprices on fresh paths with the stored leverage, keeping every n-th step.
+- `Heston.local_variance`: E[V_T | x_T = k] from two Fourier integrals, using
+  E[V e^{iux}] = -2 d_T phi / (u^2 + iu) and the Riccati equation for d_T D.
+- `localvol.price_local_variance`: Dupire from any call price function in log strike,
+  2 C_T / (C_kk - C_k).
+- `examples/lsv_mixing.py`: five mixing fractions on one Heston surface, four 1-year
+  barriers with daily fixings and the 6m-to-1y forward smile.
+- `examples/spy_lsv.py`: the same on the 83-day SPY expiry from the 7 November close, on
+  the eSSVI surface with a Heston base fitted to the same expiries.
+
+Checks:
+
+- Kernel against its own bias formula, h^2 (1 - 2x^2) / 7 for x^2 on a normal: within 2e-3
+  where the raw error reaches 8e-3.
+- `Heston.local_variance` against Dupire on COS prices (1e-3 at 6m and 2y), against the
+  mean variance as the vol of vol goes to 0, and v0 at T = 1e-4.
+- LSV on an SSVI surface reprices 6m strikes from -0.3 to 0.2 in log moneyness within 0.25
+  vol points at mixing 0, 0.5 and 1, and E[F_t] = F_0 within 4 standard errors.
+- On a Heston target the leverage stays within 3% of 1 inside 1.5 sd, and a daily
+  up-and-out call matches pure Heston QE Monte Carlo; with no vol of vol the same barrier
+  matches the local vol PDE.
+- Synthetic study: mixing 0 lands on the PDE and mixing 1 on Heston for all four barriers,
+  within two standard errors. SPY: mixing 0 matches the PDE on the double no-touch (0.621
+  both) and within 1.7 se on the other two.
+- 27 LSV tests, 3 new Heston and 2 new local vol tests.
+
+Notes:
+
+- On the SPY short end the barrier needed 32 time steps a day. A direct local vol Monte
+  Carlo moved from 12.09 (1 step a day) to 12.18 (8) to 12.27 (32) against a converged PDE
+  of 12.23, while vanillas had converged at 8 steps. The barrier PDE itself was off by 0.4
+  at its default grid (400 points, 4 steps per fixing); 1,600 points and 16 steps per
+  fixing settle it.
+- Storing L only on the 81-point kernel grid put the SPY up-and-out 0.10 low. E[V | X] is
+  smooth and can live on a coarse grid; the short-dated SPY local vol is not (66% at 10%
+  below the money against 14% at the money on day one), so it now goes on 401 points.
+- Vanilla checks use the terminal forward as a control variate. Without it the puts and
+  calls disagreed by 0.1 vol points at the switch strike, which is just the sample mean of
+  F_T being off by 2e-4.
+- The scheme has a small bias at mixing above 0, about 0.05 to 0.1 vol points at the money
+  at daily steps, that shrinks with more steps and particles. Kernel width barely matters
+  (0.75 to 3 times the default moved prices by less than the noise).
+- On SPY, mixing 0 to 1 takes the 83-day up-and-out call from 12.20 to 15.22 and the
+  down-and-out put from 2.33 to 1.94 on the same vanillas. On the synthetic surface the
+  6m-to-1y forward skew (90 minus 110) goes from 4.24 vol points under local vol to 5.79,
+  and forward ATM vol from 16.57% to 14.20%.
+
+Next: local vol from per-expiry SVI slices so the barrier comparison prices the market
+smile exactly, a calibration of the mixing fraction to one-touch prices,
+and the leverage regression in the C++ core so 32 steps a day stops costing a minute per
+calibration.
