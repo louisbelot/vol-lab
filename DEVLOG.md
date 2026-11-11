@@ -1651,3 +1651,74 @@ Next: local vol from per-expiry SVI slices so the barrier comparison prices the 
 smile exactly, a calibration of the mixing fraction to one-touch prices,
 and the leverage regression in the C++ core so 32 steps a day stops costing a minute per
 calibration.
+
+## 2026-11-11: Discrete dividends, and implied borrow and dividends from American quotes
+
+Built:
+
+- `dividends.py`: a dividend schedule type, forwards, the escrowed and Bos-Vandermark
+  shortcuts, an exact European price in the spot model (Gauss-Hermite recursion over the
+  ex-dates, the Haug, Haug and Lewis integral), exact terminal sampling, and `price`, a
+  trinomial lattice for European, American and Bermudan options with cash dividends.
+- The lattice: a fixed log grid with spacing sigma sqrt(3T/n), its own time step on every
+  stretch between events so ex-dates and exercise dates sit exactly on steps, and branch
+  probabilities solved so each step matches e^{(r-q)dt} and the log variance exactly. After
+  a dividend the values go on a cubic spline in S, with the S = 0 value as a knot, and
+  are read off at S - D (stock floored at zero). The step before each ex-date is an exact
+  one-period lognormal expectation of max(spline(S - D), exercise) on 161 points.
+- `implied_vol` (vectorized Illinois regula falsi through the lattice), `implied_borrow`
+  and `implied_dividend` (a common scale on the dividends before expiry), both solving for
+  equal call and put vols on the strikes near the forward with inverse-spread weights.
+- `lsm.DividendGBM`: Longstaff-Schwartz and the Andersen-Broadie bound under discrete
+  dividends, with the dividend paid after a cum exercise date and the exact European as
+  the control.
+- `history.fetch_dividends` and `project_dividends` (Yahoo's chart API; next year's ex-dates
+  are last year's plus 52 weeks at the latest amount).
+- `examples/implied_dividends.py` on XOM and KO, `docs/dividends.png`.
+
+Checks:
+
+- Exact European: BS without dividends to 1e-13, parity to 1e-10 with dividends and a
+  borrow, 400,000 exact MC paths within 4 se, a dividend larger than the stock gives the
+  zero-stock put exactly.
+- Lattice: European within 1e-5 of the integral at 400 steps with ex-dates off any round
+  grid, the CRR American put without dividends within 2e-3, the Cosma et al. (2020)
+  benchmark (7.180, 18.526, 34.033) within 1.5e-3, and the 50-date Bermudan inside the LSM
+  95% interval for a call (11.880 in 11.832 to 11.905) and a put (12.229 in 12.217 to
+  12.235) with a 5.00 dividend.
+- Implied carry: borrow back within 2e-5 and dividend scale within 5e-4 on a chain priced
+  at 1,600 steps and inverted at 200, a 25% dividend raise recovered, one bad quote ignored
+  once down-weighted.
+- 29 dividend tests, 5 new history tests.
+
+Notes:
+
+- First version was a CRR tree with Vellekoop-Nieuwenhuis linear interpolation at the
+  ex-dates. Two errors: h^2 gamma / 8 per dividend from the interpolation (2e-3 at 3,200
+  steps on the benchmark), fixed by cubic splines; and ex-dates rounded to the uniform
+  grid, which made the American error swing between -0.001 and +0.010 from 200 to 260
+  steps. Rescaling the moved dividend to keep the forward did not help, so the cause is the
+  exercise date moving, not the forward. Aligning the dates made it smooth. The event-aligned
+  trinomial is the clean way to get that for any set of dates.
+- Richardson on the new lattice helps puts and hurts calls, so it is gone. The pre-ex
+  smoothing step is worth about 10x on calls (2.4e-3 to 2e-4 at 100 to 160 steps); puts
+  keep the usual first-order American bias (9e-4 at 400 steps on a 165 stock).
+- The paper's American call is never exercised early (2 < 100 (1 - e^-0.05)), so it equals
+  the European, 18.5272 by quadrature. Their 18.526 is 1.2e-3 low.
+- Escrowed with the same vol is 24 cents cheap on that 3y call; scaling the vol by
+  S / (S - PV) is 22 cents rich; Bos-Vandermark is within 1.3 cents.
+- Real data, 11 Nov 2026 around 12:15 New York: the median-gap projection put KO's ex-date
+  on 17 Dec, and the 4 and 11 Dec expiries implied 830 to 940 bp of borrow (the 0.53
+  dividend before them). The calendar projection fixed it. One wide put (0.5 spread) moved
+  the KO forward by 0.1 until strikes were weighted by spread^-2.
+- Past two months XOM's borrow is -43 to -1 bp with dividends at 0.87 to 1.00 of 1.03; KO's
+  is 9 to 66 bp with dividends 1.04 to 1.30 of 0.53. Under a month the spread error bars
+  reach 110 bp. Tens of bp is also the T-bill vs option financing basis, which this data
+  cannot separate from borrow.
+- The sequential bootstrap (one implied amount per ex-date, carried forward) compounded the
+  short-end noise into a negative KO dividend at 310 days, so the per-expiry common scale
+  replaced it.
+
+Next: local vol from per-expiry SVI slices for the barrier comparison, the leverage
+regression of the LSV calibration in the C++ core, and a joint fit of borrow, dividends
+and a rate basis across all expiries of a single stock.
