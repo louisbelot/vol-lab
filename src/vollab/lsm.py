@@ -6,8 +6,9 @@ from typing import NamedTuple
 
 import numpy as np
 
-from vollab import bs, fourier
+from vollab import bs, dividends, fourier
 from vollab.bs import Kind, payoff_sign
+from vollab.dividends import Dividends
 from vollab.heston import Heston
 from vollab.heston_mc import _qe_step
 from vollab.mc import MCResult, Seed, estimate
@@ -91,7 +92,49 @@ class HestonQE:
         return np.einsum("ij,ij->i", fourier.put_coefficients(u, a, b, F, K), terms)
 
 
-Model = GBM | HestonQE
+_EPS = 1e-9
+
+
+@dataclass(frozen=True)
+class DividendGBM:
+    r: float
+    sigma: float
+    divs: Dividends
+    q: float = 0.0
+    n_quad: int = 32
+
+    def initial(self, S0: float, n: int) -> np.ndarray:
+        return np.vstack([np.full(n, np.log(S0)), np.zeros(n)])
+
+    def _pay(self, x: np.ndarray, due: np.ndarray) -> np.ndarray:
+        D = self.divs.D[due].sum()
+        if D == 0.0:
+            return x
+        return np.log(np.maximum(np.exp(x) - D, 1e-300))
+
+    def step(self, state: np.ndarray, dt: float, rng: np.random.Generator) -> np.ndarray:
+        t = state[1, 0]
+        due = (self.divs.t > t - _EPS) & (self.divs.t < t + dt - _EPS)
+        x = self._pay(state[0], due)
+        z = rng.standard_normal(state.shape[1])
+        x = x + (self.r - self.q - 0.5 * self.sigma**2) * dt + self.sigma * np.sqrt(dt) * z
+        return np.vstack([x, state[1] + dt])
+
+    def basis(self, state: np.ndarray, K: float) -> np.ndarray:
+        m = np.exp(state[0]) / K
+        return np.stack([np.ones_like(m), m, m * m, m**3], axis=1)
+
+    def european(self, state: np.ndarray, K: float, tau: float, kind: Kind) -> np.ndarray:
+        t = state[1, 0]
+        S = np.exp(self._pay(state[0], np.abs(self.divs.t - t) < _EPS))
+        if tau <= _EPS:
+            return np.maximum(payoff_sign(kind) * (S - K), 0.0)
+        later = self.divs.t > t + _EPS
+        rest = Dividends(self.divs.t[later] - t, self.divs.D[later])
+        return dividends.european(S, K, tau, self.r, self.sigma, rest, self.q, kind, self.n_quad)
+
+
+Model = GBM | HestonQE | DividendGBM
 
 
 @dataclass(frozen=True)

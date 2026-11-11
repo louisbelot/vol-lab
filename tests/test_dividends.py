@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from vollab import bs, trees
+from vollab import bs, lsm, trees
 from vollab import dividends as dv
 
 PAPER = dv.Dividends.of([1.0, 2.0, 3.0], 2.0)
@@ -148,6 +148,29 @@ def test_odd_ex_dates_converge_without_oscillation():
     assert np.max(np.abs(errs)) < 5e-4
 
 
+@pytest.mark.parametrize("kind", ["call", "put"])
+def test_bermudan_lattice_sits_inside_the_lsm_interval(kind):
+    big = dv.Dividends.of([0.5], 5.0)
+    dates = np.arange(1, 51) / 50
+    tree = float(dv.price(100.0, 100.0, 1.0, 0.05, 0.3, big, kind=kind, n=800, exercise=dates))
+    model = lsm.DividendGBM(r=0.05, sigma=0.3, divs=big)
+    b = lsm.price(
+        model,
+        100.0,
+        100.0,
+        1.0,
+        n_dates=50,
+        kind=kind,
+        n_fit=50_000,
+        n_paths=50_000,
+        n_outer=300,
+        n_inner=100,
+        seed=1,
+    )
+    lo, hi = b.interval()
+    assert lo < tree < hi
+
+
 def test_bermudan_below_american_above_european():
     big = dv.Dividends.of([0.5], 5.0)
     args = (100.0, 100.0, 1.0, 0.05, 0.3, big)
@@ -155,3 +178,16 @@ def test_bermudan_below_american_above_european():
     berm = float(dv.price(*args, kind="put", exercise=[0.25, 0.5, 0.75]))
     euro = float(dv.european(*args, kind="put"))
     assert euro < berm < amer
+
+
+def test_lsm_european_restarts_the_dividend_clock():
+    big = dv.Dividends.of([0.5, 0.8], [3.0, 2.0])
+    model = lsm.DividendGBM(r=0.05, sigma=0.3, divs=big)
+    state = np.vstack([np.log([90.0, 110.0]), [0.25, 0.25]])
+    got = model.european(state, 100.0, 0.75, "call")
+    rest = dv.Dividends.of([0.25, 0.55], [3.0, 2.0])
+    want = dv.european(np.array([90.0, 110.0]), 100.0, 0.75, 0.05, 0.3, rest, n=32)
+    assert got == pytest.approx(want, rel=1e-12)
+    on_ex = np.vstack([np.log([90.0]), [0.5]])
+    shifted = dv.european(87.0, 100.0, 0.5, 0.05, 0.3, dv.Dividends.of([0.3], 2.0), n=32)
+    assert model.european(on_ex, 100.0, 0.5, "call")[0] == pytest.approx(float(shifted))
