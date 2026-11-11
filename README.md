@@ -53,6 +53,10 @@ estimator fixes the heavy tails of pathwise QE Greeks.
 Local-stochastic vol is calibrated with Guyon and Henry-Labordere's particle method on a
 Heston base, checked at both ends of the mixing fraction against the local vol PDE and
 pure Heston, and used to show how far barriers and the forward skew move on one SPY smile.
+Cash dividends are priced exactly (a Gauss-Hermite recursion for Europeans, an event-aligned
+trinomial lattice for Americans and Bermudans, checked against a published benchmark and a
+Longstaff-Schwartz interval), and the same lattice backs out implied borrow and implied
+dividends from XOM and KO quotes.
 Daily SPX bars since 1990 feed five realized vol estimators (close to close, Parkinson,
 Garman-Klass, Rogers-Satchell, Yang-Zhang), checked on simulated paths with exact
 Brownian-bridge highs and lows, and HAR forecasts of next-month variance that are run out
@@ -412,6 +416,9 @@ about 8 minutes in all.
 `python examples/lsv_mixing.py` (about 7 minutes) and `python examples/spy_lsv.py`
 (about 10 minutes, a cached SPY snapshot) print the LSV tables below and draw
 `docs/lsv_mixing.png` and `docs/spy_lsv.png`.
+`python examples/implied_dividends.py` (about 2.5 minutes) fetches XOM and KO chains,
+their dividend history and the bill curve, prints the per-expiry carry table and draws
+`docs/dividends.png`; other tickers go on the command line.
 `python examples/aad_greeks.py` needs the C++ core, prints the Greek tables below and
 draws `docs/aad_greeks.png` in about a minute.
 `python examples/vix_term.py` needs cached `_SPX` and `_VIX` snapshots
@@ -2525,6 +2532,92 @@ it; FX desks set it from quoted one-touches and double no-touches.
 
 One calibration with 200,000 particles over 1,888 steps takes 40 to 70 seconds in numpy.
 
+### Discrete dividends and implied borrow
+
+![discrete dividends](docs/dividends.png)
+
+Single stocks pay cash dividends on known dates, and their options are American, so the
+continuous yield used everywhere else in this repo is the wrong model for them. The
+model in `dividends.py` is the one practitioners mean by "spot model": the stock is
+lognormal between ex-dates and drops by D at each one (by all of S if S < D, so it never
+goes negative). Three ways to price it:
+
+- `european` integrates the BS price after the last dividend against the lognormal law
+  at each earlier ex-date with Gauss-Hermite (the Haug, Haug and Lewis recursion), one
+  nested level per dividend. Without dividends it is BS to 1e-13, it satisfies parity to
+  1e-10, and it matches 400,000 exact Monte Carlo paths within 4 standard errors.
+- `price` is a trinomial lattice on a fixed log grid. Each stretch between events (ex-dates,
+  Bermudan dates) gets its own time step, so every event lands exactly on a step, and the
+  branch probabilities are solved so the step is an exact martingale with the right
+  variance. At an ex-date the values after the dividend are put on a cubic spline in S
+  (with the S = 0 value as an extra knot) and read off at S - D. The step just before
+  each ex-date is replaced by an exact one-period lognormal expectation of
+  max(spline(S - D), exercise), on 161 points, which is Broadie and Detemple's trick of
+  smoothing the kink at expiry applied to the exercise kink at every ex-date.
+- `lsm.DividendGBM` runs Longstaff-Schwartz with Andersen and Broadie's dual bound on the
+  same model, so the lattice gets an independent check.
+
+The lattice took a few tries. A CRR tree with Vellekoop and Nieuwenhuis's interpolation
+at the ex-dates has two problems. Linear interpolation costs h^2 gamma / 8 per dividend
+(2e-3 on the benchmark below at 3,200 steps), which cubic splines remove. The worse
+problem is that a uniform grid has to round each ex-date to a step: the error then
+swung between -0.001 and +0.010 from 200 to 260 steps, and Richardson extrapolation made
+it worse. With the dates on the grid calls converge smoothly (2e-4 at 100 steps, 1e-5 at
+400), and the pre-ex smoothing accounts for a factor of 10 of that. American puts keep the
+usual first-order bias from the exercise boundary, 9e-4 at 400 steps on a 165 stock.
+
+Cosma, Galluccio, Pederzoli and Scaillet (2020) quote 7.180, 18.526 and 34.033 for a 3-year
+American call (K = 100, r = 5%, sigma = 20%, 2.00 paid at the end of each year) from a
+10,000-step tree, and 18.213 if the dividends are replaced by a 1.3% yield. The lattice
+gives 7.181, 18.527 and 34.034 at 400 steps in 11 ms each, and the yield number comes back
+as 18.2128 from the CRR tree. That call is never exercised early: a dividend of 2 is worth
+less than a year of interest on the strike (100 (1 - e^-0.05) = 4.88), so the American
+price equals the European one, which the integral gives as 18.5272. The quoted 18.526 is
+therefore 1.2e-3 low, about what a 10,000-step tree misses by. With one dividend of 5 at
+six months (S = K = 100, sigma 30%, 1 year) early exercise does matter:
+
+| | lattice | 50-date Bermudan lattice | LSM 95% interval, 50 dates | European |
+|---|---|---|---|---|
+| call | 11.880 | 11.880 | 11.832 to 11.905 | 11.637 |
+| put | 12.252 | 12.229 | 12.217 to 12.235 | 11.636 |
+
+The left panel compares the shortcuts on the 3-year European call. Treating the stock
+minus the dividends' PV as lognormal with the same vol (escrowed) is 24 cents cheap at the
+money. Scaling the vol by S / (S - PV) overshoots by 22 cents. Bos and Vandermark's split,
+which takes each dividend partly off the spot and partly onto the strike in proportion to
+its date, is within 1.3 cents everywhere.
+
+**Implied carry from American quotes.** Put-call parity gives the forward for European
+options, but listed single-stock options are American, and the forward depends on two
+unknowns that parity alone cannot separate: dividends and the stock borrow rate.
+`implied_vol` inverts the lattice for each strike (Illinois regula falsi on all strikes at
+once), and `implied_borrow` finds the continuous borrow b that makes the call and put vols
+agree on the strikes nearest the forward, given a dividend schedule. `implied_dividend`
+does the same for a common scale on every dividend before expiry, with b fixed. On a
+synthetic chain priced at 1,600 steps and inverted at 200, both come back within 2e-5 of
+the borrow and 5e-4 of the scale. Strikes are weighted by the inverse square of their
+combined call and put spread: on real quotes a single strike with a wide put moved the KO
+forward by 0.1.
+
+`examples/implied_dividends.py` runs this on XOM and KO from CBOE's delayed quotes, with
+Yahoo's dividend history and the Treasury bill curve. The schedule is last year's ex-dates
+moved forward by 52 weeks at the latest amount. An earlier version spaced dividends by
+the median gap instead, which put KO's next ex-date on 17 December. KO actually goes ex
+around 1 December, and the expiries on 4 and 11 December implied 830 to 940 bp of borrow,
+which was just the 0.53 dividend landing before them.
+
+Error bars take each strike's parity error as uniform over its combined spread. Two to
+six weeks out they reach ±110 bp, so the short end says little about borrow. Past
+two months XOM's borrow is between -43 and -1 bp and its dividends come in at 0.87 to
+1.00 of 1.03. KO's borrow is 9 to 66 bp with dividends 1.04 to 1.30 times 0.53, and in the
+first six weeks KO's December dividend is priced 1.2 to 1.6 times the last one (or the
+borrow is that much higher, the two cannot be told apart from one expiry). Borrow
+of a few tens of bp is also the size of the gap between T-bill yields and the rate the
+options market finances at, so without box spread quotes a 30 bp borrow and a 30 bp rate
+basis look the same. The continuous-yield forward (the de-Americanizing used for the SPY
+surfaces) is off the dividend-aware forward by up to 0.30 on KO at 218 days, and plain
+European parity by up to 0.28 on XOM at 310 days.
+
 ## Data
 
 Market data goes into `data/` (gitignored). `chains.fetch_cboe` downloads from
@@ -2534,6 +2627,7 @@ bill-rate CSV for the year. `history.fetch_history` downloads CBOE's daily close
 history for an index (SPX from 1975, VIX from 1990) and caches it for 12 hours.
 `realized.fetch_bars` downloads daily open, high, low and close from Yahoo's chart API
 (no key) into `data/yahoo` and drops the bar of a session that is still open.
+`history.fetch_dividends` takes ten years of ex-dates and amounts from the same API.
 `fetch_cboe("_SPX")` and `fetch_cboe("_VIX")` cache the index option chains (the SPX
 one is about 14 MB), and `vixopt.settlements` caches CFE's daily settlement CSV. Tests use small trimmed copies in `tests/data/` and
 never touch the network.
