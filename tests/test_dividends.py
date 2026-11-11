@@ -1,0 +1,157 @@
+import numpy as np
+import pytest
+
+from vollab import bs, trees
+from vollab import dividends as dv
+
+PAPER = dv.Dividends.of([1.0, 2.0, 3.0], 2.0)
+SKEWED = dict(S=165.0, T=0.6, r=0.04)
+QUARTERLY = dv.Dividends.of([0.02, 0.31, 0.52], 1.03)
+
+
+def test_schedule_sorts_and_drops_dates_outside_the_option():
+    d = dv.Dividends.of([0.5, 0.1, 1.2, 0.0], [3.0, 1.0, 4.0, 9.0])
+    assert list(d.t) == [0.0, 0.1, 0.5, 1.2]
+    assert list(d.before(1.0).D) == [1.0, 3.0]
+    assert d.pv(1.0, 0.05) == pytest.approx(np.exp(-0.005) + 3.0 * np.exp(-0.025))
+
+
+def test_forward_grows_net_spot_at_carry():
+    d = dv.Dividends.of([0.25, 0.75], 1.5)
+    F = dv.forward(100.0, 1.0, 0.04, d, 0.01)
+    expected = 100.0 * np.exp(0.03) - 1.5 * np.exp(0.03 * 0.75) - 1.5 * np.exp(0.03 * 0.25)
+    assert F == pytest.approx(expected, rel=1e-14)
+
+
+def test_exact_european_without_dividends_is_black_scholes():
+    K = np.array([80.0, 100.0, 125.0])
+    for kind in ("call", "put"):
+        got = dv.european(100.0, K, 1.0, 0.03, 0.25, dv.Dividends.of(), 0.01, kind)
+        assert got == pytest.approx(bs.price(100.0, K, 1.0, 0.03, 0.25, 0.01, kind), rel=1e-13)
+
+
+def test_exact_european_satisfies_parity_with_discrete_dividends():
+    K = np.array([70.0, 100.0, 140.0])
+    c = dv.european(100.0, K, 3.0, 0.05, 0.2, PAPER, 0.004, "call")
+    p = dv.european(100.0, K, 3.0, 0.05, 0.2, PAPER, 0.004, "put")
+    F = dv.forward(100.0, 3.0, 0.05, PAPER, 0.004)
+    assert c - p == pytest.approx(np.exp(-0.15) * (F - K), abs=1e-10)
+
+
+def test_exact_european_agrees_with_monte_carlo():
+    K = np.array([90.0, 100.0, 115.0])
+    big = dv.Dividends.of([0.3, 0.7], [6.0, 4.0])
+    ST = dv.terminal(100.0, 1.0, 0.05, 0.35, big, n_paths=400_000, rng=np.random.default_rng(3))
+    pay = np.maximum(ST[:, None] - K, 0.0) * np.exp(-0.05)
+    mc, se = pay.mean(axis=0), pay.std(axis=0) / np.sqrt(len(ST))
+    exact = dv.european(100.0, K, 1.0, 0.05, 0.35, big)
+    assert np.all(np.abs(mc - exact) < 4 * se)
+
+
+def test_dividend_larger_than_the_stock_takes_it_to_zero():
+    huge = dv.Dividends.of([0.5], 1e6)
+    put = dv.european(100.0, 90.0, 1.0, 0.05, 0.3, huge, kind="put")
+    call = dv.european(100.0, 90.0, 1.0, 0.05, 0.3, huge)
+    assert put == pytest.approx(90.0 * np.exp(-0.05), rel=1e-12)
+    assert call == pytest.approx(0.0, abs=1e-12)
+    amer = dv.price(100.0, 90.0, 1.0, 0.05, 0.3, huge, kind="put", n=200)
+    assert float(amer) == pytest.approx(90.0 * np.exp(-0.025), rel=1e-12)
+
+
+def test_escrowed_misprices_and_bos_vandermark_fixes_most_of_it():
+    K = np.linspace(60.0, 160.0, 11)
+    exact = dv.european(100.0, K, 3.0, 0.05, 0.2, PAPER)
+    escrowed = dv.escrowed(100.0, K, 3.0, 0.05, 0.2, PAPER)
+    bv = dv.bos_vandermark(100.0, K, 3.0, 0.05, 0.2, PAPER)
+    assert np.all(escrowed < exact)
+    assert np.max(exact - escrowed) > 0.25
+    assert np.max(np.abs(bv - exact)) < 0.015
+
+
+@pytest.mark.parametrize("kind", ["call", "put"])
+def test_lattice_european_converges_to_the_integral(kind):
+    K = np.array([140.0, 165.0, 190.0])
+    exact = dv.european(**SKEWED, K=K, sigma=0.3, divs=QUARTERLY, q=0.007, kind=kind)
+    errs = [
+        np.max(
+            np.abs(
+                dv.price(
+                    **SKEWED,
+                    K=K,
+                    sigma=0.3,
+                    divs=QUARTERLY,
+                    q=0.007,
+                    kind=kind,
+                    n=n,
+                    american=False,
+                )
+                - exact
+            )
+        )
+        for n in (100, 400)
+    ]
+    assert errs[1] < 1e-5
+    assert errs[1] < errs[0]
+
+
+def test_lattice_without_dividends_matches_the_crr_american_put():
+    args = dict(S=100.0, K=105.0, T=1.0, r=0.05, sigma=0.3, q=0.02)
+    ref = trees.binomial(**args, kind="put", n=8000, american=True)
+    got = dv.price(
+        args["S"],
+        args["K"],
+        args["T"],
+        args["r"],
+        args["sigma"],
+        dv.Dividends.of(),
+        args["q"],
+        "put",
+        n=800,
+    )
+    assert float(got) == pytest.approx(ref, abs=2e-3)
+
+
+@pytest.mark.parametrize("S, ref", [(80.0, 7.180), (100.0, 18.526), (120.0, 34.033)])
+def test_paper_benchmark_american_calls(S, ref):
+    assert float(dv.price(S, 100.0, 3.0, 0.05, 0.2, PAPER)) == pytest.approx(ref, abs=1.5e-3)
+
+
+def test_call_is_never_exercised_when_dividend_is_below_interest_on_strike():
+    amer = dv.price(100.0, 100.0, 3.0, 0.05, 0.2, PAPER, n=400)
+    euro = dv.european(100.0, 100.0, 3.0, 0.05, 0.2, PAPER)
+    assert 2.0 < 100.0 * (1.0 - np.exp(-0.05))
+    assert float(amer) == pytest.approx(float(euro), abs=2e-5)
+
+
+def test_flat_yield_with_the_paper_numbers_misses_by_31_cents():
+    flat = trees.binomial(100.0, 100.0, 3.0, 0.05, 0.2, 0.013, n=4000, american=True)
+    assert flat == pytest.approx(18.213, abs=2e-3)
+    assert float(dv.price(100.0, 100.0, 3.0, 0.05, 0.2, PAPER)) - flat > 0.3
+
+
+def test_big_dividend_makes_early_exercise_worth_something():
+    big = dv.Dividends.of([0.5], 5.0)
+    amer = float(dv.price(100.0, 100.0, 1.0, 0.05, 0.3, big))
+    euro = float(dv.european(100.0, 100.0, 1.0, 0.05, 0.3, big))
+    assert amer - euro > 0.2
+
+
+def test_odd_ex_dates_converge_without_oscillation():
+    K = np.array([140.0, 165.0, 190.0])
+    ref = dv.price(**SKEWED, K=K, sigma=0.3, divs=QUARTERLY, q=0.007, n=6000)
+    errs = np.array(
+        [
+            dv.price(**SKEWED, K=K, sigma=0.3, divs=QUARTERLY, q=0.007, n=n) - ref
+            for n in range(200, 240, 7)
+        ]
+    )
+    assert np.max(np.abs(errs)) < 5e-4
+
+
+def test_bermudan_below_american_above_european():
+    big = dv.Dividends.of([0.5], 5.0)
+    args = (100.0, 100.0, 1.0, 0.05, 0.3, big)
+    amer = float(dv.price(*args, kind="put"))
+    berm = float(dv.price(*args, kind="put", exercise=[0.25, 0.5, 0.75]))
+    euro = float(dv.european(*args, kind="put"))
+    assert euro < berm < amer
