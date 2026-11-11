@@ -5,6 +5,7 @@ from typing import NamedTuple
 import numpy as np
 from numpy.typing import ArrayLike
 from scipy.interpolate import CubicSpline
+from scipy.optimize import brentq
 
 from vollab import bs
 from vollab.bs import Kind, payoff_sign
@@ -229,3 +230,120 @@ def price(
         if i in ex:
             pending = before_dividend(V, nodes, ex[i], i)
     return V[:, _PAD].reshape(shape)
+
+
+def implied_vol(
+    target: ArrayLike,
+    S: float,
+    K: ArrayLike,
+    T: float,
+    r: float,
+    divs: Dividends,
+    q: float = 0.0,
+    kind: Kind = "call",
+    n: int = 200,
+    lo: float = 0.005,
+    hi: float = 4.0,
+    tol: float = 1e-8,
+    max_iter: int = 60,
+) -> np.ndarray:
+    target, K = np.broadcast_arrays(np.asarray(target, dtype=float), np.asarray(K, dtype=float))
+    shape = target.shape
+    target, K = target.ravel(), K.ravel()
+
+    def f(sigma):
+        return price(S, K, T, r, sigma, divs, q, kind, n) - target
+
+    a, b = np.full(len(K), lo), np.full(len(K), hi)
+    fa, fb = f(a), f(b)
+    ok = (fa <= 0.0) & (fb >= 0.0)
+    a, b, fa, fb = a[ok], b[ok], fa[ok], fb[ok]
+    target, K = target[ok], K[ok]
+    for _ in range(max_iter):
+        if not len(b) or np.max(np.abs(fb)) <= tol:
+            break
+        c = b - fb * (b - a) / (fb - fa)
+        fc = f(c)
+        flip = fc * fb < 0.0
+        a, fa = np.where(flip, b, a), np.where(flip, fb, 0.5 * fa)
+        b, fb = c, fc
+    out = np.full(len(ok), np.nan)
+    out[ok] = b
+    return out.reshape(shape)
+
+
+def near_forward(call: np.ndarray, put: np.ndarray, m: int = 6) -> np.ndarray:
+    return np.sort(np.argsort(np.abs(np.asarray(call) - np.asarray(put)))[:m])
+
+
+def _vol_gap(S, K, call, put, T, r, divs, q, n, weights) -> float:
+    sc = implied_vol(call, S, K, T, r, divs, q, "call", n)
+    sp = implied_vol(put, S, K, T, r, divs, q, "put", n)
+    gap = sc - sp
+    ok = np.isfinite(gap)
+    if not ok.any():
+        return np.nan
+    return float(np.average(gap[ok], weights=weights[ok]))
+
+
+def _root(g, a: float, b: float, step: float, xtol: float) -> float:
+    ga, gb = g(a), g(b)
+    for _ in range(8):
+        if np.isnan(ga) or np.isnan(gb):
+            raise ValueError("no strike has both a call and a put implied vol")
+        if ga <= 0.0 <= gb:
+            return brentq(g, a, b, xtol=xtol)
+        if ga > 0.0:
+            a, ga = a - step, g(a - step)
+        else:
+            b, gb = b + step, g(b + step)
+        step *= 2.0
+    raise ValueError("call and put vols do not cross inside the search range")
+
+
+def _inputs(K, call, put, weights):
+    K, call, put = (np.asarray(a, dtype=float) for a in (K, call, put))
+    weights = np.ones_like(K) if weights is None else np.asarray(weights, dtype=float)
+    return K, call, put, weights
+
+
+def implied_borrow(
+    S: float,
+    K: ArrayLike,
+    call: ArrayLike,
+    put: ArrayLike,
+    T: float,
+    r: float,
+    divs: Dividends,
+    n: int = 200,
+    weights: ArrayLike | None = None,
+) -> float:
+    K, call, put, weights = _inputs(K, call, put, weights)
+
+    def g(q):
+        return _vol_gap(S, K, call, put, T, r, divs, q, n, weights)
+
+    return _root(g, -0.05, 0.05, 0.1, 1e-7)
+
+
+def implied_dividend(
+    S: float,
+    K: ArrayLike,
+    call: ArrayLike,
+    put: ArrayLike,
+    T: float,
+    r: float,
+    divs: Dividends,
+    q: float = 0.0,
+    n: int = 200,
+    weights: ArrayLike | None = None,
+) -> float:
+    K, call, put, weights = _inputs(K, call, put, weights)
+    d = divs.before(T)
+    if not len(d.t):
+        raise ValueError("no dividend before expiry to scale")
+
+    def g(scale):
+        return _vol_gap(S, K, call, put, T, r, Dividends(d.t, scale * d.D), q, n, weights)
+
+    return _root(g, 0.5, 1.5, 0.5, 1e-7)

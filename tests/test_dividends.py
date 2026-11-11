@@ -191,3 +191,74 @@ def test_lsm_european_restarts_the_dividend_clock():
     on_ex = np.vstack([np.log([90.0]), [0.5]])
     shifted = dv.european(87.0, 100.0, 0.5, 0.05, 0.3, dv.Dividends.of([0.3], 2.0), n=32)
     assert model.european(on_ex, 100.0, 0.5, "call")[0] == pytest.approx(float(shifted))
+
+
+def smile(K):
+    x = np.log(K / SKEWED["S"])
+    return 0.25 - 0.4 * x + 0.3 * x * x
+
+
+def test_implied_vol_round_trips_american_prices():
+    K = np.arange(140.0, 195.0, 5.0)
+    for kind in ("call", "put"):
+        px = dv.price(**SKEWED, K=K, sigma=smile(K), divs=QUARTERLY, q=0.007, kind=kind, n=200)
+        iv = dv.implied_vol(px, **SKEWED, K=K, divs=QUARTERLY, q=0.007, kind=kind, n=200)
+        assert iv == pytest.approx(smile(K), abs=1e-7)
+
+
+def test_implied_vol_is_nan_below_intrinsic():
+    iv = dv.implied_vol([10.0, 8.0], **SKEWED, K=[150.0, 160.0], divs=QUARTERLY, kind="call")
+    assert np.isnan(iv[0])
+    assert np.isfinite(iv[1])
+
+
+@pytest.fixture(scope="module")
+def chain():
+    K = np.arange(140.0, 195.0, 5.0)
+    c = dv.price(**SKEWED, K=K, sigma=smile(K), divs=QUARTERLY, q=0.007, kind="call", n=1600)
+    p = dv.price(**SKEWED, K=K, sigma=smile(K), divs=QUARTERLY, q=0.007, kind="put", n=1600)
+    i = dv.near_forward(c, p)
+    return K[i], c[i], p[i]
+
+
+def test_near_forward_picks_the_strikes_around_the_forward(chain):
+    K, _, _ = chain
+    F = dv.forward(SKEWED["S"], SKEWED["T"], SKEWED["r"], QUARTERLY, 0.007)
+    assert len(K) == 6
+    assert K.min() < F < K.max()
+
+
+def test_implied_borrow_recovers_the_carry(chain):
+    q = dv.implied_borrow(SKEWED["S"], *chain, SKEWED["T"], SKEWED["r"], QUARTERLY)
+    assert q == pytest.approx(0.007, abs=5e-5)
+
+
+def test_implied_dividend_recovers_the_scale(chain):
+    scale = dv.implied_dividend(SKEWED["S"], *chain, SKEWED["T"], SKEWED["r"], QUARTERLY, q=0.007)
+    assert scale == pytest.approx(1.0, abs=5e-3)
+
+
+def test_implied_dividend_sees_a_raise():
+    K = np.arange(150.0, 185.0, 5.0)
+    raised = dv.Dividends(QUARTERLY.t, 1.25 * QUARTERLY.D)
+    c = dv.price(**SKEWED, K=K, sigma=smile(K), divs=raised, kind="call", n=800)
+    p = dv.price(**SKEWED, K=K, sigma=smile(K), divs=raised, kind="put", n=800)
+    scale = dv.implied_dividend(SKEWED["S"], K, c, p, SKEWED["T"], SKEWED["r"], QUARTERLY)
+    assert scale == pytest.approx(1.25, abs=5e-3)
+
+
+def test_implied_dividend_needs_a_dividend():
+    with pytest.raises(ValueError):
+        dv.implied_dividend(165.0, [160.0], [8.0], [3.0], 0.01, 0.04, QUARTERLY)
+
+
+def test_weights_ignore_a_bad_quote(chain):
+    K, c, p = chain
+    c = c.copy()
+    c[0] += 0.5
+    w = np.ones_like(K)
+    w[0] = 1e-9
+    q = dv.implied_borrow(SKEWED["S"], K, c, p, SKEWED["T"], SKEWED["r"], QUARTERLY, weights=w)
+    biased = dv.implied_borrow(SKEWED["S"], K, c, p, SKEWED["T"], SKEWED["r"], QUARTERLY)
+    assert q == pytest.approx(0.007, abs=5e-5)
+    assert abs(biased - 0.007) > 5e-4
