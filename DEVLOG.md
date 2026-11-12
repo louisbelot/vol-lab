@@ -1722,3 +1722,70 @@ Notes:
 Next: local vol from per-expiry SVI slices for the barrier comparison, the leverage
 regression of the LSV calibration in the C++ core, and a joint fit of borrow, dividends
 and a rate basis across all expiries of a single stock.
+
+## 2026-11-12: Heston-Hull-White, simple variance swaps and the premium by horizon
+
+Built:
+
+- `hhw.py`: Hull-White rates on top of Heston with all three correlations. `HullWhite`
+  carries B(tau), the variance of the integrated state and a Vasicek curve; any callable
+  P(0, t) works as the curve. `HHW.cf` is Grzelak and Oosterlee's H1-HW characteristic
+  function of the log forward under the T-forward measure: Heston times a Gaussian whose
+  variance integrates eta^2 B^2 + 2 rho_xr eta B E sqrt(v) by 128-point Gauss-Legendre,
+  with E sqrt(v) exact through Kummer's function. A nonzero variance-rate correlation adds
+  (iu - 1) rho_vr xi eta times the integral of D(u, tau) B(tau) E sqrt(v(T - tau)), from
+  the measure change in the variance drift plus the extra stock-variance covariance.
+  `price` is COS with the number of terms picked where |cf| falls below 1e-15.
+- `HHW.simulate` / `mc_price`: the full model under the bank account. QE variance driven
+  by a normal through ndtr, the Hull-White state and its integral drawn exactly as a
+  correlated pair sharing the rate shock, alpha(t) fitted so the simulated discount factor
+  reprices the curve, and the log stock built from the variance increment as in Andersen's
+  scheme. Discounted stock is the control.
+- `svix.py`: Martin's simple variance swap strike from a strip (Cboe selection, K0
+  correction), from a characteristic function (cf(-2i) - 1), the log contract from a
+  characteristic function, the equity premium lower bound, and realized simple and log
+  variance on paths.
+- `examples/hhw.py` with `docs/hhw.png`, `examples/svix_term.py` with `docs/svix_term.png`.
+
+Checks:
+
+- HHW: eta = 0 is Heston to 1e-9; constant variance is Black-Scholes-Hull-White to 2e-5 in
+  vol; zero cross correlations (exact case) match 100,000 MC paths within 3 se at five
+  strikes; the H1-HW column of Grzelak and Oosterlee's Table 1 reproduced to 0.006 vol
+  points at all ten points; our MC within 3 combined se of their MC column; the simulated
+  discount factor reprices a Vasicek curve and the discounted stock is a martingale.
+- SVIX: Black-Scholes and Merton strips equal the closed form to 1e-8 and 1e-7 after the
+  dK^2 / (6 T F^2) bias, the log contract by characteristic function matches the VIX
+  strip to 1e-7, the simple variance swap on 12-date Merton paths averages its strike
+  within 3 se, and the squared-log swap averages k2 + k1^2 T / n, more than 10 se above the
+  log contract.
+- 18 + 8 new tests, full suite and ruff clean.
+
+Notes:
+
+- H1-HW is rich by 0.6 to 0.8 vol points from the money up at rho_xr = 0.6 (T = 10), the
+  same bias the paper shows. Freezing sqrt(v) at its mean drops the correlation between the
+  cross term and the stock through v. Monte Carlo was flat in dt from 50 to 800 steps, so
+  the gap is the approximation.
+- First version of the rho_vr term only had the variance drift change and got the sign of
+  the effect right but half the size. The missing piece was the iu C rho_vr xi eta B sqrt(v)
+  term from the stock-variance covariance under the T-forward measure. With it, on a Heston
+  that meets Feller the vol change from rho_vr = 0.5 matches MC to 0.03 points; with Feller
+  badly violated it is up to 0.6 points off, because sqrt(v) is then far from its mean.
+- Negative rho_xr makes the Gaussian factor's variance negative from a few months to 21
+  years on a 20% vol stock with eta = 1%. The cf then grows again after decaying, and from
+  0.5 to 14 years it never gets below 1e-15 first, so `price` raises there. COS with a
+  doubling N had silently failed to converge on it. MC says rho_xr = -0.3 takes 0.45 vol
+  points off the 5 and 10 year ATM vols.
+- The quadrature converges algebraically (1e-9 at 64 nodes, 1e-12 at 128) rather than
+  geometrically; E sqrt(v(t)) is not analytic at t = 0.
+- Live SPX at 14:18 New York: Martin's bound is 2.7% a year at one month, 3.5% at a year,
+  4.3% at five years. VIX^2 - SVIX^2 grows from 18 var pts at 8 days to 157 at 309 days,
+  the third cumulant at work. SVIX is the steadier number on LEAPS where strikes are
+  sparse.
+- Premium by horizon since 2011: 76 var pts at 9 days to 237 at a year, realized flat at
+  17.2%, short-swap Sharpe from 1.6 down to 0.5.
+
+Next: HARQ and realized semivariances once there is an intraday source, H2-HW (the
+stochastic approximation of the sqrt(v) term) to remove the high-correlation bias, and a
+long-dated calibration where HHW and Heston are fitted to the same SPX LEAPS.
