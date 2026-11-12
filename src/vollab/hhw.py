@@ -6,11 +6,14 @@ from functools import partial
 
 import numpy as np
 from numpy.typing import ArrayLike
-from scipy.special import gammaln, hyp1f1
+from scipy.special import gammaln, hyp1f1, ndtr
 
 from vollab import fourier
+from vollab.bs import payoff_sign
 from vollab.heston import Heston
+from vollab.heston_mc import qe_variance
 from vollab.iv import implied_vol
+from vollab.mc import MCResult, Seed, estimate
 
 Curve = Callable[[np.ndarray], np.ndarray]
 
@@ -121,3 +124,66 @@ class HHW:
     def implied_vol(self, S: float, K: ArrayLike, T: float, P: float) -> np.ndarray:
         K = np.asarray(K, dtype=float)
         return implied_vol(self.price(S, K, T, P), S, K, T, -np.log(P) / T)
+
+    def _shocks(self):
+        a, b, c = self.heston.rho, self.rho_xr, self.rho_vr
+        s = np.sqrt(1.0 - c * c)
+        bx = (b - a * c) / s
+        return c, s, a, bx, np.sqrt(max(1.0 - a * a - bx * bx, 0.0))
+
+    def simulate(
+        self,
+        S: float,
+        T: float,
+        curve: Curve,
+        n_steps: int,
+        n_paths: int,
+        seed: Seed = None,
+    ) -> tuple[np.ndarray, np.ndarray]:
+        h, hw = self.heston, self.rates
+        lam, eta = hw.lam, hw.eta
+        rng = np.random.default_rng(seed)
+        dt = T / n_steps
+        grid = np.linspace(0.0, T, n_steps + 1)
+        alpha = -np.log(curve(grid)) + 0.5 * hw.integral_variance(grid)
+        e = np.exp(-lam * dt)
+        sx = eta * np.sqrt(_b(2.0 * lam, dt))
+        cov = eta**2 / lam * (_b(lam, dt) - _b(2.0 * lam, dt))
+        sy = np.sqrt(max(float(hw.integral_variance(dt)) - (cov / sx) ** 2, 0.0))
+        rv, sr, a, bx, cx = self._shocks()
+
+        x = np.zeros(n_paths)
+        v = np.full(n_paths, h.v0)
+        lnS = np.full(n_paths, np.log(S))
+        R = np.zeros(n_paths)
+        for k in range(n_steps):
+            zv, z2, z3, z4 = rng.standard_normal((4, n_paths))
+            vn, _ = qe_variance(h, v, dt, ndtr(zv))
+            zr = rv * zv + sr * z2
+            y = x * _b(lam, dt) + cov / sx * zr + sy * z4
+            x = x * e + sx * zr
+            dR = alpha[k + 1] - alpha[k] + y
+            vbar = 0.5 * (v + vn)
+            dv = (vn - v - h.kappa * (h.theta - vbar) * dt) / h.xi
+            lnS += dR - 0.5 * vbar * dt + a * dv + np.sqrt(vbar * dt) * (bx * z2 + cx * z3)
+            R += dR
+            v = vn
+        return np.exp(lnS), np.exp(-R)
+
+    def mc_price(
+        self,
+        S: float,
+        K: ArrayLike,
+        T: float,
+        curve: Curve,
+        n_steps: int,
+        n_paths: int,
+        kind: str = "call",
+        seed: Seed = None,
+    ) -> list[MCResult]:
+        ST, disc = self.simulate(S, T, curve, n_steps, n_paths, seed)
+        w = payoff_sign(kind)
+        return [
+            estimate(disc * np.maximum(w * (ST - k), 0.0), disc * ST, S)
+            for k in np.atleast_1d(np.asarray(K, dtype=float))
+        ]

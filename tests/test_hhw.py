@@ -4,7 +4,8 @@ from scipy.integrate import quad
 from scipy.stats import ncx2
 
 from vollab.heston import Heston
-from vollab.hhw import HHW, HullWhite, sqrt_variance_mean
+from vollab.hhw import HHW, HullWhite, flat_curve, sqrt_variance_mean
+from vollab.iv import implied_vol
 
 GO = Heston(v0=0.05, kappa=0.3, theta=0.05, xi=0.6, rho=-0.3)
 GO_RATES = HullWhite(lam=0.01, eta=0.01)
@@ -25,6 +26,15 @@ GO_TABLE_1 = {
 }
 
 
+def mc_vols(m, T, curve, n_steps, n_paths, seed):
+    res = m.mc_price(100.0, STRIKES, T, curve, n_steps, n_paths, seed=seed)
+    px = np.array([x.price for x in res])
+    se = np.array([x.stderr for x in res])
+    r = -np.log(curve(T)) / T
+    iv = implied_vol(px, 100.0, STRIKES, T, r)
+    return iv, implied_vol(px + se, 100.0, STRIKES, T, r) - iv
+
+
 @pytest.mark.parametrize("t", [0.01, 0.5, 3.0, 20.0])
 def test_sqrt_variance_mean_matches_noncentral_chi_square(t):
     e = np.exp(-GO.kappa * t)
@@ -36,6 +46,22 @@ def test_sqrt_variance_mean_matches_noncentral_chi_square(t):
 
 def test_sqrt_variance_mean_starts_at_sqrt_v0():
     assert sqrt_variance_mean(GO, [0.0, 1e-7]) == pytest.approx(np.sqrt(GO.v0), rel=1e-6)
+
+
+def test_vasicek_discount_matches_mc_short_rate():
+    T = 10.0
+    _, disc = HHW(GO, HullWhite(0.5, 0.03)).simulate(100.0, T, GO_CURVE, 40, 200_000, seed=1)
+    se = disc.std() / np.sqrt(len(disc))
+    assert abs(disc.mean() - GO_CURVE(T)) < 3 * se
+
+
+def test_discounted_stock_is_a_martingale():
+    T = 5.0
+    curve = flat_curve(0.03)
+    m = HHW(GO, HullWhite(0.1, 0.02), rho_xr=0.4, rho_vr=0.3)
+    ST, disc = m.simulate(100.0, T, curve, 50, 200_000, seed=2)
+    y = disc * ST
+    assert abs(y.mean() - 100.0) < 3 * y.std() / np.sqrt(len(y))
 
 
 def test_zero_rate_vol_is_heston():
@@ -55,11 +81,44 @@ def test_constant_variance_is_black_scholes_hull_white():
     assert m.implied_vol(100.0, STRIKES, T, P) == pytest.approx(np.sqrt(var / T), abs=2e-5)
 
 
+def test_uncorrelated_rates_match_mc():
+    T = 10.0
+    m = HHW(GO, HullWhite(0.05, 0.02))
+    iv, se = mc_vols(m, T, GO_CURVE, 50, 100_000, seed=3)
+    assert np.all(np.abs(m.implied_vol(100.0, STRIKES, T, float(GO_CURVE(T))) - iv) < 3 * se)
+
+
 @pytest.mark.parametrize("rho", [0.2, 0.6])
 def test_h1hw_reproduces_grzelak_oosterlee_table_1(rho):
     m = HHW(GO, GO_RATES, rho_xr=rho)
     iv = 100 * m.implied_vol(100.0, STRIKES, 10.0, float(GO_CURVE(10.0)))
     assert iv == pytest.approx(GO_TABLE_1[rho][2], abs=0.006)
+
+
+@pytest.mark.parametrize("rho", [0.2, 0.6])
+def test_mc_agrees_with_published_mc(rho):
+    iv, se = mc_vols(HHW(GO, GO_RATES, rho_xr=rho), 10.0, GO_CURVE, 100, 100_000, seed=4)
+    ref, ref_se, _ = GO_TABLE_1[rho]
+    assert np.all(np.abs(100 * iv - ref) < 3 * np.hypot(100 * se, ref_se))
+
+
+def test_h1hw_is_rich_at_high_correlation():
+    m = HHW(GO, GO_RATES, rho_xr=0.6)
+    iv, se = mc_vols(m, 10.0, GO_CURVE, 100, 100_000, seed=5)
+    err = m.implied_vol(100.0, STRIKES, 10.0, float(GO_CURVE(10.0))) - iv
+    assert np.all(err[2:] > 0.0025 + 3 * se[2:])
+
+
+def test_rate_variance_correlation_term_beats_dropping_it():
+    T = 10.0
+    hw = HullWhite(0.05, 0.02)
+    curve = hw.vasicek(0.02, 0.02)
+    P = float(curve(T))
+    m = HHW(GO, hw, rho_vr=0.5)
+    iv, _ = mc_vols(m, T, curve, 100, 100_000, seed=6)
+    with_term = np.abs(m.implied_vol(100.0, STRIKES, T, P) - iv).max()
+    without = np.abs(HHW(GO, hw).implied_vol(100.0, STRIKES, T, P) - iv).max()
+    assert with_term < 0.6 * without
 
 
 def test_quadrature_converged():
