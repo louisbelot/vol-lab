@@ -66,6 +66,9 @@ Brownian-bridge highs and lows, and HAR forecasts of next-month variance that ar
 of sample against VIX. The variance swap strip has a closed-form discretization bias, and
 the variance risk premium is followed from 1990 to 2026 as a short variance swap and as a
 predictor of SPX returns.
+Martin's simple variance swap is priced off the same strip with flat weights, checked to be
+exact under jumps and discrete monitoring, and gives his lower bound on the equity premium
+across the SPX term structure, next to the variance premium from VIX9D out to VIX1Y.
 Two small numpy networks with hand-written backward passes close the list: Huge and Savine's
 differential machine learning, which fits prices to single-path payoffs and their pathwise
 or likelihood-ratio derivatives, and a deep hedger with a no-transaction band that is
@@ -2701,6 +2704,67 @@ vol at 18.66%. Hull-White with a 1% rate vol and no correlation lifts it to 21.4
 rho_xr = 0.6 to 25.2%, while rho_xr = -0.3 takes 0.4 to 0.5 points off at 5 and 10 years.
 At one year the rates add at most 0.3 points, so a short-dated calibration says nothing
 about the long end.
+
+### Simple variance swaps and Martin's bound
+
+![SVIX and the premium term structure](docs/svix_term.png)
+
+Martin's simple variance swap pays the sum of squared forward moves scaled by the starting
+forward, sum ((F_i - F_{i-1}) / F_0)^2. Because F is a martingale its increments are
+orthogonal, so the expected payoff is var*(F_T / F_0) exactly, at any monitoring frequency
+and with jumps. That variance is spanned by the strip with flat weights,
+(2 / F^2) times the integral of undiscounted out-of-the-money prices over strike, where the
+classical variance swap needs 1/K^2 weights and continuous paths. `svix.strip` uses
+Cboe's strike selection and the same K0 correction as the VIX strip. Under any model with
+a characteristic function the exact value is cf(-2i) - 1, which is `svix.from_cf`.
+
+Checks: Black-Scholes gives (e^{sigma^2 T} - 1) / T, and the strip carries exactly the
+same dK^2 / (6 T F^2) bias as the log-contract strip (both agree with the closed form to
+1e-8 once it is removed, under Black-Scholes and under Merton jumps). On 400,000 Merton
+paths monitored 12 times in three months the simple variance swap averages its strike
+within 3 standard errors, while the squared-log-return swap averages k2 + k1^2 T / n, more
+than 10 standard errors above the log contract that is supposed to price it.
+
+Martin (2017) turns the same number into a lower bound on the expected market return:
+E R - R_f >= var*(R) / R_f under his negative correlation condition (roughly, that the
+market return and the stochastic discount factor move against each other). On SPX at 14:18 New York on 12 November
+2026 (spot 7613.98):
+
+| expiry | days | VIX-style | SVIX | VIX^2 - SVIX^2 (var pts) | bound (% a year) |
+|---|---|---|---|---|---|
+| 2026-11-20 | 8 | 16.83 | 16.30 | 17.6 | 2.66 |
+| 2026-12-18 | 36 | 18.37 | 16.96 | 49.6 | 2.88 |
+| 2027-03-19 | 127 | 20.58 | 17.75 | 108.7 | 3.18 |
+| 2027-09-17 | 309 | 22.19 | 18.32 | 156.9 | 3.46 |
+| 2028-12-15 | 764 | 23.12 | 18.32 | 199.0 | 3.66 |
+| 2031-12-19 | 1863 | 22.05 | 18.46 | 145.1 | 4.28 |
+
+So the bound says the market is priced to beat bills by at least 2.7% a year over a month
+and 3.5% over a year; Martin's average from 1996 to 2012 was about 5%, in a higher-vol
+sample. The gap between the two vols is skew. For a Levy log return with cumulants k_n,
+VIX^2 T = k2 + k3 / 3 + k4 / 12 + ... while log(1 + SVIX^2 T) = k2 + k3 + 7 k4 / 12 + ...,
+so a negative third cumulant pushes SVIX below VIX, more as the skew builds with maturity.
+SVIX is also much steadier on the sparse LEAPS strips: the log contract puts 1/K^2 weight
+on deep puts, where the long expiries have few strikes (35 on the 2031 strip), and the
+VIX-style number moves by up to two vol points from one expiry to the next past a year while
+SVIX moves by at most 0.15.
+
+The right chart is the variance premium by horizon. Each Cboe index (VIX9D, VIX, VIX3M,
+VIX6M, VIX1Y, all rebuilt elsewhere in this repo) is held against realized SPX variance
+over the matching number of trading days, on the common sample since January 2011:
+
+| index | implied | realized | premium (var pts, NW se) | short swap Sharpe |
+|---|---|---|---|---|
+| VIX9D | 19.26 | 17.17 | 75.9 (21.1) | 1.63 |
+| VIX | 19.35 | 17.17 | 79.8 (35.0) | 0.77 |
+| VIX3M | 20.94 | 17.21 | 142.6 (47.0) | 0.84 |
+| VIX6M | 22.18 | 17.28 | 193.7 (55.5) | 0.34 |
+| VIX1Y | 23.07 | 17.17 | 237.2 (66.3) | 0.47 |
+
+Realized vol is flat at 17.2% across horizons and implied rises, so the premium in variance
+points triples from nine days to a year. Per unit of risk it goes the other way: selling
+the 9-day swap every 6 trading days has a Sharpe of 1.6, the 1-year swap 0.5, and the
+Newey-West error bars widen with the overlap.
 
 ## Data
 
