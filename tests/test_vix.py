@@ -202,3 +202,54 @@ def test_total_variance_skips_expired_and_sorts():
     now = datetime(2026, 12, 7, 10, 0, tzinfo=NEW_YORK)
     m, W = vix.total_variance(s, now, lambda T: 0.0395)
     assert len(m) == 2 and np.all(np.diff(m) > 0) and np.all(W > 0)
+
+
+def test_atm_vol_flat_strip():
+    F, T, r, sigma = 250.0, 0.3, 0.04, 0.35
+    K = np.arange(150.0, 351.0, 2.5)
+    assert vix.atm_vol(bs_strip(F, T, r, sigma, K), T, r) == pytest.approx(sigma, rel=1e-9)
+
+
+def test_atm_vol_linear_skew_reads_the_forward():
+    F, T, r = 101.3, 0.25, 0.03
+    K = np.arange(60.0, 141.0, 5.0)
+    vol = 0.3 - 0.004 * (K - F)
+    S = F * np.exp(-r * T)
+    c = bs.price(S, K, T, r, vol, kind="call")
+    p = bs.price(S, K, T, r, vol, kind="put")
+    assert vix.atm_vol(vix.Strip(K, c, c, p, p), T, r) == pytest.approx(0.3, rel=1e-9)
+
+
+def test_atm_vol_needs_both_sides():
+    F, T, r = 100.0, 0.25, 0.0
+    K = np.arange(80.0, 121.0, 5.0)
+    s = bs_strip(F, T, r, 0.2, K)
+    zero = np.where(K > F, 0.0, s.call_bid)
+    with pytest.raises(ValueError, match="both sides"):
+        vix.atm_vol(vix.Strip(K, zero, s.call_ask, s.put_bid, s.put_ask), T, r)
+
+
+def test_atm_term_filters_roots_and_short_expiries():
+    now = datetime(2026, 11, 13, 14, 0, tzinfo=NEW_YORK)
+    K = np.arange(50.0, 151.0, 5.0)
+    strips = {}
+    for root, day, sigma in [
+        ("ABC", date(2026, 11, 13), 0.9),
+        ("ABC", date(2026, 12, 18), 0.3),
+        ("ABC", date(2026, 11, 20), 0.4),
+        ("ABC1", date(2026, 11, 20), 0.7),
+        ("ABC", date(2027, 6, 18), 0.25),
+    ]:
+        e = vix.Expiry(root, day)
+        strips[e] = bs_strip(100.0, e.minutes(now) / vix.MINUTES_PER_YEAR, 0.04, sigma, K)
+    picked, T, vol = vix.atm_term(strips, now, lambda t: 0.04, {"ABC"}, max_days=100)
+    assert [e.day for e in picked] == [date(2026, 11, 20), date(2026, 12, 18)]
+    np.testing.assert_allclose(vol, [0.4, 0.3], rtol=1e-9)
+    assert np.all(np.diff(T) > 0)
+
+
+def test_atm_vol_rejects_prices_above_the_bounds():
+    K = np.arange(80.0, 121.0, 5.0)
+    big = np.full_like(K, 500.0)
+    with pytest.raises(ValueError, match="no implied vol"):
+        vix.atm_vol(vix.Strip(K, big, big, big, big), 0.25, 0.0)

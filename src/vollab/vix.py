@@ -8,6 +8,7 @@ import numpy as np
 
 from vollab import varswap
 from vollab.chains import NEW_YORK, parse_occ
+from vollab.iv import implied_vol
 
 MINUTES_PER_YEAR = 365 * 1440
 AM_SETTLE = time(9, 30)
@@ -74,6 +75,33 @@ def forward(strip: Strip, T: float, R: float) -> tuple[float, float]:
     if j < 0 or not ok[j]:
         raise ValueError("no two-sided quotes at K0")
     return float(F), float(strip.K[j])
+
+
+def atm_vol(strip: Strip, T: float, R: float) -> float:
+    F, _ = forward(strip, T, R)
+    D = np.exp(-R * T)
+    ok = (
+        _quoted(strip.call_bid, strip.call_ask)
+        & _quoted(strip.put_bid, strip.put_ask)
+        & (strip.call_bid > 0.0)
+        & (strip.put_bid > 0.0)
+    )
+    below = np.flatnonzero(ok & (strip.K <= F))
+    above = np.flatnonzero(ok & (strip.K > F))
+    if not len(below) or not len(above):
+        raise ValueError("no two-sided strikes on both sides of the forward")
+    vols = []
+    for i in (below[-1], above[0]):
+        call = implied_vol(0.5 * (strip.call_bid[i] + strip.call_ask[i]), D * F, strip.K[i], T, R)
+        put = implied_vol(
+            0.5 * (strip.put_bid[i] + strip.put_ask[i]), D * F, strip.K[i], T, R, kind="put"
+        )
+        both = np.array([call, put], dtype=float)
+        if not np.isfinite(both).any():
+            raise ValueError("no implied vol at the strikes around the forward")
+        vols.append(np.nanmean(both))
+    k = strip.K[[below[-1], above[0]]]
+    return float(np.interp(F, k, vols))
 
 
 def _walk(bid, ask, order):
@@ -209,6 +237,29 @@ def vol_index(
     e1, e2 = bracket(universe(list(strips)), now, days)
     near, nxt = _term_at(strips, e1, now, rate), _term_at(strips, e2, now, rate)
     return VolIndex(constant_maturity(near, nxt, days * 1440), near, nxt, (e1, e2))
+
+
+def atm_term(
+    strips: dict[Expiry, Strip],
+    now: datetime,
+    rate: Callable[[float], float],
+    roots: set[str],
+    max_days: float = np.inf,
+) -> tuple[list[Expiry], np.ndarray, np.ndarray]:
+    picked, T, vol = [], [], []
+    for e in _by_settle(e for e in strips if e.root in roots):
+        n = e.minutes(now)
+        if n < 1440 or n > max_days * 1440:
+            continue
+        t = n / MINUTES_PER_YEAR
+        try:
+            v = atm_vol(strips[e], t, float(rate(t)))
+        except ValueError:
+            continue
+        picked.append(e)
+        T.append(t)
+        vol.append(v)
+    return picked, np.array(T), np.array(vol)
 
 
 def total_variance(
