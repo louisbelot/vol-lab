@@ -1789,3 +1789,76 @@ Notes:
 Next: HARQ and realized semivariances once there is an intraday source, H2-HW (the
 stochastic approximation of the sqrt(v) term) to remove the high-correlation bias, and a
 long-dated calibration where HHW and Heston are fitted to the same SPX LEAPS.
+
+## 2026-11-13: Earnings jumps from the term structure, and implied correlation
+
+Built:
+
+- `nyse.py`: NYSE holidays by rule (Easter computus for Good Friday, Saturday holidays
+  observed on Friday except New Year's Day, Juneteenth from 2022), session counts and
+  `sessions_to`, which counts the rest of today's session plus the full sessions to an
+  expiry day.
+- `vix.atm_vol` and `vix.atm_term`: ATM implied vol per expiry from a Cboe strip. Call and
+  put vols at the strikes either side of the parity forward are averaged, then interpolated
+  to the forward. It raises when neither option at a strike has a solvable vol.
+- `earnings.py`: the Dubinsky-Johannes-Kaeck-Seeger term structure estimator in closed form
+  (`two_expiry`) and as a nonnegative least squares fit of sigma^2 + J^2 / tau over every
+  expiry (`jump_fit`), `locate` to find the event from the options alone (best split that
+  leaves two expiries after it), the normal-equivalent expected move, and the realized side:
+  8-K item 2.02 acceptance times from SEC submissions, the reaction session for each, the
+  reaction-day log return, and a 52-week projection of the next date.
+- `correlation.py`: implied correlation with an optional jump term that only enters the
+  denominator, realized equicorrelation against an index, the weighted average pairwise
+  correlation, a rolling version that drops names with gaps and renormalizes, constant
+  maturity variance, and a small xlsx reader for State Street's SPY holdings file.
+- `examples/earnings_moves.py` with `docs/earnings_term.png`, `examples/dispersion.py` with
+  `docs/dispersion.png`.
+
+Checks:
+
+- Holidays for 2022, 2026 and 2027 match the published NYSE calendars (including Juneteenth
+  and Christmas 2027 observed on Friday, and no holiday for the Saturday New Year of 2022);
+  Easter matches known dates from 1818 to 2285.
+- ATM vol is exact on a flat Black-Scholes strip and on a linear skew (it reads the vol at
+  the forward). `atm_term` drops other roots, same-day and too-long expiries.
+- With ATM prices built from a diffusion plus a normal jump, `two_expiry` and `jump_fit`
+  recover sigma and J to 1e-8 and `locate` finds the event before the first expiry, in the
+  middle and two from the end.
+- Binary jump of +-m under diffusion: the fitted normal move is always below m and the
+  jump sd always above (grid in the README); normal move reads m within 1.5% when the jump
+  dominates, jump sd reads m within 1% when diffusion dominates.
+- Implied correlation inverts an equicorrelated covariance exactly, with idiosyncratic jumps
+  it recovers rho only through the `jump` argument, and the realized equicorrelation of a
+  basket against its own index return equals the vol-weighted average pairwise correlation
+  to 1e-10.
+- 58 new tests, full suite and ruff clean.
+
+Notes:
+
+- Rebuilt 3-month implied correlation at 14:13 New York: 12.46. COR3M closed at 11.88 the
+  day before. SPX 3-month ATM 15.07%, weighted single-name 36.54%.
+- Ex-earnings implied correlation is 12.86 with the 12 located events and 13.37 with every
+  fitted jump inside the horizon. Idiosyncratic jumps cancel in the numerator, so ignoring
+  them only shrinks implied correlation through the denominator.
+- SPX realized 13.71% over the last year against 16.11% for the top 50 basket. Solved
+  against SPX the realized equicorrelation is 10.46, against the basket 16.35. Cboe's
+  construction sits well below the basket's own correlation, so only SPX equicorrelation
+  is comparable with COR3M.
+- COR3M minus the next 63 sessions of realized: 9.41 points since 2021 (NW se 1.77), positive
+  87% of the time, 3.26 since 2024. Earlier periods show 18 to 32 points, mostly survivorship:
+  today's top 50 at today's weights makes the past basket too volatile.
+- Term structure location: NVDA before the 18 November weekly; WMT, HD, PANW, AMAT, LRCX,
+  INTC and GEV before the first expiry (20 November, the snapshot was on a Friday); COST,
+  ORCL and the banks in December and January. JNJ, XOM and GS fits put an event in
+  December with R^2 under 0.8, which is why the cut exists.
+- First version allowed one expiry after the event. GOOG then got an 8% move from the last
+  expiry alone, which is just that point's residual. Two expiries after the event are now
+  required.
+- The Nasdaq earnings calendar refuses scripted clients, and SEC wants a contact in the
+  User-Agent. The SEC path reads `SEC_USER_AGENT`; with it unset the realized move
+  comparison is skipped, so this run has no table for it yet.
+
+Next: run the realized-move comparison with `SEC_USER_AGENT` set and keep daily snapshots
+through the November reports so implied moves can be scored against what happened; a
+dispersion trade (short index straddle, long the 50 single-name straddles, vega-weighted)
+on the cached chains; the options backtester on real bid/ask.
