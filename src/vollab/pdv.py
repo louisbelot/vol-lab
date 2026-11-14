@@ -6,6 +6,7 @@ import numpy as np
 from scipy.optimize import least_squares
 
 from vollab.iv import implied_vol
+from vollab.vixmodel import Law
 
 DT = 1.0 / 252.0
 LAGS = 1000
@@ -224,3 +225,59 @@ def smile_iv(x: np.ndarray, k: np.ndarray, T: float) -> np.ndarray:
     call = implied_vol(px, 1.0, np.exp(k), T, 0.0, 0.0, "call")
     put = implied_vol(px, 1.0, np.exp(k), T, 0.0, 0.0, "put")
     return np.where(k >= 0.0, call, put)
+
+
+def frozen_variance(m: Model, R: np.ndarray, n_steps: int, h: float) -> np.ndarray:
+    R = np.array(R, dtype=float)
+    a1 = np.exp(-np.asarray(m.lam1) * h)[:, None]
+    a2 = np.exp(-np.asarray(m.lam2) * h)[:, None]
+    var = np.zeros(R.shape[1])
+    for _ in range(n_steps):
+        s = vol(m, R)
+        var += s * s * h
+        R[:2] *= a1
+        R[2:] = a2 * R[2:] + (1.0 - a2) * (s * s)
+    return var
+
+
+def _z(u):
+    sd = u.std(axis=-1, keepdims=True)
+    return (u - u.mean(axis=-1, keepdims=True)) / np.where(sd > 0, sd, np.inf)
+
+
+def basis(m: Model, R: np.ndarray, frozen: np.ndarray) -> np.ndarray:
+    u = _z(np.vstack([R[0], R[1], np.sqrt(R[2]), np.sqrt(R[3])]))
+    s = vol(m, R)
+    d = _z(frozen)
+    i, j = np.triu_indices(4)
+    return np.vstack([np.ones(R.shape[1]), u, u[i] * u[j], s, s**2, s**3, d, d**2, d**3]).T
+
+
+def vix_squared(
+    m: Model,
+    R: np.ndarray,
+    window: int,
+    steps_per_day: int = 4,
+    seed: int = 1,
+    calendar: float = 30.0 / 365.0,
+) -> np.ndarray:
+    rng = np.random.default_rng(seed)
+    n, h = window * steps_per_day, DT / steps_per_day
+    _, _, var = evolve(m, R, n, h, rng)
+    X = basis(m, R, frozen_variance(m, R, n, h))
+    coef = np.linalg.lstsq(X, var, rcond=None)[0]
+    return np.maximum(X @ coef, 0.0) / calendar
+
+
+def vix_law(
+    m: Model,
+    R0: np.ndarray,
+    days: int,
+    window: int,
+    n_paths: int,
+    steps_per_day: int = 4,
+    seed: int = 0,
+) -> Law:
+    p = simulate(m, R0, [days], n_paths, steps_per_day, seed)
+    v2 = vix_squared(m, p.R[0], window, steps_per_day, seed + 1)
+    return Law(np.sqrt(v2), np.full(n_paths, 1.0 / n_paths))
