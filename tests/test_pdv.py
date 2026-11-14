@@ -84,3 +84,36 @@ def test_fit_uses_only_the_mask():
     f = pdv.fit(r, y, mask, "tspl")
     assert f.r2 > 0.95
     assert np.allclose(f.x, x, rtol=0.05)
+
+
+def test_unknown_family_and_non_markov_model():
+    with pytest.raises(ValueError):
+        pdv.weights("gamma", np.ones(4))
+    f = pdv.Fit("tspl", np.array([1.1, 0.02, 1.6, 0.05]), np.array([0.05, -0.09, 0.85]), 0.9)
+    with pytest.raises(ValueError):
+        pdv.model(f)
+
+
+def test_factors_on_constant_returns():
+    m = pdv.GL_TABLE8
+    R = pdv.factors(m, np.full(1500, 0.002))
+    assert np.allclose(R[:2], 0.002 / DT)
+    assert np.allclose(R[2:], 0.002**2 / DT)
+
+
+def test_factors_agree_with_features():
+    m = pdv.GL_TABLE8
+    r = 0.01 * np.random.default_rng(6).standard_normal(2000)
+    R = pdv.factors(m, r)
+    R1, R2 = pdv.features(r, pdv.expo(m.lam1[1]), pdv.expo(m.lam2[0]))
+    assert R[1] == pytest.approx(R1[-1], rel=1e-12)
+    assert R[2] == pytest.approx(R2[-1], rel=1e-12)
+
+
+def test_vol_is_floored_and_capped():
+    m = pdv.GL_TABLE8._replace(beta12=0.5)
+    R = np.array([[5.0, -50.0], [5.0, -50.0], [0.04, 0.04], [0.04, 0.04]])
+    s = pdv.vol(m._replace(beta12=0.0), R)
+    assert s[0] == 0.0
+    assert s[1] == m.sigma_max
+    assert pdv.vol(m, R)[0] == m.sigma_max

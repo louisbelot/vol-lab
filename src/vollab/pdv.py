@@ -111,3 +111,39 @@ def fit(
     x = _to_x(family, sol.x)
     X, b = ols(x)
     return Fit(family, x, b, r2(target, X @ b))
+
+
+class Model(NamedTuple):
+    beta0: float
+    beta1: float
+    beta2: float
+    lam1: tuple[float, float]
+    theta1: float
+    lam2: tuple[float, float]
+    theta2: float
+    beta12: float = 0.0
+    sigma_max: float = 1.5
+
+
+GL_TABLE8 = Model(0.026, -0.138, 0.69, (62.11, 32.25), 0.23, (9.57, 3.51), 0.99)
+
+
+def model(f: Fit, **kw) -> Model:
+    if f.family != "exp2":
+        raise ValueError("only exponential kernels give a Markovian model")
+    x, b = f.x.tolist(), f.beta.tolist()
+    return Model(b[0], b[1], b[2], (x[0], x[1]), x[2], (x[3], x[4]), x[5], **kw)
+
+
+def factors(m: Model, r: np.ndarray) -> np.ndarray:
+    tail = np.asarray(r, dtype=float)[-LAGS:][::-1]
+    R1 = [expo(lam, len(tail)) @ tail / DT for lam in m.lam1]
+    R2 = [expo(lam, len(tail)) @ tail**2 / DT for lam in m.lam2]
+    return np.array(R1 + R2)
+
+
+def vol(m: Model, R: np.ndarray) -> np.ndarray:
+    R1 = (1.0 - m.theta1) * R[0] + m.theta1 * R[1]
+    R2 = (1.0 - m.theta2) * R[2] + m.theta2 * R[3]
+    s = m.beta0 + m.beta1 * R1 + m.beta2 * np.sqrt(R2) + m.beta12 * np.maximum(R1, 0.0) ** 2
+    return np.clip(s, 0.0, m.sigma_max)
