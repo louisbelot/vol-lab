@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+from typing import NamedTuple
+
 import numpy as np
+from scipy.optimize import least_squares
 
 DT = 1.0 / 252.0
 LAGS = 1000
@@ -37,3 +40,74 @@ def weights(family: str, x: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     if family == "exp2":
         return exp2((x[0], x[1]), x[2]), exp2((x[3], x[4]), x[5])
     raise ValueError(f"unknown kernel family {family!r}")
+
+
+TSPL_START = np.array([1.0, 0.02, 1.5, 0.05])
+EXP2_START = np.array([50.0, 5.0, 0.5, 20.0, 2.0, 0.5])
+
+
+def _to_z(family, x):
+    x = np.asarray(x, dtype=float)
+    if family == "tspl":
+        return np.array([x[0], np.log(x[1]), x[2], np.log(x[3])])
+    return np.array([np.log(x[0]), np.log(x[1]), x[2], np.log(x[3]), np.log(x[4]), x[5]])
+
+
+def _to_x(family, z):
+    if family == "tspl":
+        return np.array([z[0], np.exp(z[1]), z[2], np.exp(z[3])])
+    return np.array([np.exp(z[0]), np.exp(z[1]), z[2], np.exp(z[3]), np.exp(z[4]), z[5]])
+
+
+def _bounds(family):
+    if family == "tspl":
+        lo = [0.0, np.log(1e-4), 0.0, np.log(1e-4)]
+        hi = [5.0, 0.0, 5.0, 0.0]
+    else:
+        lo = [np.log(0.5), np.log(0.5), 0.0] * 2
+        hi = [np.log(2000.0), np.log(2000.0), 1.0] * 2
+    return np.array(lo), np.array(hi)
+
+
+class Fit(NamedTuple):
+    family: str
+    x: np.ndarray
+    beta: np.ndarray
+    r2: float
+
+
+def r2(y: np.ndarray, f: np.ndarray) -> float:
+    return float(1.0 - np.sum((y - f) ** 2) / np.sum((y - y.mean()) ** 2))
+
+
+def predict(fit: Fit, r: np.ndarray) -> np.ndarray:
+    return design(r, *weights(fit.family, fit.x)) @ fit.beta
+
+
+def fit(
+    r: np.ndarray,
+    y: np.ndarray,
+    mask: np.ndarray | None = None,
+    family: str = "tspl",
+    x0: np.ndarray | None = None,
+) -> Fit:
+    y = np.asarray(y, dtype=float)[LAGS - 1 :]
+    keep = np.ones(len(y), bool) if mask is None else np.asarray(mask)[LAGS - 1 :]
+    target = y[keep]
+
+    def ols(x):
+        X = design(r, *weights(family, x))[keep]
+        return X, np.linalg.lstsq(X, target, rcond=None)[0]
+
+    def resid(z):
+        X, b = ols(_to_x(family, z))
+        return X @ b - target
+
+    lo, hi = _bounds(family)
+    if x0 is None:
+        x0 = TSPL_START if family == "tspl" else EXP2_START
+    z0 = np.clip(_to_z(family, x0), lo + 1e-9, hi - 1e-9)
+    sol = least_squares(resid, z0, bounds=(lo, hi), x_scale="jac")
+    x = _to_x(family, sol.x)
+    X, b = ols(x)
+    return Fit(family, x, b, r2(target, X @ b))

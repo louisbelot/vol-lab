@@ -46,3 +46,41 @@ def test_expo_features_follow_the_ewma_recursion():
         out.append(R)
     R1, _ = pdv.features(r, pdv.expo(lam), pdv.expo(lam))
     assert np.allclose(R1[-500:], out[-500:], rtol=1e-10, atol=1e-12)
+
+
+def synthetic(family, x, beta, n=5000, noise=0.002, seed=5):
+    rng = np.random.default_rng(seed)
+    r = 0.012 * rng.standard_t(5, n) / np.sqrt(5 / 3)
+    y = pdv.design(r, *pdv.weights(family, x)) @ beta
+    y = y + noise * rng.standard_normal(len(y))
+    return r, np.r_[np.zeros(pdv.LAGS - 1), y]
+
+
+def test_fit_recovers_tspl():
+    x = np.array([1.1, 0.02, 1.6, 0.05])
+    beta = np.array([0.05, -0.09, 0.85])
+    r, y = synthetic("tspl", x, beta)
+    f = pdv.fit(r, y, family="tspl")
+    assert np.allclose(f.x, x, rtol=0.05)
+    assert np.allclose(f.beta, beta, rtol=0.05, atol=2e-3)
+    assert f.r2 > 0.95
+
+
+def test_fit_recovers_exp2_kernels_up_to_labels():
+    x = np.array([60.0, 4.0, 0.7, 15.0, 1.5, 0.4])
+    beta = np.array([0.05, -0.08, 0.87])
+    r, y = synthetic("exp2", x, beta)
+    f = pdv.fit(r, y, family="exp2")
+    for got, want in zip(pdv.weights("exp2", f.x), pdv.weights("exp2", x), strict=True):
+        assert np.max(np.abs(got - want)) < 0.05 * want[0]
+    assert np.allclose(f.beta, beta, rtol=0.05, atol=2e-3)
+
+
+def test_fit_uses_only_the_mask():
+    x = np.array([1.1, 0.02, 1.6, 0.05])
+    r, y = synthetic("tspl", x, np.array([0.05, -0.09, 0.85]))
+    mask = np.arange(len(y)) < 3500
+    y[3500:] = 99.0
+    f = pdv.fit(r, y, mask, "tspl")
+    assert f.r2 > 0.95
+    assert np.allclose(f.x, x, rtol=0.05)
