@@ -234,3 +234,18 @@ def test_frozen_variance_is_exact_without_noise():
     m = pdv.Model(0.0, 0.0, 1.0, (30.0, 3.0), 0.0, (10.0, 1.0), 0.3)
     R = np.array([[0.0], [0.0], [0.04], [0.04]])
     assert pdv.frozen_variance(m, R, 40, DT / 2)[0] == pytest.approx(0.04 * 20 * DT, rel=1e-12)
+
+
+def test_calibrate_recovers_betas_with_common_numbers():
+    truth = pdv.GL_TABLE8._replace(beta12=0.1)
+    R0 = np.array([0.0, 0.0, 0.04, 0.04])
+    k = np.linspace(-0.12, 0.06, 7)
+    days = [10, 30]
+    kw = dict(n_paths=20_000, steps_per_day=2, seed=4)
+    shell = [pdv.Slice(d, d * DT, k, k) for d in days]
+    ivs = pdv.model_ivs(truth, R0, shell, **kw)
+    slices = [s._replace(iv=iv) for s, iv in zip(shell, ivs, strict=True)]
+    start = truth._replace(beta0=0.04, beta1=-0.08)
+    got = pdv.calibrate(start, R0, slices, free=("beta0", "beta1"), **kw)
+    assert got.beta0 == pytest.approx(truth.beta0, abs=1e-4)
+    assert got.beta1 == pytest.approx(truth.beta1, abs=1e-3)

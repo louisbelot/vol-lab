@@ -281,3 +281,42 @@ def vix_law(
     p = simulate(m, R0, [days], n_paths, steps_per_day, seed)
     v2 = vix_squared(m, p.R[0], window, steps_per_day, seed + 1)
     return Law(np.sqrt(v2), np.full(n_paths, 1.0 / n_paths))
+
+
+class Slice(NamedTuple):
+    days: int
+    T: float
+    k: np.ndarray
+    iv: np.ndarray
+
+
+BETAS = ("beta0", "beta1", "beta2", "beta12")
+
+
+def model_ivs(
+    m: Model, R0: np.ndarray, slices: list[Slice], n_paths: int, steps_per_day: int, seed: int
+) -> list[np.ndarray]:
+    p = simulate(m, R0, [s.days for s in slices], n_paths, steps_per_day, seed)
+    return [smile_iv(x, s.k, s.T) for x, s in zip(p.x, slices, strict=True)]
+
+
+def calibrate(
+    m: Model,
+    R0: np.ndarray,
+    slices: list[Slice],
+    free: tuple[str, ...] = BETAS,
+    n_paths: int = 40_000,
+    steps_per_day: int = 4,
+    seed: int = 0,
+) -> Model:
+    def at(z):
+        return m._replace(**{f: float(v) for f, v in zip(free, z, strict=True)})
+
+    def resid(z):
+        ivs = model_ivs(at(z), R0, slices, n_paths, steps_per_day, seed)
+        e = np.concatenate([iv - s.iv for iv, s in zip(ivs, slices, strict=True)])
+        return np.nan_to_num(e, nan=1.0)
+
+    z0 = np.array([getattr(m, f) for f in free], dtype=float)
+    sol = least_squares(resid, z0, diff_step=1e-3, x_scale="jac")
+    return at(sol.x)
