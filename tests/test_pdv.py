@@ -117,3 +117,72 @@ def test_vol_is_floored_and_capped():
     assert s[0] == 0.0
     assert s[1] == m.sigma_max
     assert pdv.vol(m, R)[0] == m.sigma_max
+
+
+def flat(sigma):
+    return pdv.Model(sigma, 0.0, 0.0, (30.0, 3.0), 0.5, (10.0, 1.0), 0.5)
+
+
+def test_constant_vol_gives_flat_smile():
+    p = pdv.simulate(flat(0.2), np.zeros(4), [21, 63], 100_000, steps_per_day=2, seed=1)
+    for d, x in zip(p.days, p.x, strict=True):
+        iv = pdv.smile_iv(x, np.linspace(-0.15, 0.15, 7), d * DT)
+        assert np.allclose(iv, 0.2, atol=3e-3)
+
+
+def test_r2_fixed_point_keeps_vol_constant():
+    c = 0.0441
+    m = pdv.Model(0.0, 0.0, 1.0, (30.0, 3.0), 0.0, (10.0, 1.0), 0.3)
+    R0 = np.array([0.0, 0.0, c, c])
+    p = pdv.simulate(m, R0, [15], 4000, steps_per_day=2)
+    assert np.allclose(p.R[0, 2:], c, rtol=1e-12)
+    assert np.allclose(pdv.vol(m, p.R[0]), 0.21, rtol=1e-12)
+
+
+def test_simulation_is_a_martingale():
+    m = pdv.GL_TABLE8._replace(beta12=0.1)
+    p = pdv.simulate(m, np.array([0.0, 0.0, 0.04, 0.04]), [21, 84], 100_000, seed=2)
+    for x in p.x:
+        ST = np.exp(x)
+        assert abs(ST.mean() - 1.0) < 4 * ST.std() / np.sqrt(len(ST)) + 1e-4
+
+
+def test_days_must_increase():
+    with pytest.raises(ValueError):
+        pdv.simulate(pdv.GL_TABLE8, np.zeros(4), [10, 5], 100)
+    with pytest.raises(ValueError):
+        pdv.simulate(pdv.GL_TABLE8, np.zeros(4), [0], 100)
+
+
+def test_odd_path_count():
+    p = pdv.simulate(pdv.GL_TABLE8, np.array([0.0, 0.0, 0.04, 0.04]), [3], 101)
+    assert p.x.shape == (1, 101)
+
+
+B0, B1, LAM = 0.2, -0.1, 10.0
+
+
+def one_factor():
+    return pdv.Model(B0, B1, 0.0, (LAM, 5.0), 0.0, (10.0, 1.0), 0.5)
+
+
+def moments(s0, t):
+    a, c = LAM, B1 * LAM
+    k = c * c - 2 * a
+    m1 = B0 + (s0 - B0) * np.exp(-a * t)
+    m2 = np.exp(k * t) * s0**2 + 2 * a * B0 * (
+        B0 * (np.exp(k * t) - 1) / k + (s0 - B0) * (np.exp(k * t) - np.exp(-a * t)) / (k + a)
+    )
+    return m1, m2
+
+
+def test_one_factor_moments_match_closed_form():
+    m = one_factor()
+    R0 = np.array([0.5, 0.0, 0.04, 0.04])
+    s0 = float(pdv.vol(m, R0[:, None])[0])
+    days = 25
+    p = pdv.simulate(m, R0, [days], 200_000, steps_per_day=8, seed=3)
+    s = pdv.vol(m, p.R[0])
+    m1, m2 = moments(s0, days * DT)
+    assert s.mean() == pytest.approx(m1, abs=4 * s.std() / np.sqrt(len(s)) + 1e-3 * m1)
+    assert (s * s).mean() == pytest.approx(m2, rel=0.01)

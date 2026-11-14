@@ -5,6 +5,8 @@ from typing import NamedTuple
 import numpy as np
 from scipy.optimize import least_squares
 
+from vollab.iv import implied_vol
+
 DT = 1.0 / 252.0
 LAGS = 1000
 
@@ -147,3 +149,78 @@ def vol(m: Model, R: np.ndarray) -> np.ndarray:
     R2 = (1.0 - m.theta2) * R[2] + m.theta2 * R[3]
     s = m.beta0 + m.beta1 * R1 + m.beta2 * np.sqrt(R2) + m.beta12 * np.maximum(R1, 0.0) ** 2
     return np.clip(s, 0.0, m.sigma_max)
+
+
+def _normals(rng, n_paths):
+    if n_paths % 2:
+        return rng.standard_normal(n_paths)
+    z = rng.standard_normal(n_paths // 2)
+    return np.concatenate([z, -z])
+
+
+def evolve(
+    m: Model,
+    R: np.ndarray,
+    n_steps: int,
+    h: float,
+    rng: np.random.Generator,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    R = np.array(R, dtype=float)
+    a1 = np.exp(-np.asarray(m.lam1) * h)[:, None]
+    a2 = np.exp(-np.asarray(m.lam2) * h)[:, None]
+    x = np.zeros(R.shape[1])
+    var = np.zeros(R.shape[1])
+    for _ in range(n_steps):
+        s = vol(m, R)
+        dW = np.sqrt(h) * _normals(rng, R.shape[1])
+        x += s * dW - 0.5 * s * s * h
+        var += s * s * h
+        R[:2] = a1 * R[:2] + (1.0 - a1) / h * (s * dW)
+        R[2:] = a2 * R[2:] + (1.0 - a2) * (s * s)
+    return R, x, var
+
+
+class Paths(NamedTuple):
+    days: np.ndarray
+    x: np.ndarray
+    R: np.ndarray
+
+
+def simulate(
+    m: Model,
+    R0: np.ndarray,
+    days: list[int] | np.ndarray,
+    n_paths: int,
+    steps_per_day: int = 4,
+    seed: int = 0,
+) -> Paths:
+    days = np.asarray(days, dtype=int)
+    if np.any(np.diff(days) <= 0) or days[0] <= 0:
+        raise ValueError("days must be positive and increasing")
+    rng = np.random.default_rng(seed)
+    h = DT / steps_per_day
+    R = np.repeat(np.asarray(R0, dtype=float)[:, None], n_paths, axis=1)
+    x = np.zeros(n_paths)
+    xs, Rs, done = [], [], 0
+    for d in days:
+        R, dx, _ = evolve(m, R, (d - done) * steps_per_day, h, rng)
+        x = x + dx
+        xs.append(x)
+        Rs.append(R)
+        done = d
+    return Paths(days, np.array(xs), np.array(Rs))
+
+
+def otm(x: np.ndarray, k: np.ndarray) -> np.ndarray:
+    k = np.asarray(k, dtype=float)
+    ST = np.exp(x)[:, None]
+    K = np.exp(k)
+    return np.where(k >= 0.0, np.maximum(ST - K, 0.0), np.maximum(K - ST, 0.0)).mean(axis=0)
+
+
+def smile_iv(x: np.ndarray, k: np.ndarray, T: float) -> np.ndarray:
+    k = np.asarray(k, dtype=float)
+    px = otm(x, k)
+    call = implied_vol(px, 1.0, np.exp(k), T, 0.0, 0.0, "call")
+    put = implied_vol(px, 1.0, np.exp(k), T, 0.0, 0.0, "put")
+    return np.where(k >= 0.0, call, put)
