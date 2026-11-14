@@ -1862,3 +1862,63 @@ Next: run the realized-move comparison with `SEC_USER_AGENT` set and keep daily 
 through the November reports so implied moves can be scored against what happened; a
 dispersion trade (short index straddle, long the 50 single-name straddles, vega-weighted)
 on the cached chains; the options backtester on real bid/ask.
+
+## 2026-11-14: Path-dependent volatility on SPX and VIX
+
+Built:
+
+- `pdv.py`: Guyon and Lekeufack's path-dependent volatility. Time-shifted power-law and
+  two-exponential kernels as normalized daily weights over 1,000 lags, the trend and
+  activity features by convolution, and `fit`, which regresses VIX on
+  (1, R1, sqrt(R2)) by variable projection: OLS for the betas inside a bounded
+  least-squares search over the kernel parameters only.
+- The four-factor Markovian model (`Model`, `factors`, `vol`, `evolve`, `simulate`) with
+  the optional beta12 R1^2 1{R1 > 0} term of Gazzani and Guyon, sigma clipped to [0, 1.5],
+  an exponential integrator in trading time, antithetic normals, and the starting state
+  read straight off the SPX return history.
+- VIX by regression (`vix_squared`, `vix_law`): one inner path per outer path, regressed
+  on a quadratic in the factors, powers of sigma and the integrated variance along the
+  noise-free factor path (`frozen_variance`). The result is a `vixmodel.Law`, so VIX
+  futures and smiles reuse the existing code.
+- `calibrate`: least squares on SPX implied vols over any subset of the betas with common
+  random numbers.
+- `examples/spx_pdv.py` with `docs/spx_pdv_fit.png` and `docs/spx_pdv.png`.
+
+Checks:
+
+- Kernels sum to one; the exponential weights are the continuous kernel averaged over a
+  day, and the convolution features equal an EWMA recursion to 1e-10.
+- `fit` recovers TSPL parameters to 5% and two-exponential kernels up to relabeling from
+  synthetic VIX-like series, and ignores everything outside the training mask.
+- Constant vol gives a flat smile and an exact VIX; with beta2 = 1 and equal R2 factors the
+  vol stays constant to 1e-12, a fixed point of the R2 dynamics.
+- One-factor trend model (sigma = beta0 + beta1 R1): E[sigma_T] and E[sigma_T^2] match the
+  closed-form moment ODEs, and the regression VIX matches the exact conditional
+  E[int sigma^2], which is a closed form in sigma_T.
+- On the published four-factor parameters the regression VIX is within 6% of nested Monte
+  Carlo at every sampled state. A wider study over 40 states: 0.61 vol points RMS, worst
+  2.7 at VIX 54. A plain quadratic basis gave 2.8 RMS with cubic terms; adding sigma took
+  it to 0.74, the noise-free path to 0.61.
+- The simulated forward is a martingale within Monte Carlo error, and `calibrate`
+  recovers betas exactly under common random numbers.
+- 22 new tests, full suite and ruff clean.
+
+Notes:
+
+- TSPL fit on 2000 to 2018: train R^2 0.947, test (2019 to May 2022) 0.863, after the
+  paper (to 13 November 2026) 0.735. Paper: train above 0.87, test above 0.80.
+  alpha = (1.13, 1.58), delta = (0.022, 0.050), betas (0.052, -0.090, 0.868).
+- Two exponentials fitted directly to VIX do as well (0.948, 0.870, 0.727). Started from
+  two different points, the fit lands on the same kernels.
+- The four-factor parameters quoted from Guyon and Lekeufack's Table 8 in Gazzani and
+  Guyon give a negative R^2 against VIX history. They were calibrated to option smiles,
+  not to VIX, so this is expected and not a convention problem: refitting only the betas
+  on those kernels gives R^2 0.86.
+- P model on 13 November: sigma 20.68 vs VIX 19.30, SPX ATM about 6 points too high on
+  every expiry, VIX futures 1.9 to 2.5 points rich. Q betas (0.113, -0.379, 0.230,
+  beta12 0.693) fit four SPX expiries to 0.15 to 0.19 vol points in 10 s, VIX futures then
+  0.5 to 0.7 cheap, VIX smile 16 and 10 points off on December and January.
+
+Next: free the kernels in the Q calibration and add VIX futures and options to the
+objective (the joint fit Gazzani and Guyon do), the realized-vol target from the paper next
+to VIX, and the outer simulation in the C++ core.
