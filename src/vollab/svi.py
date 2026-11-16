@@ -4,7 +4,7 @@ from dataclasses import dataclass
 
 import numpy as np
 from numpy.typing import ArrayLike
-from scipy.optimize import lsq_linear, minimize
+from scipy.optimize import least_squares, lsq_linear, minimize
 
 from vollab.surface import Smile
 
@@ -144,6 +144,24 @@ def _no_butterfly(k, w, wt, starts, k_check, margin=1e-4):
     return best
 
 
+def _capped(k, w, wt, start, k_check, cap, margin=1e-4, tol=1e-7):
+    def gaps(p):
+        return np.r_[p.g(k_check) - margin, cap - p.w(k_check)]
+
+    def residuals(x, mu):
+        p = _from_free(x)
+        return np.r_[wt * (p.w(k) - w), mu * np.minimum(gaps(p), 0.0)]
+
+    x = _to_free(start)
+    with np.errstate(all="ignore"):
+        for mu in wt.max() * 10.0 ** np.arange(-4, 7):
+            x = least_squares(residuals, x, args=(mu,), x_scale="jac").x
+            p = _from_free(x)
+            if gaps(p).min() >= -tol:
+                return p
+    return None
+
+
 def fit(
     k: ArrayLike,
     w: ArrayLike,
@@ -152,6 +170,7 @@ def fit(
     n_grid: int = 7,
     n_polish: int = 3,
     no_butterfly: bool = False,
+    below: SVI | None = None,
 ) -> SVI:
     k, w = np.asarray(k, dtype=float), np.asarray(w, dtype=float)
     wt = np.ones_like(k) if weights is None else np.asarray(weights, dtype=float)
@@ -189,6 +208,12 @@ def fit(
         if p.g(k_check).min() < 0:
             safe = _ssvi_slice(k, w, wt)
             p = _no_butterfly(k, w, wt, [p, safe], k_check) or safe
+    if below is not None:
+        L = max(3.0, 2.0 * np.abs(k).max())
+        k_check = np.linspace(-L, L, 1601)
+        cap = below.w(k_check)
+        if np.any(p.w(k_check) > cap) or p.g(k_check).min() < 0:
+            p = _capped(k, w, wt, p, k_check, cap) or p
     return p
 
 

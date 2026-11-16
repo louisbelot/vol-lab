@@ -2,6 +2,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+import synthetic
 from scipy.integrate import quad
 
 from vollab import bs, chains, surface, svi
@@ -91,6 +92,25 @@ def test_no_butterfly_fit_repairs_vogt():
 def test_no_butterfly_leaves_clean_fits_alone():
     k = np.linspace(-0.6, 0.4, 41)
     assert svi.fit(k, SKEWED.w(k), no_butterfly=True) == svi.fit(k, SKEWED.w(k))
+
+
+def test_below_caps_the_wings_and_keeps_the_quotes():
+    short = svi.SVI(0.002, 0.04, -0.7, 0.02, 0.08)
+    cap = svi.SVI(0.02, 0.035, -0.6, 0.0, 0.1)
+    grid = np.linspace(-3.0, 3.0, 601)
+    s = synthetic.quoted(short, 0.05, np.linspace(-0.1, 0.1, 15))
+    free = svi.fit_smile(s, no_butterfly=True)
+    p = svi.fit_smile(s, no_butterfly=True, below=cap)
+    assert np.min(cap.w(grid) - free.w(grid)) < -0.01
+    assert np.min(cap.w(grid) - p.w(grid)) > -1e-7
+    assert p.g(grid).min() >= 0
+    np.testing.assert_allclose(np.sqrt(p.w(s.k) / s.T), s.iv, atol=2e-3)
+
+
+def test_below_leaves_ordered_fits_alone():
+    s = synthetic.quoted(svi.SVI(0.002, 0.04, -0.7, 0.02, 0.08), 0.05, np.linspace(-0.3, 0.2, 25))
+    high = svi.SVI(0.5, 0.1, 0.0, 0.0, 0.1)
+    assert svi.fit_smile(s, below=high) == svi.fit_smile(s)
 
 
 def test_fit_needs_five_points():
