@@ -1922,3 +1922,79 @@ Notes:
 Next: free the kernels in the Q calibration and add VIX futures and options to the
 objective (the joint fit Gazzani and Guyon do), the realized-vol target from the paper next
 to VIX, and the outer simulation in the C++ core.
+
+## 2026-11-16: Rough Heston by rational approximation, and local vol from SVI slices
+
+Built:
+
+- `rough_pade.py`: Gatheral and Radoicic's rational approximation of the rough Heston
+  Riccati solution, in the lam > 0 form of their 2023 note. `expansions` gives the short-time
+  coefficients b_k (powers t^(k alpha)) and the long-time ones g_k (powers t^(-k alpha)) by
+  their recursions, `pade` solves for P/Q in y = nu t^alpha from n_s short and n_l long terms
+  (one batched linear solve over all a), and `RoughHestonPade` prices on any forward variance
+  curve: a `ForwardVariance` step curve or a callable. The cf integral is Gauss-Legendre per
+  knot segment with t = t_1 s^3 on the first one. `calibrate` fits step, exponential or hump
+  curves.
+- `xicurve.py`: the exponential curve xi_inf + (xi_0 - xi_inf) e^(-kappa t) and Baschetti,
+  Bormetti and Rossi's generalized Nelson-Siegel curve, each with its total variance W(T).
+- `examples/spy_rough_pade.py` and `docs/spy_rough_pade.png`: speed against accuracy for
+  Adams and the rational forms, and four SPY calibrations.
+- `svi.fit(..., below=...)`: caps a slice by another on |k| <= 3 with a penalty fit
+  (least squares plus hinges on the cap and on g, weight raised from 1e-4 to 1e6 times the
+  largest quote weight).
+- `slices.py`: per-expiry SVI slices fitted from the longest expiry down, Gatheral-Jacquier
+  interpolation of call prices between them, and Dupire's local variance in closed form
+  (slice price differences over the mixture of SVI densities), with an erfcx OTM Black price.
+- `examples/spy_slice_barriers.py` and `docs/spy_slice_barriers.png`: slices against eSSVI on
+  20 SPY expiries, the 27-day vanillas through the local vol PDE, and a 5% double no-touch
+  and a 95% down one-touch on six expiries.
+
+Checks:
+
+- Short series equals the Taylor series of Heston's D(t) at alpha = 1 to 1e-12; the long
+  limit is a root of the Riccati right-hand side and h(1e6) reaches it to 1e-3.
+- Heston limit: (10,10) prices within 2e-5 vol points of the closed form out to two years.
+- Gatheral-Radoicic case (H = 0.05, nu = 0.4, rho = -0.65, lam = 1, a = 3 - i/2):
+  D^alpha h within 9e-5 of a 2,000-step Adams run on [0.5, 8]; their (3,3) is off by 6e-3.
+- Prices on a step curve within 0.003 vol points of 800-step Adams at 11 days, 2.4 and 8.4
+  months; phi(0) = phi(-i) = 1; first cumulant -W(T)/2 to 1e-9; quadrature at 24 nodes
+  within 1e-9 of 96; a 7-parameter fit recovers its own parameters to 0.2%.
+- Local variance in closed form against Dupire by differences: 5e-4 relative. The local vol
+  PDE reprices the interpolated surface to 1e-3 at three strikes out to a year (once the
+  knock-out barriers were moved from 20 and 500 to 5 and 2000: local vol at one year reaches
+  60 to 70% on the put side, and the barrier at 20 had been eating 0.9% of an ATM put).
+- Flat smiles give exactly their forward variance outside the slices; a cap leaves ordered
+  fits untouched and fixes a crossing without moving the fit by more than 0.2 vol points.
+- 39 new tests, full suite and ruff clean.
+
+Numbers:
+
+- Worst vol error over 7 to 120 days at the SPY fit (nu = 1.21): Gatheral-Radoicic (3,3)
+  0.185 points in 0.72 ms per 256-point cf, (10,10) with three long terms 0.0003 in 3.07 ms,
+  Adams 200 steps 0.0003 in 26.3 ms. Over 40 random sets, (10,10) worst 0.0026.
+- SPY, 8 expiries 9 to 104 days: step curve 30.2 s by Adams, 16.1 s by the rational form,
+  same fit; exponential curve (7 parameters) 6.8 s, RMSE 0.54 against 0.43, all of the gap at
+  9 and 13 days where the step fit has a 27% forward vol spike.
+- Slices fit 0.07 to 0.79 vol points RMSE against eSSVI's 0.79 to 2.29. 27-day vanillas
+  through the local vol PDE: 10 delta put 33.34 against 33.00 market (eSSVI 35.57), 25 delta
+  put 25.03 against 25.48 (27.19). 5% DNT 4 to 6 cents lower than eSSVI from 20 to 47 days.
+
+Things that went wrong:
+
+- The first rational pricer was 3 vol points off and NaN at 11 days. The coefficients grow
+  like powers of |a| and the 2n x 2n system is singular in double precision for u ~ 1000.
+  Rescaling y by |g_0 / b_1| and dividing by |g_0| fixed the NaN. The remaining error was
+  the approximant: D^alpha h is a near-cancellation at the stable root, and the diagonal
+  matching that the papers use stalls after n = 4 because the long series is asymptotic.
+  Scanning the split showed three long terms and the rest short is the fix.
+- Fitting slices forward with a floor spread the 10-day slice's arbitrary wings (quotes
+  only within 7% of the forward) into every later expiry. SLSQP with 1,601 cap constraints
+  stalled at its start, and the first penalty schedule started too stiff (cost 4,496
+  against 7.2 when started soft).
+- Finite-difference Dupire on interpolated prices is 0/0 in the wings the PDE reaches, which
+  is where the NaN in the first PDE run came from.
+
+Next: the L1-optimal kernel of Bayer and Breneis against the L2 one, the fitted three-factor
+lift as a pricer inside calibration, Bossens' calibrated vanna-volga weights against the
+slice local vol on the same barriers, and the rational pricer inside the joint rough Heston
+fit with jumps.
