@@ -29,7 +29,9 @@ Crank-Nicolson solver for both kinds of monitoring and a Brownian bridge Monte C
 has no monitoring bias at any step size. Double barriers get Kunitomo and Ikeda's image
 series, checked against an independent eigenfunction expansion, and a Crank-Nicolson
 solver that also takes a local vol surface. A barrier vanna-volga study on SPY compares
-the market shortcut with local vol and Heston on the same one-month smile. Arithmetic Asians are priced with Vecer's
+the market shortcut with local vol and Heston on the same one-month smile, and a local vol
+built from calendar-ordered SVI slices (call prices interpolated between them) fixes the
+1.7 point put-wing error the eSSVI surface had there. Arithmetic Asians are priced with Vecer's
 one-dimensional PDE, which matches Linetsky's published values to 1e-6. Risk-neutral
 densities come out of any fitted smile by Breeden-Litzenberger, and the model-free
 skewness and kurtosis of the SPY term structure come out of the Bakshi, Kapadia and Madan
@@ -44,7 +46,9 @@ CGMY and Bates are priced by COS and match Fang and Oosterlee's published values
 Heston is priced through its fractional Riccati equation with an implicit Adams step, next
 to Abi Jaber's lifted Heston as a Markovian approximation (with an L2-optimal kernel that
 needs four factors where the geometric partition needs 160), and on a fitted forward
-variance curve with Merton jumps it fits the SPY short end better than Bates. The Heston QE
+variance curve with Merton jumps it fits the SPY short end better than Bates. Gatheral and
+Radoicic's rational approximation replaces the Adams solver at a tenth of the cost, and
+lets a three-parameter forward variance curve stand in for one level per expiry. The Heston QE
 simulator, the Asian and barrier path generators, the rough Bergomi simulator and the PDE
 solver also have a C++20 core, loaded through a small C ABI with ctypes, with numpy as the
 fallback. The core differentiates the QE simulator three ways (a reverse-mode tape, forward
@@ -244,6 +248,8 @@ Jump models and rough Heston:
 ```python
 from vollab import calib, levy, varswap
 from vollab import rough_heston as rh
+from vollab import rough_pade as rp
+from vollab.xicurve import Exponential
 
 levy.CGMY(C=1.0, G=5.0, M=5.0, Y=1.5).price(100 * np.exp(0.1), 100.0, 1.0, D=np.exp(-0.1))
 # array([49.79090547])   Fang and Oosterlee: 49.790905469
@@ -261,6 +267,10 @@ r.price(100.0, [90.0, 100.0, 110.0], 0.5)  # array([12.12855569,  4.78731142,  0
 levy.Jumps(r, lam=0.2, mu=-0.25, delta=0.25).price(100.0, [90.0, 100.0, 110.0], 0.5)
 # array([13.11588512,  5.88247201,  1.39878182])
 rh.calibrate_xi(smiles, jumps=(0.3, -0.2, 0.2))  # lam, nu, rho, H, jumps and one xi per expiry
+rp.RoughHestonPade(xi, lam=1.0, nu=0.5, rho=-0.7, H=0.1).price(100.0, [90.0, 100.0, 110.0], 0.5)
+# array([12.12858778,  4.78734562,  0.85257384])   Adams with 1600 steps: 12.12858759, ...
+rp.RoughHestonPade(Exponential(xi0=0.03, xi_inf=0.045, kappa=4.0), 1.0, 0.5, -0.7, 0.1)
+rp.calibrate(smiles, "exponential")  # 7 parameters: lam, nu, rho, H, xi0, xi_inf, kappa
 calib.fit(lambda x: levy.Bates(*x), x0, (lower, upper), smiles)  # any model with .price
 ```
 
@@ -1382,6 +1392,75 @@ opposite happens: the 12% band is mostly a bet on the left tail beyond the 25 de
 put, which the pillars cannot see, and both smile models value it 5 to 6 cents lower
 per dollar.
 
+**Local vol from SVI slices.** The eSSVI miss above is a shape problem: one rho and a
+power law in theta for the whole surface cannot follow a 27-day smile whose put wing is
+steeper than its neighbours'. `slices.SliceSurface` keeps one raw SVI slice per expiry and
+builds the surface between them the way Gatheral and Jacquier (2014) suggest, by
+interpolating call prices at fixed forward log-moneyness,
+c(k, T) = a c(k, w_i(k)) + (1 - a) c(k, w_(i+1)(k)) with a linear in T, and scaling total
+variance in proportion to T before the first slice and after the last. If the slices are
+butterfly-free and ordered (w_i <= w_(i+1) everywhere), every interpolated slice is a
+mixture of arbitrage-free prices and dc/dT >= 0, so Dupire's local variance is
+non-negative. It is computed in closed form instead of by differences, because the
+finite-difference version is 0/0 in the wings the PDE grid reaches:
+
+    sigma_loc^2 = 2 (c_(i+1) - c_i) / (T_(i+1) - T_i) / (e^k (a p_i + (1 - a) p_(i+1))),
+
+with p_i the SVI density in log-moneyness, so the denominator never cancels; the OTM Black
+price uses erfcx and e^k phi(d2) = phi(d1) so it keeps full relative precision 30
+standard deviations out. Before the first slice it reduces to Gatheral's
+(dw/dT) / g(k, w). The analytic form matches finite differences to 5e-4 relative, and the
+local vol PDE reprices the interpolated surface to 1e-3 at 80, 100 and 120 strikes between
+and on slices out to a year.
+
+Ordering is the hard part. Fitted one at a time, 13 of the 19 consecutive SPY pairs cross,
+all of them in the wings beyond the quotes: the 10-day expiry only has strikes within 7% of
+the forward, so its extrapolated wings are arbitrary. Fitting forward with a floor at the
+previous slice dragged those wings into later expiries (up to 12 vol points RMSE at 12 and
+13 days in the first run). `slices.fit` goes the other way, since longer expiries have the
+wider strike ranges (down to a third of the forward from 132 days on): the longest expiry
+is fitted freely, and each shorter one is capped by the slice after it on |k| <= 3
+(`svi.fit(..., below=...)`). The cap is a penalty fit (least squares on
+the quotes plus a hinge on cap violations and on g < 1e-4) with the penalty weight raised
+from 1e-4 to 1e6 times the largest quote weight. Starting stiff converges to a poor
+local minimum (cost 4,496 against 7.2 on the 12-day slice). SLSQP with the cap as 1,601
+inequality constraints stalled at the start point.
+
+![SPY local vol from SVI slices](docs/spy_slice_barriers.png)
+
+`examples/spy_slice_barriers.py` fits both surfaces to the 20 SPY expiries under six
+months (2026-11-07). The slices fit inside 0.07 to 0.79 vol points RMSE between 5 and 95
+delta, eSSVI 0.79 to 2.29, and the smallest gap between consecutive slices is -6e-8 in total
+variance. Run through the local vol PDE, the 27-day vanillas come out at:
+
+| strike | call delta | market | eSSVI local vol | slice local vol |
+|---|---|---|---|---|
+| 660 | 0.90 | 33.00 | 35.57 | 33.34 |
+| 705 | 0.75 | 25.48 | 27.19 | 25.03 |
+| 739 | 0.50 | 19.87 | 19.76 | 19.50 |
+| 762 | 0.25 | 16.26 | 15.42 | 16.51 |
+
+The slice local vol reprices its own slice to 0.002 points on a finer grid, so the 0.37 at
+the money is the SVI slice missing the mid there, inside its 0.34 RMSE. Across expiries,
+with daily fixings (undiscounted probabilities):
+
+| days | DNT 5%, BS | eSSVI | slices | down one-touch 95%, BS | eSSVI | slices |
+|---|---|---|---|---|---|---|
+| 9 | 0.825 | 0.831 | 0.834 | 0.075 | 0.131 | 0.136 |
+| 20 | 0.536 | 0.618 | 0.578 | 0.209 | 0.232 | 0.227 |
+| 27 | 0.414 | 0.516 | 0.457 | 0.269 | 0.265 | 0.268 |
+| 47 | 0.203 | 0.292 | 0.246 | 0.393 | 0.337 | 0.353 |
+| 69 | 0.099 | 0.139 | 0.128 | 0.465 | 0.395 | 0.405 |
+| 104 | 0.032 | 0.050 | 0.041 | 0.535 | 0.438 | 0.468 |
+
+eSSVI puts the 5% double no-touch 4 to 6 cents on the dollar above the slices from 20 to
+47 days. Its local vol is higher on the put side but dips just above spot (13.0%
+against 15.1% at k = 0.03 on 27 days, top right in the chart), so the upper barrier is hit
+less often. The one-touch differences between the two surfaces are at most 3 cents.
+Black-Scholes at the ATM vol is off by up to 7 cents in both directions: it underprices the
+touch at 9 days, where the implied vol at the 95% strike is far above ATM, and overprices
+it from 47 days on.
+
 **Asian options.** Vecer (2001) replicates the average. Holding
 Delta_t = (e^{-q(T-t)} - e^{-r(T-t)}) / ((r - q) T) shares, financed in cash, turns
 X_0 = Delta_0 S - e^{-rT} K into X_T = A_T - K. With the stock as numeraire,
@@ -2041,6 +2120,86 @@ barely see in strikes down to 5 delta), and on 21 October the jump size spread i
 floor of 0.01. Without jumps H ranges from 0.24
 to 0.47. The surface pins down the combination of roughness, mean reversion and jumps
 much better than any one of them.
+
+### Rough Heston by rational approximation
+
+The Adams scheme costs O(n^2) per characteristic function and was most of the 30 seconds
+the SPY calibration above takes. Gatheral and Radoicic (2019, extended to lam > 0 in 2023)
+approximate the solution h(t; a) of the fractional Riccati equation
+
+    D^alpha h = -a(a + i)/2 + (i rho nu a - lam) h + nu^2 h^2 / 2
+
+by a rational function of y = nu t^alpha that matches both of its expansions. For small t,
+h = sum_k b_k t^(k alpha) with b_1 = -a(a + i) / (2 Gamma(1 + alpha)) and
+
+    b_k = Gamma(1 + (k-1) alpha) / Gamma(1 + k alpha) * (-lam~ nu b_(k-1) + nu^2/2 sum_(i+j=k-1) b_i b_j),
+
+lam~ = lam/nu - i rho a. For large t, h tends to the stable root r_- / nu of the right-hand
+side, r_-+ = lam~ -+ A with A = sqrt(a(a + i) + lam~^2), and the corrections go in powers
+of t^(-alpha):
+
+    g_k = -1/(A nu) * (Gamma(1 - (k-1) alpha) / Gamma(1 - k alpha) g_(k-1) - nu^2/2 sum_(i+j=k) g_i g_j).
+
+Writing h = P(y)/Q(y) with deg P = deg Q = n and Q(0) = 1 leaves 2n unknowns, and matching
+coefficients of both series gives a 2n x 2n linear system per a (`rough_pade.pade`, batched
+over all a with one `np.linalg.solve`). The Gamma ratio is `scipy.special.poch`, which stays
+finite where 1 - k alpha hits a pole of Gamma, so H = 1/2 needs no special case. The
+characteristic function is then exp of the integral of xi(T - t) (D^alpha h + lam h) over
+[0, T] by Gauss-Legendre, with t = t_1 s^3 on the first segment to absorb the t^alpha cusp,
+one segment per knot of a step curve, and D^alpha h read off the Riccati right-hand side.
+
+Two things came up that the papers do not dwell on. The coefficients grow like powers of
+|a|, so for the u ~ 1000 that COS reaches on a 9-day option the linear system is singular in
+double precision. Rescaling y by c = |g_0 / b_1| (where the short and long expansions
+cross) and dividing everything by |g_0| makes every coefficient O(1), and the solve is then
+fine at any a. The second is accuracy. D^alpha h is a difference of large terms near the
+stable root, so a 0.4% error in h turned into a 30% error in phi at u = 100 for an 11-day
+expiry, and the diagonal approximants stopped improving after n = 4. The long-time series is
+asymptotic (its coefficients grow like Gamma functions) while the short-time one converges,
+so matching more short terms and only three long ones works much better:
+
+| approximant | worst vol error, 7 to 120 days (points) | ms per cf, 256 points |
+|---|---|---|
+| (3,3), 3 long terms, Gatheral-Radoicic | 0.185 | 0.72 |
+| (4,4), 4 long | 0.052 | 0.94 |
+| (5,5), 5 long | 0.024 | 1.13 |
+| (6,6), 3 long | 0.013 | 1.35 |
+| (8,8), 3 long | 0.0052 | 2.09 |
+| (10,10), 3 long (default) | 0.0003 | 3.07 |
+| Adams, 100 steps | 0.0012 | 13.5 |
+| Adams, 200 steps | 0.0003 | 26.3 |
+| Adams, 800 steps | 0.00003 | 110.1 |
+
+The errors are against Adams with 3,200 steps at the parameters fitted to SPY below (H =
+0.32, nu = 1.21, lam = 3.7), which are rougher on the approximation than the papers' test
+case because nu is large. At equal accuracy (0.0003 vol points) the rational form is 8.6
+times faster. Over 40 random parameter sets with nu up to 2 and lam up to 8, (10,10) is never
+worse than 0.0026 vol points, while (8,8) has outliers up to 0.076.
+
+Checks in `tests/test_rough_pade.py`: at alpha = 1 the short series is the Taylor series of
+Heston's D(t) to 1e-12 and the (10,10) prices match Heston's closed form to 2e-5 vol points
+out to two years (the diagonal (4,4) is 0.09 off); on Gatheral and Radoicic's case (H = 0.05,
+nu = 0.4, rho = -0.65, lam = 1, a = 3 - i/2) D^alpha h agrees with a 2,000-step Adams run to
+9e-5 on t in [0.5, 8] (|D^alpha h| reaches 2.0 there), where (3,3) is off by 6e-3;
+prices on a step curve match a 800-step Adams run within 0.003 vol points at 11 days, 2.4
+months and 8.4 months; phi(-i) = 1 and the first cumulant is -W(T)/2 to 1e-9 on every
+curve; and a 7-parameter calibration recovers its own parameters to 0.2%.
+
+![rough Heston by rational approximation on SPY](docs/spy_rough_pade.png)
+
+`examples/spy_rough_pade.py` refits the eight SPY expiries from 9 to 104 days (quotes of
+2026-11-07) four ways. With one forward variance level per expiry the rational pricer
+lands on the Adams fit (H = 0.27, nu = 1.0, rho = -0.76, same RMSE to two decimals) in 16
+seconds instead of 30; the step curve evaluates the rational on every segment, so the cf is
+4.8 ms there against 3.1 ms on one segment, and the speedup is smaller than the table
+suggests. Replacing the twelve parameters with the exponential curve
+xi(t) = xi_inf + (xi_0 - xi_inf) e^(-kappa t) takes 6.8 seconds and gives 0.54 vol points RMSE
+against 0.43. All of the difference is the 9 and 13 day expiries: the step fit puts a
+27% forward vol between them, a spike no smooth curve can follow.
+Beyond 20 days the two fits are within 0.05 points. Baschetti, Bormetti and Rossi's
+five-parameter generalized Nelson-Siegel curve (2024),
+b0 + b1 e^(-t/tau1) + b2 (t/tau2) e^(-t/tau2), ends up on nearly the same curve (the two
+lines overlap in the chart) and adds nothing on this date.
 
 ### Adjoint Greeks for the QE simulator
 
