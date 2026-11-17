@@ -1998,3 +1998,71 @@ Next: the L1-optimal kernel of Bayer and Breneis against the L2 one, the fitted 
 lift as a pricer inside calibration, Bossens' calibrated vanna-volga weights against the
 slice local vol on the same barriers, and the rational pricer inside the joint rough Heston
 fit with jumps.
+
+## 2026-11-16: Calibrated vanna-volga weights, and an interactive surface
+
+Built:
+
+- `firstexit.py`: survival probability for one or two barriers under GBM with any drift
+  (closed form for one barrier, the image series for two), the expected first exit time
+  E[min(tau, T)] / T by 48-node Gauss-Legendre over the survival curve, and `gamma`, both
+  averaged over the money-market and share measures.
+- `vannavolga.py`: `omega` (market price per unit of vega, vanna and volga from the three
+  pillars), `parts` (the exotic's Black-Scholes value and the three smile terms), Bossens'
+  `Weights` with p_vanna = a gamma and p_volga = b + c gamma, the two market conventions,
+  `attenuated`, and `fit_weights` (free or a = c, b = 0) by least squares.
+- `examples/spy_vv_weights.py` and `docs/spy_vv_weights.png`: 144 contracts on six SPY
+  expiries through the slice local vol PDE, weights fitted to 18 one-touches, scored on other
+  barriers, other expiries, double no-touches, up-and-out calls and three earlier dates.
+- `viewer.py` and `examples/spy_surface_page.py`: a self-contained plotly page,
+  `docs/spy_surface.html`, with the implied and local vol surfaces in 3D and a smile slider.
+- `slices.SliceSurface.local_variance` returns 0 where the slice density is exactly 0.
+
+Design notes:
+
+- Omega is basis-free: pillars or ATM/RR/BF span the same three Greeks, so the bank's choice
+  of hedge instruments doesn't change the per-Greek prices. With the vega term kept and p = 1
+  the parts add up to the old hedge-ratio price (tested to 1e-9).
+- Survival in the share measure is the drift shift r - q + sigma^2, checked against the
+  asset-or-nothing double knock-out from the image series.
+- Far barriers for the single-barrier PDE are now 8 ATM standard deviations out instead of
+  S/3 and 3S. The wide grid reached the region where a rho = -1 slice has no density.
+
+Checks:
+
+- Single barrier closed form equal to the image series with a far second barrier to 1e-12,
+  reflection principle to 1e-14, driftless double-barrier exit time
+  ln(U/S) ln(S/L) / sigma^2 to 1e-6, ln(S/L) / |nu| towards one barrier to 1e-5, Brownian
+  bridge Monte Carlo inside four standard errors, exit fraction >= survival on 20 random
+  cases.
+- Omega reprices each pillar's smile cost, vanishes on a flat smile; fit_weights recovers
+  known weights to 1e-12.
+- The slice fix has a test that fails without it.
+- Viewer grid equals the slice surface, data round-trips through the page, NaN becomes null.
+  Page checked in a browser: both 3D views, slider, no console errors.
+
+Numbers (RMSE against local vol, cents per 1):
+
+- Fitted on exit time, free: a = 0.70, b = -2.54, c = 3.63; train 1.50, other barriers 1.55,
+  other expiries 2.14, double no-touch 7.58. Tied a = c = 0.68: 1.90, 1.93, 2.64, 2.48.
+  Survival shortcut: 2.22, 2.30, 2.69, 2.78. Market exit-time weights: 3.01, 2.97, 3.93,
+  3.19. Black-Scholes: 5.32, 5.88, 6.01, 2.04.
+- Tied weights on earlier dates (30-day touches): 1.71, 1.55, 2.04 against 2.23, 1.88,
+  2.30 for the survival shortcut.
+- Up-and-out calls: every attenuated version is $1.3 to $2.0 per share off local vol, full
+  vanna-volga $1.27, Black-Scholes $3.92.
+
+Things that went wrong:
+
+- The first run trained on 12 contracts, not 18: the "30 day" expiry is 27 days and the
+  filter matched the rounded actual day count. Expiries are now tagged by their target.
+- The free three-parameter fit looked best in sample and was the worst on double no-touches:
+  p_volga is negative below gamma = 0.70 and the DNTs live there.
+- 2026-10-22 crashed the PDE with NaN: SVI slices fitted with rho = -1 have a vanishing call
+  wing, the density underflows to 0 and Dupire was 0/0.
+- The first surface page showed 10,740% local vol in the 9-day call wing, past the last
+  quote. The grid is now masked to the quoted delta range.
+
+Next: the Bayer-Breneis L1 kernel against the L2 one, publishing the surface page with a
+date picker over all cached snapshots, the up-and-out call with a separate weight family
+(the vanilla part shouldn't be attenuated), and the options backtester on the cached chains.
