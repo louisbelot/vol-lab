@@ -108,3 +108,43 @@ def test_survival_scales_the_correction():
     full = vv.exotic(fn, S0, T, R, Q, PILLARS, SKEW) - fn(S0, 0.2)
     half = vv.exotic(fn, S0, T, R, Q, PILLARS, SKEW, survival=0.5) - fn(S0, 0.2)
     assert half == pytest.approx(0.5 * full, rel=1e-12)
+
+
+def test_omega_prices_each_pillar_smile_cost():
+    w = vv.omega(S0, T, R, Q, PILLARS, SKEW)
+    for K, v in zip(PILLARS, SKEW, strict=True):
+        g = bs.greeks(S0, K, T, R, 0.2, Q)
+        cost = bs.price(S0, K, T, R, v, Q) - bs.price(S0, K, T, R, 0.2, Q)
+        assert g.vega * w[0] + g.vanna * w[1] + g.volga * w[2] == pytest.approx(float(cost))
+
+
+def test_omega_vanishes_on_a_flat_smile():
+    np.testing.assert_allclose(vv.omega(S0, T, R, Q, PILLARS, [0.2] * 3), 0.0, atol=1e-14)
+
+
+@pytest.mark.parametrize("fn", [dko(100.0, 88.0, 112.0), vanilla(97.0), dko(104.0, 80.0, 115.0)])
+def test_parts_add_up_to_the_hedge_ratio_price(fn):
+    p = vv.parts(fn, S0, T, R, Q, PILLARS, SKEW)
+    full = vv.exotic(fn, S0, T, R, Q, PILLARS, SKEW)
+    assert sum(p) == pytest.approx(full, abs=1e-9)
+    assert p.bs == fn(S0, 0.2)
+
+
+def test_attenuated_at_full_weight_drops_only_the_vega_term():
+    fn = dko(100.0, 88.0, 112.0)
+    p = vv.parts(fn, S0, T, R, Q, PILLARS, SKEW)
+    got = vv.attenuated([p], 1.0, vv.MARKET_EXIT)[0]
+    assert got == pytest.approx(sum(p) - p.vega, abs=1e-14)
+    assert vv.attenuated([p], 0.0, vv.Weights(1.0, 0.0, 1.0))[0] == p.bs
+    assert vv.attenuated([p], 0.0, vv.MARKET_SURVIVAL)[0] == pytest.approx(p.bs + 0.5 * p.volga)
+
+
+def test_fit_weights_recovers_known_weights():
+    rng = np.random.default_rng(3)
+    p = [vv.Parts(*rng.normal(size=4)) for _ in range(30)]
+    g = rng.uniform(0.2, 1.0, 30)
+    true = vv.Weights(0.42, 0.17, 0.52)
+    got = vv.fit_weights(p, g, vv.attenuated(p, g, true))
+    np.testing.assert_allclose(got, true, atol=1e-12)
+    tied = vv.fit_weights(p, g, vv.attenuated(p, g, vv.Weights(0.6, 0.0, 0.6)), tied=True)
+    np.testing.assert_allclose(tied, (0.6, 0.0, 0.6), atol=1e-12)

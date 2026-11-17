@@ -120,3 +120,70 @@ def exotic(
     x = hedge_ratios(exposure(fn, S, sigma), hedges)
     cost = bs.price(S, Ki, T, r, np.asarray(vols), q) - bs.price(S, Ki, T, r, sigma, q)
     return float(fn(S, sigma) + survival * x @ cost)
+
+
+def omega(
+    S: float, T: float, r: float, q: float, pillars: Sequence[float], vols: Sequence[float]
+) -> np.ndarray:
+    sigma = vols[1]
+    Ki = np.asarray(pillars, dtype=float)
+    g = bs.greeks(S, Ki, T, r, sigma, q)
+    G = np.stack([g.vega, g.vanna, g.volga], axis=-1)
+    cost = bs.price(S, Ki, T, r, np.asarray(vols), q) - bs.price(S, Ki, T, r, sigma, q)
+    return np.linalg.solve(G, cost)
+
+
+class Parts(NamedTuple):
+    bs: float
+    vega: float
+    vanna: float
+    volga: float
+
+
+def parts(
+    fn: Pricer,
+    S: float,
+    T: float,
+    r: float,
+    q: float,
+    pillars: Sequence[float],
+    vols: Sequence[float],
+) -> Parts:
+    sigma = vols[1]
+    e = exposure(fn, S, sigma)
+    w = omega(S, T, r, q, pillars, vols)
+    return Parts(fn(S, sigma), e.vega * w[0], e.vanna * w[1], e.volga * w[2])
+
+
+class Weights(NamedTuple):
+    a: float
+    b: float
+    c: float
+
+    def p(self, gamma: ArrayLike) -> tuple[np.ndarray, np.ndarray]:
+        g = np.asarray(gamma, dtype=float)
+        return self.a * g, self.b + self.c * g
+
+
+MARKET_SURVIVAL = Weights(1.0, 0.5, 0.5)
+MARKET_EXIT = Weights(1.0, 0.0, 1.0)
+
+
+def attenuated(p: Sequence[Parts], gamma: ArrayLike, w: Weights) -> np.ndarray:
+    P = np.atleast_2d(np.asarray(p, dtype=float))
+    p_vanna, p_volga = w.p(gamma)
+    return P[:, 0] + p_vanna * P[:, 2] + p_volga * P[:, 3]
+
+
+def fit_weights(
+    p: Sequence[Parts], gamma: ArrayLike, target: ArrayLike, tied: bool = False
+) -> Weights:
+    P = np.atleast_2d(np.asarray(p, dtype=float))
+    g = np.asarray(gamma, dtype=float)
+    y = np.asarray(target, dtype=float) - P[:, 0]
+    if tied:
+        X = (g * (P[:, 2] + P[:, 3]))[:, None]
+        a = float(np.linalg.lstsq(X, y, rcond=None)[0][0])
+        return Weights(a, 0.0, a)
+    X = np.column_stack([g * P[:, 2], P[:, 3], g * P[:, 3]])
+    return Weights(*(float(x) for x in np.linalg.lstsq(X, y, rcond=None)[0]))
