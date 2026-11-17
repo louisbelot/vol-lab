@@ -31,7 +31,10 @@ series, checked against an independent eigenfunction expansion, and a Crank-Nico
 solver that also takes a local vol surface. A barrier vanna-volga study on SPY compares
 the market shortcut with local vol and Heston on the same one-month smile, and a local vol
 built from calendar-ordered SVI slices (call prices interpolated between them) fixes the
-1.7 point put-wing error the eSSVI surface had there. Arithmetic Asians are priced with Vecer's
+1.7 point put-wing error the eSSVI surface had there. Bossens, Rayee, Skantzos and Deelstra's
+calibrated vanna-volga weights are fitted to one-touches priced on that local vol and
+tested on other barriers, expiries, double no-touches and dates, and an interactive page
+shows the whole SPY surface in 3D. Arithmetic Asians are priced with Vecer's
 one-dimensional PDE, which matches Linetsky's published values to 1e-6. Risk-neutral
 densities come out of any fitted smile by Breeden-Litzenberger, and the model-free
 skewness and kurtosis of the SPY term structure come out of the Bakshi, Kapadia and Madan
@@ -1460,6 +1463,88 @@ less often. The one-touch differences between the two surfaces are at most 3 cen
 Black-Scholes at the ATM vol is off by up to 7 cents in both directions: it underprices the
 touch at 9 days, where the implied vol at the 95% strike is far above ATM, and overprices
 it from 47 days on.
+
+**Calibrated vanna-volga weights.** The market shortcut above scales the whole smile cost by
+the survival probability. Bossens, Rayee, Skantzos and Deelstra (2010) split it. The
+pillars give a market price per unit of each Greek, Omega = G^-1 c, where G holds the vega,
+vanna and volga of the three pillar options at the ATM vol and c is what each pillar costs
+on the smile over the ATM vol. Any three options spanning the same space (25 delta put,
+ATM, 25 delta call, or ATM, risk reversal and butterfly) give the same Omega. The exotic
+then gets
+
+    X = X_BS + p_vanna X_vanna Omega_vanna + p_volga X_volga Omega_volga,
+    p_vanna = a gamma,    p_volga = b + c gamma,
+
+with the vega term dropped and gamma either the survival probability or the expected first
+exit time over T, each averaged over the money-market and share measures (drift r - q and
+r - q + sigma^2, the domestic and foreign measures in their FX setting). `firstexit.py`
+has both: survival in closed form for one barrier and through the image series for two,
+and E[min(tau, T)] / T as Gauss-Legendre over the survival curve. The tests check it
+against the reflection principle, the driftless double-barrier exit time
+ln(U/S) ln(S/L) / sigma^2, ln(S/L) / |nu| with drift towards the barrier, a Brownian
+bridge Monte Carlo, and the asset-or-nothing knock-out for the share measure. Since a, b
+and c enter linearly, `vannavolga.fit_weights` is one least-squares solve.
+
+![Calibrated vanna-volga weights on SPY](docs/spy_vv_weights.png)
+
+`examples/spy_vv_weights.py` prices 144 contracts on six expiries (9 to 104 days, daily
+fixings) through the slice local vol PDE and uses that as the market: down and up
+one-touches 2 to 10% away, double no-touches 3 to 10% wide and up-and-out calls struck at
+spot. The weights are fitted to 18 one-touches (20, 27 and 47 days; barriers 3, 5 and 8%)
+and scored everywhere else. RMSE in cents per 1 of payout, with contracts whose price is
+outside 1 to 99 cents left out:
+
+| | train | OT, other barriers | OT, other expiries | DNT | up-and-out call |
+|---|---|---|---|---|---|
+| contracts | 18 | 23 | 39 | 33 | 24 |
+| Black-Scholes at ATM vol | 5.32 | 5.88 | 6.01 | 2.04 | 392 |
+| vanna-volga, full | 4.95 | 6.22 | 9.18 | 5.51 | 127 |
+| vanna-volga x survival | 2.22 | 2.30 | 2.69 | 2.78 | 171 |
+| market weights, survival (1, 0.5, 0.5) | 2.58 | 2.67 | 3.56 | 3.81 | 157 |
+| market weights, exit time (1, 0, 1) | 3.01 | 2.97 | 3.93 | 3.19 | 139 |
+| fitted a, b, c on survival | 1.68 | 1.97 | 2.40 | 7.91 | 198 |
+| fitted a, b, c on exit time | 1.50 | 1.55 | 2.14 | 7.58 | 196 |
+| fitted a = c, b = 0 on exit time | 1.90 | 1.93 | 2.64 | 2.48 | 193 |
+
+The up-and-out call column is in cents per share on a 735 spot.
+
+The free fit is the best on one-touches and the worst on double no-touches. On exit time
+it lands at a = 0.70, b = -2.54, c = 3.63, so p_volga goes negative below gamma = 0.70.
+The training one-touches all have gamma between 0.6 and 1, and the narrow double
+no-touches sit below that, where the line extrapolates into nonsense. With one parameter
+(a = c = 0.68, b = 0, the form Bossens et al. settle on, at 0.42 for USDCHF and 0.60 for
+USDJPY) the one-touch error is 2 to 16% below the survival shortcut and the double
+no-touch error is the lowest of the vanna-volga variants. Black-Scholes at the ATM vol does
+better there (2.04), but only because its errors change sign across band widths. The
+one-parameter fit also holds up on other dates. Fitted on
+2026-11-07 and applied to the 27 to 30 day one-touches and double no-touches of earlier
+snapshots:
+
+| date | contracts | BS | VV x survival | market, exit time | fitted a = c |
+|---|---|---|---|---|---|
+| 2026-10-19 | 20 | 3.91 | 2.23 | 2.57 | 1.71 |
+| 2026-10-21 | 19 | 3.57 | 1.88 | 2.31 | 1.55 |
+| 2026-10-22 | 19 | 3.95 | 2.30 | 3.61 | 2.04 |
+
+None of the weightings fixes the up-and-out call. Its price is mostly vanilla call value
+that dies at the barrier, the barrier sits where SPY's call-side local vol is lowest, and
+any attenuated vanna-volga adjustment stays $1.3 to $2.0 per share away from local vol.
+Wystup points out the same failure for reverse knock-outs in FX. The 22 October date also
+showed a slice-surface bug: slices fitted with rho = -1 have a call wing whose total
+variance tends to zero, the SVI density underflows, and Dupire was 0/0 there. Local
+variance is now 0 wherever the density is exactly 0.
+
+**Interactive surface.** `docs/spy_surface.html` is one self-contained page (184 kB of data
+plus plotly.js from a CDN) written by `examples/spy_surface_page.py` through `viewer.py`. It
+shows the 24 SPY expiries from 9 to 327 days on 2026-11-07 as a 3D implied vol surface with
+the mid quotes on it, the same grid as Dupire local vol, and a smile panel with a slider
+over expiries (bid/ask band, mid and SVI slice). The grid stops at the 5 and 95 delta quotes
+of each expiry, interpolated in T, since past the last quote the short slices are
+extrapolation: on the 9-day slice the call wing local vol reached 10,000% before the mask.
+Implied vol on the grid runs from 13.2 to 41.7% and local vol from 8.6 to 80.5%. Local vol
+has ridges at every slice expiry, which is what price interpolation linear in T between
+slices does: dC/dT jumps at each knot, so local variance is piecewise smooth in T, not
+smooth. Clone the repo and open the file in a browser.
 
 **Asian options.** Vecer (2001) replicates the average. Holding
 Delta_t = (e^{-q(T-t)} - e^{-r(T-t)}) / ((r - q) T) shares, financed in cash, turns
