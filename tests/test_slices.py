@@ -82,3 +82,17 @@ def test_fit_orders_the_slices():
     assert slices.calendar_gap(free, grid) < 0
     assert slices.calendar_gap(list(fit.slices), grid) > -1e-7
     np.testing.assert_allclose(fit.T, [0.05, 0.15])
+
+
+def test_local_variance_is_finite_where_the_density_underflows():
+    T = np.array([7.0, 11.0]) / 365
+    steep = slices.SliceSurface(
+        T,
+        (
+            svi.SVI(1e-12, 0.0168, -1.0, -0.04, 0.059),
+            svi.SVI(1e-12, 0.0167, -1.0, -0.023, 0.061),
+        ),
+    )
+    k = np.linspace(0.2, 0.6, 41)
+    lv = steep.local_variance(k, 9.0 / 365)
+    assert np.isfinite(lv).all() and (lv >= 0.0).all()

@@ -84,7 +84,7 @@ class SliceSurface:
         den = np.exp(k) * (
             a * svi.lognormal_density(k, wi, gi) + (1 - a) * svi.lognormal_density(k, wj, gj)
         )
-        inside = 2.0 * dc / den
+        inside = np.divide(2.0 * dc, den, out=np.zeros_like(den), where=den > 0.0)
         short = scaled_local_variance(self.slices[0], self.T[0], k, T)
         long = scaled_local_variance(self.slices[-1], self.T[-1], k, T)
         return np.where(T < self.T[0], short, np.where(T > self.T[-1], long, inside))
