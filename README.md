@@ -3203,6 +3203,69 @@ the wings. The November expiry is two sessions away, and there the model is abov
 near the money and far below its 250 to 330% wings. SPX alone does not pin down the VIX
 smile here either, which is the joint calibration puzzle again.
 
+### Backtesting delta-hedged options on real quotes
+
+![Rolling short straddle books on SPY](docs/spy_backtest.png)
+
+`backtest.run` replays a merged timeline of Cboe chain snapshots and daily closes. Options
+trade only when a snapshot has them quoted, at the bid or ask (`fill=1`) or anywhere
+inside (`fill=0.5` pays half the half-spread). Shares are rebalanced to the Black-Scholes
+delta at every event, at a cost in bp of notional, and cash earns the bill rate. Each leg
+keeps the implied vol and carry of its last quote: the carry comes from put-call parity on
+its own expiry, so SPY's December dividend sits in the forward instead of in the vol.
+Between snapshots a leg is marked at Black-Scholes with that vol; at expiry it settles at
+the close.
+
+Every step's change in equity splits into delta, gamma (Gamma dS^2 / 2), theta, vega
+(vega times the change in quoted vol), a residual for everything higher order, financing
+and costs. The pieces sum to the equity curve to 1e-9 by construction, which the tests
+check on a path with moving vols, spreads, rates and stock costs. The gain of one trade is
+what Bakshi and Kapadia (2003) call the delta-hedged gain, here with real fills.
+
+    from vollab import backtest as bt
+    events = bt.timeline(bt.last_per_session(bt.quote_events(snaps, root="SPY")), closes)
+    res = bt.run(events, bt.once(t0, bt.straddle(30)), r=0.04, stock_cost=0.5e-4)
+    res.attribution()
+
+Two checks against outside numbers, on simulated Black-Scholes chains with 600 paths and
+32 rebalances over 30 days. With realized vol equal to implied, the hedging error of an ATM
+call has sd 0.351 per share against 0.358 from Derman and Kamal's sqrt(pi/4) vega sigma /
+sqrt(N). With the two vols different, the mean gain should be
+(sigma_r^2 - sigma_i^2) / 2 times the integral of E[Gamma S^2] over the life, and with
+lognormal S that expectation is a Gaussian integral:
+
+    E[Gamma_t S_t^2] = K phi(x / sqrt(v)) / sqrt(v),   v = sigma_i^2 (T - t) + sigma_r^2 t,
+    x = ln(S0 / K) - sigma_r^2 t / 2 - sigma_i^2 (T - t) / 2
+
+which gives 0.5716 per share at 25% realized against 20% implied; the backtester gets
+0.5716 (se 0.021). At 15% it is -0.5717 against -0.5741 (se 0.014).
+
+On SPY there are eight quoted sessions between 19 Oct and 17 Nov 2026 (the snapshots
+`chains.fetch_cboe` happened to cache), so `examples/spy_backtest.py` sells one contract
+set at each of the first seven and hedges at the 20 closes in between:
+
+| short, hedged daily | mean gain | gain / S | wins |
+|---|---|---|---|
+| ATM straddle, 7 days | $53 | 7 bp | 3 of 7 |
+| ATM straddle, 30 days | -$1,876 | -245 bp | 0 of 7 |
+| 25 delta strangle, 30 days | -$1,187 | -155 bp | 0 of 7 |
+| 25 delta put, 30 days | -$719 | -94 bp | 1 of 7 |
+
+Seven trades in one month is an anecdote, not a premium estimate. It happens to be a month
+where SPY fell 4.4% on 5 November: the 30-day straddles sold at 13.4 to 15.5% implied saw
+22 to 27% realized, and gamma lost $2,800 to $3,500 per straddle against $660 to $1,450 of
+theta. The one sold on 6 November at 20.2% saw 21.1% and lost $107. Unhedged, the same
+30-day straddles lose $1,032 on average instead of $1,876: after the drop the short puts
+were long delta, so the hedge was short shares, and the rebound to 760 cost the hedge
+money the unhedged straddle kept. Crossing the spread costs $29 to $107 a straddle round trip; at mid the mean is
+-$1,817.
+
+The after-hours trap: the 17 Nov snapshot was taken at 20:04 New York time and its
+`current_price` was 737.42, an after-hours print, while the options were quoted against the
+4:00 close of 732.44. Hedging at 737.42 put a -85% annual carry on the 3-day expiry and a
+$2,858 residual on the last step of the 30-day book. Snapshots taken after the close now
+use the payload's `close` field, and the residual on that step is $36.
+
 ## Data
 
 Market data goes into `data/` (gitignored). `chains.fetch_cboe` downloads from
