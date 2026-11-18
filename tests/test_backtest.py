@@ -1,5 +1,5 @@
 from dataclasses import fields, replace
-from datetime import timezone
+from datetime import date, timezone
 
 import numpy as np
 import pytest
@@ -155,6 +155,13 @@ def test_timeline_and_sessions():
     assert bt.last_per_session(events) == [late]
     noon = quote(np.datetime64("2026-11-17T17:00:00", "s"), 735.0, expiry=far)
     assert [e.time for e in bt.last_per_session([noon, late])] == [late.time]
+
+
+def test_session_day_rolls_back_to_the_trading_day():
+    assert bt.session_day(np.datetime64("2026-11-18T01:04:43")) == date(2026, 11, 17)
+    assert bt.session_day(np.datetime64("2026-11-07T13:42:54")) == date(2026, 11, 6)
+    assert bt.session_day(np.datetime64("2026-11-17T14:00:00")) == date(2026, 11, 16)
+    assert bt.session_day(np.datetime64("2026-11-17T14:31:00")) == date(2026, 11, 17)
 
 
 def test_quote_events_filter_root():

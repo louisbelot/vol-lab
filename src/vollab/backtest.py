@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
-from datetime import date, timezone
+from datetime import date, time, timedelta, timezone
 from typing import NamedTuple
 
 import numpy as np
@@ -11,6 +11,7 @@ from vollab import bs, iv, surface
 from vollab.chains import NEW_YORK, SECONDS_PER_YEAR, Chain, session_close
 
 MULT = 100.0
+OPEN = time(9, 30)
 COMPONENTS = ("delta", "gamma", "theta", "vega", "residual", "financing", "cost")
 
 Key = tuple[np.datetime64, bool, float]
@@ -82,10 +83,18 @@ def timeline(*streams: Iterable[Event]) -> list[Event]:
     return sorted((e for s in streams for e in s), key=lambda e: (e.time, e.chain is not None))
 
 
+def session_day(t: np.datetime64) -> date:
+    ny = t.item().replace(tzinfo=timezone.utc).astimezone(NEW_YORK)
+    d = ny.date() - timedelta(days=ny.time() < OPEN)
+    while d.weekday() >= 5:
+        d -= timedelta(days=1)
+    return d
+
+
 def last_per_session(events: list[Event]) -> list[Event]:
     by_day: dict[date, Event] = {}
     for e in events:
-        day = e.time.item().replace(tzinfo=timezone.utc).astimezone(NEW_YORK).date()
+        day = session_day(e.time)
         if day not in by_day or e.time > by_day[day].time:
             by_day[day] = e
     return sorted(by_day.values(), key=lambda e: e.time)
