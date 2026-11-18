@@ -260,9 +260,10 @@ def run(
             cash += legs.pop(key).qty * MULT * payoff(key, ev.spot)
 
         if mkt is not None:
-            orders = list(strategy(mkt, {k: leg.qty for k, leg in legs.items()}))
             if liquidate and last:
-                orders += [Order(*k, -leg.qty) for k, leg in legs.items() if mkt.quote(k)]
+                orders = [Order(*k, -leg.qty) for k, leg in legs.items() if mkt.quote(k)]
+            else:
+                orders = list(strategy(mkt, {k: leg.qty for k, leg in legs.items()}))
             for o in orders:
                 q = mkt.quote(o.key)
                 if q is None:
@@ -307,6 +308,10 @@ def run(
         rows,
         fills,
     )
+
+
+def every(pick: Picker) -> Strategy:
+    return lambda mkt, pos: pick(mkt)
 
 
 def once(at: np.datetime64, pick: Picker) -> Strategy:

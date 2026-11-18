@@ -85,10 +85,23 @@ def test_attribution_sums_to_equity():
     assert res.attribution()["cost"] < -2 * 2 * 0.05 * bt.MULT
 
 
+def test_rolling_book_nets_the_hedge():
+    times = T0 + np.arange(0, 6 * 86400, 86400).astype("timedelta64[s]")
+    S = [100.0, 101.0, 99.5, 100.5, 102.0, 101.0]
+    events = [quote(t, s, half=0.02) for t, s in zip(times, S, strict=True)]
+    res = bt.run(events, bt.every(bt.straddle(30)), stock_cost=1e-4)
+    opened = [f for f in res.fills if f.qty < 0]
+    assert len(opened) == 2 * (len(events) - 1)
+    assert sum(f.qty for f in res.fills) == 0.0 and res.shares[-1] == 0.0
+    single = [bt.run(events, bt.once(t, bt.straddle(30)), stock_cost=0.0) for t in times[:-1]]
+    flat = bt.run(events, bt.every(bt.straddle(30)), stock_cost=0.0)
+    assert flat.total == pytest.approx(sum(r.total for r in single), abs=1e-8)
+
+
 def test_round_trip_costs_the_spread():
     k = (EXPIRY, True, 100.0)
     flip = bt.once(T0, lambda m: [bt.Order(*k, 2.0), bt.Order(*k, -2.0)])
-    res = bt.run([quote(T0, 100.0, half=0.07)], flip, hedge=False)
+    res = bt.run([quote(T0, 100.0, half=0.07)], flip, hedge=False, liquidate=False)
     assert res.total == pytest.approx(-2 * 2 * 0.07 * bt.MULT, abs=1e-9)
     assert [f.px - f.mid for f in res.fills] == pytest.approx([0.07, -0.07])
 
@@ -96,7 +109,7 @@ def test_round_trip_costs_the_spread():
 def test_fill_inside_the_spread():
     k = (EXPIRY, False, 95.0)
     flip = bt.once(T0, lambda m: [bt.Order(*k, -1.0), bt.Order(*k, 1.0)])
-    res = bt.run([quote(T0, 100.0, half=0.1)], flip, hedge=False, fill=0.5)
+    res = bt.run([quote(T0, 100.0, half=0.1)], flip, hedge=False, fill=0.5, liquidate=False)
     assert res.total == pytest.approx(-0.1 * bt.MULT, abs=1e-9)
 
 
@@ -140,7 +153,7 @@ def test_pickers():
 def test_unquoted_order_raises():
     bad = bt.once(T0, lambda m: [bt.Order(EXPIRY, True, 101.0, 1.0)])
     with pytest.raises(ValueError):
-        bt.run([quote(T0, 100.0)], bad)
+        bt.run([quote(T0, 100.0)], bad, liquidate=False)
 
 
 def test_timeline_and_sessions():
