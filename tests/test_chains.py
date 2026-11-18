@@ -17,9 +17,9 @@ def test_parse_occ():
         chains.parse_occ("SPY261120X00700000")
 
 
-def test_expiry_instant_follows_new_york_dst():
-    assert chains._expiry_instant(date(2026, 10, 30)) == np.datetime64("2026-10-30T20:00:00")
-    assert chains._expiry_instant(date(2026, 11, 20)) == np.datetime64("2026-11-20T21:00:00")
+def test_session_close_follows_new_york_dst():
+    assert chains.session_close(date(2026, 10, 30)) == np.datetime64("2026-10-30T20:00:00")
+    assert chains.session_close(date(2026, 11, 20)) == np.datetime64("2026-11-20T21:00:00")
 
 
 def test_load_sample():

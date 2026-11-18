@@ -63,7 +63,7 @@ class Chain:
         return len(self.strike)
 
 
-def _expiry_instant(d: date) -> np.datetime64:
+def session_close(d: date) -> np.datetime64:
     close = datetime(d.year, d.month, d.day, 16, tzinfo=NEW_YORK).astimezone(timezone.utc)
     return np.datetime64(close.replace(tzinfo=None), "s")
 
@@ -72,7 +72,7 @@ def parse_cboe(payload: dict) -> Chain:
     data = payload["data"]
     rows = data["options"]
     parsed = [parse_occ(r["option"]) for r in rows]
-    expiry_of = {d: _expiry_instant(d) for d in {p[1] for p in parsed}}
+    expiry_of = {d: session_close(d) for d in {p[1] for p in parsed}}
 
     def col(name):
         return np.array([r[name] for r in rows], dtype=float)
