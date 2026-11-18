@@ -1547,8 +1547,7 @@ quote the short slices are extrapolation: on the 9-day slice the call wing local
 quotes is 2.5 to 2.8 vol points in October and 4.4 on 6 November, after the 4.4% drop. Local
 vol has ridges at every slice expiry, which is what price interpolation linear in T between
 slices does: dC/dT jumps at each knot, so local variance is piecewise smooth in T, not
-smooth. Building the page takes about a minute per session, most of it de-Americanizing the
-quotes and the two fits. Clone the repo and open the file in a browser.
+smooth. Building the page takes 50 to 100 s per session. Clone the repo and open the file in a browser.
 
 **Asian options.** Vecer (2001) replicates the average. Holding
 Delta_t = (e^{-q(T-t)} - e^{-r(T-t)}) / ((r - q) T) shares, financed in cash, turns

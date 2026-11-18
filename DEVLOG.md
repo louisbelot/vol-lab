@@ -2066,3 +2066,82 @@ Things that went wrong:
 Next: the Bayer-Breneis L1 kernel against the L2 one, publishing the surface page with a
 date picker over all cached snapshots, the up-and-out call with a separate weight family
 (the vanilla part shouldn't be attenuated), and the options backtester on the cached chains.
+
+## 2026-11-17: An options backtester on real quotes, and a session picker for the surface page
+
+Built:
+
+- `backtest.py`: an event loop over Cboe chain snapshots merged with daily closes. Options
+  fill at the bid or ask (or `fill` of the way in from mid), shares rebalance to the
+  Black-Scholes delta at every event with a cost in bp of notional, cash earns the bill
+  rate, legs settle at the close on expiry and whatever is open at the last snapshot is
+  closed at the touch. `Market` wraps a snapshot: quotes by (expiry, call, strike), carry
+  per expiry from put-call parity, implied vol per leg, and the pickers (nearest expiry,
+  ATM strike nearest the forward, strike nearest a delta). Strategies are plain functions;
+  `once` opens one trade, `every` sells at every quoted session into one netted book;
+  `straddle`, `strangle` and `put` pick the legs.
+- Every step's equity change is split into delta, gamma, theta, vega, residual, financing
+  and cost, and the parts add to the equity curve exactly.
+- `Chain` keeps the OCC root (Cboe mixes 224 adjusted `B1SPY` rows into the SPY chain) and
+  the payload's session close. `session_close` is public, and `session_day` maps a snapshot
+  to its trading session (after the close counts as that day, before the open or on a
+  weekend rolls back).
+- `examples/spy_backtest.py` and `docs/spy_backtest.png`: four short strategies from seven
+  SPY sessions between 19 Oct and 6 Nov, plus two rolling books.
+- `viewer.py`: the page takes a list of session snapshots, adds an eSSVI layer to the grid
+  and the smiles, and the template has a session picker and buttons for slices, eSSVI and
+  local vol. `docs/spy_surface.html` now covers the eight cached SPY sessions.
+
+Design notes:
+
+- Each leg keeps the vol and carry of its last quote. Between snapshots it is marked at
+  Black-Scholes with them, so the vega line only moves on quoted sessions and the model
+  marks in between are the only assumption in the equity curve.
+- Carry comes from parity on the leg's own expiry, which puts SPY's December dividend in
+  the forward. SPY is American; for the near-the-money short-dated legs here the early
+  exercise premium is small, and early exercise of short puts deep in the money is not
+  modelled yet.
+- Gains per trade are Bakshi and Kapadia's delta-hedged gain, here with real fills;
+  divided by spot they are in bp of the underlying.
+
+Checks:
+
+- Attribution sums to equity to 1e-9 on a path with moving vols, rates, spreads and stock
+  costs. A round trip costs exactly the spread; settlement at intrinsic; financing equals
+  premium times expm1(r dt); parity carry recovers r - q to 1e-10.
+- The every-session book with zero stock cost equals the sum of the single trades to 1e-8
+  (the hedge is linear, so netting it only saves costs).
+- Simulated Black-Scholes chains, 600 paths, 32 rebalances over 30 days: hedging error sd
+  0.351 against Derman-Kamal's sqrt(pi/4) vega sigma / sqrt(N) = 0.358; with realized 25%
+  against implied 20% the mean gain is 0.5716 per share against 0.5716 from the closed form
+  (sigma_r^2 - sigma_i^2) / 2 times the integral of E[Gamma S^2], which is a Gaussian
+  integral under lognormal S; at 15% realized -0.5741 against -0.5717 (se 0.014).
+- Surface page in a browser: session picker, the three surface buttons, the eSSVI line in
+  the smile panel, the slider keeping its tenor across sessions, no console errors, no
+  horizontal scroll at 375 px.
+
+Numbers (SPY, short one contract set per entry, hedged at every close):
+
+- ATM 7-day straddle: mean +$53, 3 of 7 win. ATM 30-day: -$1,876, 0 of 7, sold at 13.4 to
+  15.5% implied against 22.5 to 26.5% realized; gamma -$2,840 to -$3,470 per straddle
+  against $660 to $1,450 of theta. 25 delta strangle -$1,187, 25 delta put -$719.
+- Unhedged, the 30-day straddle loses $1,032 on average: the hedge was short shares after
+  the 5 Nov drop and lost on the rebound. At mid instead of the touch: -$1,817.
+- Rolling books: 7-day +$372 (gamma -3,897, theta +4,105), 30-day -$13,133.
+- Slices against eSSVI inside the quotes: largest gap 2.5 to 2.8 vol points in October,
+  4.4 on 6 November, 3.2 on 17 November.
+
+Things that went wrong:
+
+- The 17 Nov snapshot was taken at 20:04 New York time and `current_price` was 737.42, an
+  after-hours quote; the options were priced off the 732.44 close. Parity gave a -85%
+  annual carry on the 3-day expiry and the last step of the 30-day book had a $2,858
+  residual. After-close snapshots now use the payload's close, and the residual is $36.
+- The first single-event tests stopped trading once the last event became the liquidation
+  event; they now pass `liquidate=False`.
+- The 17 Nov page build died on an expiry with four two-sided quotes; expiries need eight
+  now.
+
+Next: a daily snapshot job for SPY and SPX so the backtest sample grows past seven trades,
+early exercise of short American puts at settlement, vega-hedged and calendar books, and
+the dispersion trade on the same engine.
