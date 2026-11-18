@@ -1534,17 +1534,21 @@ showed a slice-surface bug: slices fitted with rho = -1 have a call wing whose t
 variance tends to zero, the SVI density underflows, and Dupire was 0/0 there. Local
 variance is now 0 wherever the density is exactly 0.
 
-**Interactive surface.** `docs/spy_surface.html` is one self-contained page (184 kB of data
-plus plotly.js from a CDN) written by `examples/spy_surface_page.py` through `viewer.py`. It
-shows the 24 SPY expiries from 9 to 327 days on 2026-11-07 as a 3D implied vol surface with
-the mid quotes on it, the same grid as Dupire local vol, and a smile panel with a slider
-over expiries (bid/ask band, mid and SVI slice). The grid stops at the 5 and 95 delta quotes
-of each expiry, interpolated in T, since past the last quote the short slices are
-extrapolation: on the 9-day slice the call wing local vol reached 10,000% before the mask.
-Implied vol on the grid runs from 13.2 to 41.7% and local vol from 8.6 to 80.5%. Local vol
-has ridges at every slice expiry, which is what price interpolation linear in T between
+**Interactive surface.** `docs/spy_surface.html` is one self-contained page (1.4 MB of data
+plus plotly.js from a CDN) written by `examples/spy_surface_page.py` through `viewer.py`. A
+session picker runs over every cached SPY snapshot, the last one per trading session (eight
+between 19 Oct and 17 Nov 2026). Each session shows a 3D surface with the mid quotes on it,
+switchable between the SVI slices, one eSSVI surface fitted to all expiries, and Dupire
+local vol on the slices, plus a smile panel with a slider over expiries (bid/ask band, mid,
+SVI slice and eSSVI dashed). The slider keeps its tenor when the session changes. The grid
+stops at the 5 and 95 delta quotes of each expiry, interpolated in T, since past the last
+quote the short slices are extrapolation: on the 9-day slice the call wing local vol reached
+10,000% before the mask. The largest gap between the slice and eSSVI surfaces inside the
+quotes is 2.5 to 2.8 vol points in October and 4.4 on 6 November, after the 4.4% drop. Local
+vol has ridges at every slice expiry, which is what price interpolation linear in T between
 slices does: dC/dT jumps at each knot, so local variance is piecewise smooth in T, not
-smooth. Clone the repo and open the file in a browser.
+smooth. Building the page takes about a minute per session, most of it de-Americanizing the
+quotes and the two fits. Clone the repo and open the file in a browser.
 
 **Asian options.** Vecer (2001) replicates the average. Holding
 Delta_t = (e^{-q(T-t)} - e^{-r(T-t)}) / ((r - q) T) shares, financed in cash, turns
