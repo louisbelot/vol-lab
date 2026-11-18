@@ -37,6 +37,7 @@ class Chain:
     volume: np.ndarray
     open_interest: np.ndarray
     vendor_iv: np.ndarray
+    root: np.ndarray | None = None
 
     @property
     def mid(self) -> np.ndarray:
@@ -89,6 +90,7 @@ def parse_cboe(payload: dict) -> Chain:
         volume=col("volume"),
         open_interest=col("open_interest"),
         vendor_iv=col("iv"),
+        root=np.array([p[0] for p in parsed]),
     )
 
 

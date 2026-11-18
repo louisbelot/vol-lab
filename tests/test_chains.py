@@ -1,3 +1,4 @@
+import json
 from datetime import date, datetime, timezone
 from pathlib import Path
 
@@ -43,6 +44,16 @@ def test_select_keeps_fields_aligned():
     np.testing.assert_array_equal(puts.strike, c.strike[i])
     np.testing.assert_array_equal(puts.vendor_iv, c.vendor_iv[i])
     assert puts.spot == c.spot
+    assert np.all(puts.root == "SPY")
+
+
+def test_root_separates_adjusted_contracts():
+    payload = json.loads(SAMPLE.read_text())
+    row = dict(payload["data"]["options"][0], option="B1SPY261120C00700000")
+    payload["data"]["options"].append(row)
+    c = chains.parse_cboe(payload)
+    assert c.root[-1] == "B1SPY"
+    assert (c.root == "SPY").sum() == 32
 
 
 def test_fetch_writes_and_reuses_cache(tmp_path):
