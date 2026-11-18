@@ -75,7 +75,9 @@ def quote_events(snaps: Iterable[Chain], root: str | None = None) -> list[Event]
     for c in snaps:
         if root is not None and c.root is not None:
             c = c.select(c.root == root)
-        out.append(Event(utc(c), float(c.spot), c))
+        t = utc(c)
+        after = t >= session_close(session_day(t)) and c.close > 0.0
+        out.append(Event(t, c.close if after else float(c.spot), c))
     return out
 
 

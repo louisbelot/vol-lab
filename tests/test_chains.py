@@ -26,6 +26,7 @@ def test_load_sample():
     c = chains.load_snapshot(SAMPLE)
     assert c.symbol == "SPY"
     assert c.spot == 766.87
+    assert c.close == 766.48
     assert c.time == datetime(2026, 10, 19, 20, 37, 40, tzinfo=timezone.utc)
     assert len(c) == 32
     assert c.is_call.sum() == 16

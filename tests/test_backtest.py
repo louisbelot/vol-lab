@@ -177,6 +177,16 @@ def test_session_day_rolls_back_to_the_trading_day():
     assert bt.session_day(np.datetime64("2026-11-17T14:31:00")) == date(2026, 11, 17)
 
 
+def test_quote_events_use_the_close_after_hours():
+    late = np.datetime64("2026-11-18T01:04:43", "s")
+    noon = np.datetime64("2026-11-17T17:00:00", "s")
+    far = np.datetime64("2026-12-18T21:00:00", "s")
+    snaps = [replace(chain(t, 737.42, expiry=far), close=732.44) for t in (late, noon)]
+    assert [e.spot for e in bt.quote_events(snaps)] == [732.44, 737.42]
+    (e,) = bt.quote_events([chain(late, 737.42, expiry=far)])
+    assert e.spot == 737.42
+
+
 def test_quote_events_filter_root():
     c = chain(T0, 100.0)
     c = replace(c, root=np.where(c.strike > 100.0, "B1TEST", "TEST"))

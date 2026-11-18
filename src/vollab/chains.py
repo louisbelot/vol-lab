@@ -38,6 +38,7 @@ class Chain:
     open_interest: np.ndarray
     vendor_iv: np.ndarray
     root: np.ndarray | None = None
+    close: float = float("nan")
 
     @property
     def mid(self) -> np.ndarray:
@@ -91,6 +92,7 @@ def parse_cboe(payload: dict) -> Chain:
         open_interest=col("open_interest"),
         vendor_iv=col("iv"),
         root=np.array([p[0] for p in parsed]),
+        close=float(data.get("close") or "nan"),
     )
 
 
