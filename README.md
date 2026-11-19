@@ -67,6 +67,9 @@ dividends from XOM and KO quotes.
 For long-dated options the short rate gets Hull-White dynamics under Heston: Grzelak and
 Oosterlee's H1-HW characteristic function, extended to a variance-rate correlation and
 checked against their published table, next to a full Monte Carlo of the three-factor model.
+Their H2 approximation (sqrt(v) carried as a Gaussian state) goes through a general affine
+Riccati solver, for Hull-White and for CIR rates, and prices the negative stock-rate
+correlations where H1 has no usable characteristic function.
 Daily SPX bars since 1990 feed five realized vol estimators (close to close, Parkinson,
 Garman-Klass, Rogers-Satchell, Yang-Zhang), checked on simulated paths with exact
 Brownian-bridge highs and lows, and HAR forecasts of next-month variance that are run out
@@ -289,6 +292,14 @@ m.implied_vol(100.0, [80.0, 100.0, 120.0], 10.0, float(P(10.0)))  # H1-HW by COS
 # array([0.20997276, 0.19836194, 0.19208018])
 m.mc_price(100.0, [100.0], 10.0, P, n_steps=200, n_paths=100_000, seed=1)  # full model
 # [MCResult(price=31.201656834575083, stderr=0.06399733697636659, n=100000)]
+m.implied_vol(100.0, [80.0, 100.0, 120.0], 10.0, float(P(10.0)), approx="h2")
+# array([0.20908527, 0.19214203, 0.181747  ])   MC: 20.74, 19.26, 18.44
+
+from vollab.hcir import CIR, HCIR
+
+m = HCIR(Heston(0.05, 0.3, 0.05, 0.6, -0.3), CIR(r0=0.04, lam=0.3, theta=0.05, eta=0.1), rho_xr=-0.3)
+m.implied_vol(100.0, [80.0, 100.0, 120.0], 10.0)  # H2-CIR, six-state Riccati
+# array([0.21387257, 0.19256046, 0.17614637])
 ```
 
 Arbitrage-free SABR and delta hedging:
@@ -2957,6 +2968,99 @@ vol at 18.66%. Hull-White with a 1% rate vol and no correlation lifts it to 21.4
 rho_xr = 0.6 to 25.2%, while rho_xr = -0.3 takes 0.4 to 0.5 points off at 5 and 10 years.
 At one year the rates add at most 0.3 points, so a short-dated calibration says nothing
 about the long end.
+
+### H2: sqrt(v) as a Gaussian state, and Heston-CIR
+
+![H1 against H2 on Heston-Hull-White and Heston-CIR](docs/hybrid_h2.png)
+
+The fix Grzelak and Oosterlee propose for the H1 bias is to stop treating sqrt(v) as a
+number. Fisher's square-root normal approximation of a chi-square says sqrt(v(t)) is close
+to Gaussian, so H2 adds a state nu(t) with dnu = mu(t) dt + s(t) dW_v, driven by the same
+Brownian motion as the variance, with mu and s chosen so nu(t) has the exact mean and
+variance of sqrt(v(t)). Both are closed form: E sqrt(v) is the Kummer function from H1, its
+time derivative follows from d/dz 1F1(a; b; z) = (a / b) 1F1(a + 1; b + 1; z), and
+Var sqrt(v) = E v - (E sqrt(v))^2. The paper Taylor-expands Fisher's approximation for these
+instead; the exact derivatives are just as cheap. At t = 0 they reduce to the Ito limits,
+mu = (kappa (theta - v0) - xi^2 / 4) / (2 sqrt(v0)) and s^2 = xi^2 / 4.
+
+Every covariance with a sqrt(v) in it then becomes linear in the state: rho_xr eta sqrt(v)
+is rho_xr eta nu, and the covariances of nu with the stock and the variance,
+rho s(t) sqrt(v) and xi s(t) sqrt(v), become rho s(t) nu and xi s(t) nu. The model is affine with time
+dependent coefficients, but the Riccati system no longer has a closed form, so it goes to
+`affine.py`: a general solver for E[exp(-integral r) exp(B0 . X_T)] when the drift is
+K0(t) + K1(t) X and the covariance is H0(t) + sum_k X_k H1_k(t), by classical RK4 on
+B and A, vectorized over the COS frequencies, with the coefficients evaluated once on the
+half-step grid. The step count scales with xi times the largest frequency, since the
+variance equation has an eigenvalue of size about xi u and RK4 goes unstable past
+h |lambda| = 2.8 (at u = 100 and 100 steps over ten years it does).
+
+Hull-White factors out of the curve: with r = phi(t) + y and y a zero-mean OU, the forward
+characteristic function is exp((iu - 1) V(T) / 2) times the affine transform of
+(x, v, y, nu), whatever P(0, t) is. Heston-CIR does not factor, and its cross term is
+rho_xr eta sqrt(v r), a product of two square roots. `hcir.py` follows section 5 of the
+paper: nu for sqrt(v), R for sqrt(r), and z = nu R with the Ito dynamics of the product,
+dz = (nu mu_R + R mu_nu + rho_vr s_v s_R) dt + nu s_R dW_r + R s_v dW_v. That is six states;
+each covariance is written out with sqrt(v) nu -> v, sqrt(v) R -> z and nu^2 -> v so the
+matrix stays linear. H1-CIR freezes sqrt(v r) at E sqrt(v) E sqrt(r). The CIR Monte Carlo
+uses QE for the rate as well as the variance, driven by the correlated normal.
+
+Checks: the generic solver reproduces Heston and the CIR bond to 1e-9 and shows fourth
+order convergence. Fed the H1 covariance it reproduces the closed-form H1-HW cf to 1e-8,
+including the rho_vr terms derived separately by measure change. With the cross
+correlations at zero, H2 equals the exact model; for Heston-CIR that exact model factors
+into the Heston cf times the CIR Laplace transform E exp(-(1 - iu) integral r), and the
+six-state solver matches it to 1e-11 at 2000 steps (1e-7 at the default). Both forward
+cfs are martingales to 1e-12.
+
+The chart is the worst error against 400,000 Monte Carlo paths over seven strikes at
+T = 10, on the Grzelak-Oosterlee variance parameters (Feller badly violated). At
+rho_xr = 0.5 and 0.7 H2 cuts the worst error by a factor of two to three in both models:
+
+| model | rho_xr | K = 100: H1 / H2 error | K = 150: H1 / H2 | worst H1 / H2 |
+|---|---|---|---|---|
+| HHW | +0.3 | +0.27 / -0.03 | +0.40 / -0.09 | 0.40 / 0.10 |
+| HHW | +0.7 | +0.70 / -0.02 | +0.95 / -0.26 | 0.95 / 0.33 |
+| HCIR | +0.3 | +0.05 / +0.07 | +0.40 / -0.08 | 0.43 / 0.12 |
+| HCIR | +0.7 | +0.25 / +0.22 | +0.87 / -0.23 | 0.89 / 0.43 |
+
+The bigger win is on the negative side. H1 has no decaying cf for HHW at rho_xr < -0.1 and
+for HCIR at any rho_xr < 0 (its frozen cross term makes the Gaussian factor's variance
+negative). H2 keeps nu random, so the cross variance rho_xr eta nu enters through a state
+and the cf decays. At rho_xr = -0.3 its worst error is 0.08 points for HHW and 0.10 for
+HCIR, close to the Monte Carlo noise. What it does not fix is the far tail at strong
+correlation: nu can go negative where sqrt(v) cannot, and with Feller violated this hard
+sqrt(v) is not very Gaussian, so the wings are still 0.15 to 0.4 points off once
+|rho_xr| reaches 0.5. One H2 smile at T = 10 takes about 1 s (H1: 0.03 s).
+
+### SPX LEAPS: does the rate factor matter out to five years?
+
+![SPX LEAPS fitted by Heston and H2-HW](docs/spx_leaps.png)
+
+`examples/spx_leaps.py` takes the nine SPX expiries past 0.9 years in the 17 November 2026
+close snapshot (spot 7340.53, the longest is December 2031) and fits Heston and H2-HW
+jointly to all of them inside the 10 to 90 delta band, weighted by inverse bid/ask width.
+Forwards and discount factors come from the put-call parity regression at each expiry,
+which is a box spread: the implied rate runs from 5.06% at 0.9 years to 5.26% at 5 years,
+60 to 80 basis points over the 4.47% 52-week bill on the same day. SPX boxes usually price
+above Treasuries; the H2-HW forward cf does not depend on the curve, so the gap only moves
+discounting. Rate vol cannot be read off equity options, so the Hull-White leg is fixed at
+eta = 1% and lambda = 0.05 and the fit is run at three stock-rate correlations:
+
+| model | v0 | kappa | theta | xi | rho | RMSE 0.9 to 3.1 y | RMSE 4.1 / 5.1 y |
+|---|---|---|---|---|---|---|---|
+| Heston | 0.0454 | 0.810 | 0.0654 | 0.632 | -0.716 | 0.11 to 0.19 | 0.38 / 0.40 |
+| H2-HW, rho_xr = -0.3 | 0.0452 | 0.875 | 0.0667 | 0.656 | -0.708 | 0.11 to 0.20 | 0.39 / 0.41 |
+| H2-HW, rho_xr = 0 | 0.0456 | 0.765 | 0.0651 | 0.609 | -0.723 | 0.10 to 0.18 | 0.39 / 0.41 |
+| H2-HW, rho_xr = +0.3 | 0.0462 | 0.729 | 0.0619 | 0.584 | -0.739 | 0.09 to 0.18 | 0.41 / 0.43 |
+
+Out to five years the rate factor is a small correction that the equity parameters absorb.
+With positive correlation the rates carry part of the long-dated variance, so the fit
+lowers the long-run variance and the vol of vol (theta 0.0654 to 0.0619, xi 0.63 to
+0.58) and gets slightly better from one to three years; negative correlation pushes the
+other way. None of the fits separates from the others by more than the bid/ask: the 4 and
+5 year smiles are 5 vol points wide, and every model misses them by about 0.4 points. The
+H2-HW fits take 4 to 5 minutes each (started from the Heston solution) against 1 s for
+Heston.
 
 ### Simple variance swaps and Martin's bound
 
