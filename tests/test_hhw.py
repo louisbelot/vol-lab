@@ -4,7 +4,7 @@ from scipy.integrate import quad
 from scipy.stats import ncx2
 
 from vollab.heston import Heston
-from vollab.hhw import HHW, HullWhite, flat_curve, sqrt_variance_mean
+from vollab.hhw import HHW, HullWhite, flat_curve, sqrt_cir, sqrt_variance_mean
 from vollab.iv import implied_vol
 
 GO = Heston(v0=0.05, kappa=0.3, theta=0.05, xi=0.6, rho=-0.3)
@@ -102,11 +102,66 @@ def test_mc_agrees_with_published_mc(rho):
     assert np.all(np.abs(100 * iv - ref) < 3 * np.hypot(100 * se, ref_se))
 
 
-def test_h1hw_is_rich_at_high_correlation():
+def test_h1hw_is_rich_at_high_correlation_and_h2hw_is_not():
     m = HHW(GO, GO_RATES, rho_xr=0.6)
+    P = float(GO_CURVE(10.0))
     iv, se = mc_vols(m, 10.0, GO_CURVE, 100, 100_000, seed=5)
-    err = m.implied_vol(100.0, STRIKES, 10.0, float(GO_CURVE(10.0))) - iv
+    err = m.implied_vol(100.0, STRIKES, 10.0, P) - iv
+    err2 = m.implied_vol(100.0, STRIKES, 10.0, P, approx="h2") - iv
     assert np.all(err[2:] > 0.0025 + 3 * se[2:])
+    assert np.abs(err2).max() < 0.5 * np.abs(err).max()
+    assert np.all(np.abs(err2) < 0.0035)
+
+
+def test_h2hw_prices_negative_correlation_where_h1hw_cannot():
+    m = HHW(GO, GO_RATES, rho_xr=-0.3)
+    P = float(GO_CURVE(10.0))
+    with pytest.raises(ValueError, match="grows before it decays"):
+        m.price(100.0, STRIKES, 10.0, P)
+    iv, se = mc_vols(m, 10.0, GO_CURVE, 100, 100_000, seed=7)
+    err = m.implied_vol(100.0, STRIKES, 10.0, P, approx="h2") - iv
+    assert np.all(np.abs(err) < 3 * se + 0.0005)
+
+
+def test_generic_riccati_reproduces_closed_form_h1hw():
+    m = HHW(GO, HullWhite(0.05, 0.02), rho_xr=0.3, rho_vr=0.4)
+    u = np.linspace(0.0, 30.0, 7)
+    assert m.cf_riccati(u, 10.0, stochastic=False) == pytest.approx(m.cf(u, 10.0), abs=1e-8)
+
+
+def test_h2hw_is_exact_without_cross_correlation():
+    m = HHW(GO, HullWhite(0.05, 0.02))
+    u = np.linspace(0.0, 30.0, 7)
+    assert m.cf(u, 10.0, approx="h2") == pytest.approx(m.cf(u, 10.0), abs=1e-8)
+
+
+def test_h2hw_forward_is_a_martingale():
+    m = HHW(GO, HullWhite(0.05, 0.02), rho_xr=0.5, rho_vr=-0.3)
+    assert m.cf(np.array([-1j]), 8.0, approx="h2")[0] == pytest.approx(1.0, abs=1e-12)
+
+
+@pytest.mark.parametrize("t", [1e-3, 0.5, 5.0])
+def test_sqrt_cir_rates_match_finite_differences(t):
+    x0, k, th, xi = 0.05, 0.3, 0.05, 0.6
+    h = 1e-5 * t
+
+    def var(s):
+        return th + (x0 - th) * np.exp(-k * s) - sqrt_cir(x0, k, th, xi, s)[0] ** 2
+
+    m, dm, dvar = sqrt_cir(x0, k, th, xi, t)
+    fd = (sqrt_cir(x0, k, th, xi, t + h)[0] - sqrt_cir(x0, k, th, xi, t - h)[0]) / (2 * h)
+    assert dm == pytest.approx(fd, rel=1e-6)
+    assert dvar == pytest.approx((var(t + h) - var(t - h)) / (2 * h), rel=1e-5)
+
+
+def test_sqrt_cir_rates_at_zero_are_the_ito_limits():
+    x0, k, th, xi = 0.04, 1.5, 0.06, 0.5
+    _, dm0, dv0 = sqrt_cir(x0, k, th, xi, 0.0)
+    _, dm, dv = sqrt_cir(x0, k, th, xi, 1e-7)
+    assert dm0 == pytest.approx((k * (th - x0) - 0.25 * xi**2) / (2 * np.sqrt(x0)))
+    assert dv0 == 0.25 * xi**2
+    assert float(dm) == pytest.approx(float(dm0), rel=1e-4)
+    assert float(dv) == pytest.approx(float(dv0), rel=1e-4)
 
 
 def test_rate_variance_correlation_term_beats_dropping_it():

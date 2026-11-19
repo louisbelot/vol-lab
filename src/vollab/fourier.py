@@ -56,6 +56,19 @@ def cos_interval(c1: float, c2: float, c4: float = 0.0, L: float = 12.0) -> tupl
     return c1 - half, c1 + half
 
 
+def cos_terms(
+    cf: CharFn, interval: tuple[float, float], eps: float = 1e-15, n_max: int = 65536
+) -> int:
+    a, b = interval
+    N = 64
+    with np.errstate(over="ignore", invalid="ignore"):
+        while not abs(cf(np.array([N * np.pi / (b - a)]))[0]) <= eps:
+            N *= 2
+            if N > n_max:
+                raise ValueError("characteristic function grows before it decays")
+    return N
+
+
 def cos(
     cf: CharFn,
     F: float,
