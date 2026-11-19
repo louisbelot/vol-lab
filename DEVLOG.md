@@ -2145,3 +2145,89 @@ Things that went wrong:
 Next: a daily snapshot job for SPY and SPX so the backtest sample grows past seven trades,
 early exercise of short American puts at settlement, vega-hedged and calendar books, and
 the dispersion trade on the same engine.
+
+## 2026-11-19: H2-HW, Heston-CIR, and Hull-White on SPX LEAPS
+
+Built:
+
+- `affine.py`: a general Riccati solver for affine diffusions with time-dependent
+  coefficients. The model gives drift K0(t) + K1(t) X, covariance H0(t) + sum_k X_k H1_k(t)
+  and a discount loading; `riccati` integrates A and B by RK4 from tau = 0 to T, vectorized
+  over the frequencies, with the coefficients evaluated once on the half-step grid.
+  `transform` and `cf` wrap it.
+- `hhw.py`: `sqrt_cir` returns E sqrt(X_t), its time derivative and the derivative of
+  Var sqrt(X_t) for any CIR process, all closed form (Kummer functions, with
+  d/dz 1F1(a; b; z) = (a / b) 1F1(a + 1; b + 1; z)) and the Ito limits at t = 0.
+  `HHW.affine` builds the H2-HW system on (x, v, y, nu), where nu is a Gaussian state with
+  the exact mean and variance of sqrt(v) driven by the variance's Brownian motion, or the H1
+  system on (x, v, y). `cf(..., approx="h2")` and `price(..., approx="h2")` use it. The
+  Hull-White curve drops out: the forward cf is exp((iu - 1) V / 2) times the transform of
+  the zero-mean OU part.
+- `hcir.py`: Heston with a CIR short rate. `CIR.bond` in closed form; `HCIR.affine` with
+  H1-CIR (sqrt(v r) frozen at E sqrt(v) E sqrt(r)) and H2-CIR, six states (x, v, r, nu, R,
+  z = nu R) with the product's Ito dynamics; a QE Monte Carlo for both variance and rate
+  with the correlation structure shared with HHW (`shocks`, `check_correlations`).
+- `fourier.cos_terms`, the "scan until |cf| < 1e-15" step that HHW had inline.
+- `examples/hybrid_h2.py` with `docs/hybrid_h2.png`, `examples/spx_leaps.py` with
+  `docs/spx_leaps.png`.
+
+Checks:
+
+- Solver: Heston cf and the CIR bond to 1e-9, and the error ratio between 40 and 80 steps
+  is 17.5, so fourth order.
+- The H1 covariance through the generic solver reproduces the closed-form H1-HW cf to 1e-8
+  with rho_xr = 0.3 and rho_vr = 0.4. The rho_vr terms in the closed form came from a
+  measure-change argument and here they come from the covariance matrix, so this checks
+  both.
+- With the cross correlations at zero H2 equals H1 (both exact). For HCIR the exact cf
+  factors into the Heston cf times the CIR Laplace transform E exp(-(1 - iu) integral r);
+  the six-state solver matches it to 1e-11 at 2000 steps and 1e-7 at the default count.
+- sqrt_cir derivatives match central differences to 1e-6 and the t = 0 limits.
+- Both forward cfs equal 1 at u = -i to 1e-12; the discounted stock is a martingale in the
+  CIR Monte Carlo and the mean discount factor matches the CIR bond.
+- 6 solver tests, 8 new HHW tests and 13 HCIR tests; full suite and ruff clean.
+
+Numbers (T = 10, Grzelak-Oosterlee variance parameters, worst vol error over seven
+strikes against 400,000 paths, MC 2 se about 0.09):
+
+| rho_xr | HHW H1 | HHW H2 | HCIR H1 | HCIR H2 |
+|---|---|---|---|---|
+| -0.5 | no cf | 0.25 | no cf | 0.15 |
+| -0.3 | no cf | 0.08 | no cf | 0.10 |
+| -0.1 | 0.16 | 0.02 | no cf | 0.10 |
+| +0.1 | 0.17 | 0.06 | 0.21 | 0.07 |
+| +0.3 | 0.40 | 0.10 | 0.43 | 0.12 |
+| +0.5 | 0.65 | 0.22 | 0.73 | 0.18 |
+| +0.7 | 0.95 | 0.33 | 0.89 | 0.43 |
+
+SPX LEAPS (17 Nov close, nine expiries from 0.9 to 5.1 years): Heston and H2-HW with
+eta = 1%, lambda = 0.05 fit within 0.05 vol points of each other per expiry. rho_xr = +0.3
+moves theta from 0.0654 to 0.0619 and xi from 0.63 to 0.58 and is best from 1 to 3 years
+(0.09 against 0.11 to 0.13); rho_xr = -0.3 goes the other way. Box rates 5.06% to 5.26%
+against a 4.47% 52-week bill.
+
+Notes:
+
+- The paper approximates mu and s by Taylor-expanding Fisher's square-root normal
+  approximation. Exact derivatives of E sqrt(v) and Var sqrt(v) cost the same, so I used
+  those. With Feller violated as hard as in their example (d = 0.17) sqrt(v) piles up near
+  zero and is far from Gaussian, which is where the remaining H2 error at |rho_xr| = 0.7
+  comes from.
+- H2 also fixes H1's blow-up at negative rho_xr. In H1 the frozen cross term makes the
+  Gaussian factor's variance negative; in H2 it multiplies a state, so it shows up in the
+  Riccati equations instead of as a negative constant, and the cf decays.
+- RK4 on the Riccati system is only conditionally stable: the variance equation has an
+  eigenvalue around xi u, and at u = 100 with 100 steps over ten years the cf comes back
+  NaN. Steps now scale as 50 + T (kappa + lambda + xi u_max).
+- First version of the solver used einsum for the quadratic forms and spent 75% of a
+  5.3 s price in it; a reshape and matmul brought it to 2 s, and sizing the steps at
+  h xi u_max = 1 instead of 0.5 to 1 s at T = 10.
+- A near-deterministic CIR test (eta = 1e-4) never finished: scipy's hyp1f1 takes 40 ms
+  per element when 4 kappa theta / eta^2 is in the millions. Replaced by the exact
+  factorization test.
+- The first LEAPS run started H2-HW from the generic x0 and the first fit was still going
+  after 20 minutes; started from the Heston solution each fit takes 4 to 5 minutes.
+
+Next: rate vol from something that actually prices it (SOFR caps or swaptions if a free
+source exists, otherwise the Treasury curve's own history), H2-HW inside the joint fit with
+rho_xr free once eta is pinned, and the Heston-CIR Riccati system in the C++ core.
