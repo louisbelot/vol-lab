@@ -148,6 +148,23 @@ TEST(Dual, MatchesAad) {
     }
 }
 
+TEST(Dual, OverTheTapeGivesAHessianRow) {
+    using Tangent = vl::fwd::Dual<1, Number>;
+    for (double x0 : {0.3, 1.1}) {
+        for (double y0 : {0.6, 2.0}) {
+            vl::aad::tape().clear();
+            const Number x = Number::input(x0), y = Number::input(y0);
+            const Tangent tx = Tangent::seed(x, 0), ty(y);
+            const Tangent g = exp(tx * ty) + tx * tx / ty;
+            const double e = std::exp(x0 * y0);
+            EXPECT_NEAR(g.d[0].value(), y0 * e + 2.0 * x0 / y0, 1e-13 * e);
+            const auto adj = adjoints(g.d[0].index());
+            EXPECT_NEAR(adj[x.index()], y0 * y0 * e + 2.0 / y0, 1e-12 * e);
+            EXPECT_NEAR(adj[y.index()], e * (1.0 + x0 * y0) - 2.0 * x0 / (y0 * y0), 1e-12 * e);
+        }
+    }
+}
+
 using D5 = vl::fwd::Dual<5>;
 constexpr double kDt = 1.0 / 16.0;
 
