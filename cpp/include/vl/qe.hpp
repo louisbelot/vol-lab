@@ -55,7 +55,7 @@ public:
                 log_mgf = log(p + beta * (1.0 - p) / (beta - A_));
             }
         }
-        const R K0 = martingale_ ? -log_mgf - B_ * v : nrk_ * theta / xi_ * dt_;
+        const R K0 = martingale_ ? R(-log_mgf - B_ * v) : R(nrk_ * theta / xi_ * dt_);
         w = K3_ * (v + vn);
         dx = K0 + K1_ * v + K2_ * vn;
         v = vn;

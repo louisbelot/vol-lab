@@ -27,9 +27,16 @@ double fy(double x, double y) {
            3.0 / ((1.0 + y) * (1.0 + y));
 }
 
+std::vector<double> adjoints(std::uint32_t from) {
+    std::vector<std::array<double, 1>> adj;
+    vl::aad::tape().backward<1>({from}, adj);
+    std::vector<double> out;
+    for (const auto& a : adj) out.push_back(a[0]);
+    return out;
+}
+
 std::vector<double> gradient(Number x, Number y, const Number& out) {
-    std::vector<double> adj;
-    vl::aad::tape().backward(out.index(), adj);
+    const auto adj = adjoints(out.index());
     return {adj[x.index()], adj[y.index()]};
 }
 
@@ -57,8 +64,7 @@ TEST(Aad, ReusedVariableAccumulates) {
     const Number x = Number::input(0.4);
     Number s = x;
     for (int i = 0; i < 9; ++i) s = s * x;
-    std::vector<double> adj;
-    vl::aad::tape().backward(s.index(), adj);
+    const auto adj = adjoints(s.index());
     EXPECT_NEAR(adj[x.index()], 10.0 * std::pow(0.4, 9), 1e-15);
 }
 
@@ -73,6 +79,58 @@ TEST(Aad, RewindReplaysThePath) {
         EXPECT_EQ(gradient(x, y, f(x, y)), first);
     }
     EXPECT_GT(tape.size(), mark);
+}
+
+TEST(Aad, StatementIsOneNode) {
+    auto& tape = vl::aad::tape();
+    tape.clear();
+    const Number x = Number::input(1.3), y = Number::input(0.7);
+    const std::size_t nodes = tape.size(), edges = tape.edges();
+    const Number out = x * y + exp(x) / y - 2.0 * sqrt(y);
+    EXPECT_EQ(tape.size(), nodes + 1);
+    EXPECT_EQ(tape.edges(), edges + 5);
+    const auto g = gradient(x, y, out);
+    EXPECT_NEAR(g[0], 0.7 + std::exp(1.3) / 0.7, 1e-14);
+    EXPECT_NEAR(g[1], 1.3 - std::exp(1.3) / 0.49 - 1.0 / std::sqrt(0.7), 1e-13);
+}
+
+TEST(Aad, ConstantLeavesAreDropped) {
+    auto& tape = vl::aad::tape();
+    tape.clear();
+    const Number x = Number::input(2.0), c = 3.0;
+    const std::size_t edges = tape.edges();
+    const Number out = c * x + c * c;
+    EXPECT_EQ(tape.edges(), edges + 1);
+    EXPECT_DOUBLE_EQ(adjoints(out.index())[x.index()], 3.0);
+}
+
+TEST(Aad, TwoLanesMatchTwoSweeps) {
+    auto& tape = vl::aad::tape();
+    tape.clear();
+    const Number x = Number::input(0.9), y = Number::input(1.7);
+    const Number a = f(x, y), b = a * x + log(y);
+    std::vector<std::array<double, 2>> adj;
+    tape.backward<2>({a.index(), b.index()}, adj);
+    const auto ga = adjoints(a.index()), gb = adjoints(b.index());
+    for (const Number& in : {x, y}) {
+        EXPECT_DOUBLE_EQ(adj[in.index()][0], ga[in.index()]);
+        EXPECT_DOUBLE_EQ(adj[in.index()][1], gb[in.index()]);
+    }
+}
+
+TEST(Aad, LocalJacobianChainsLikeTheTape) {
+    auto& tape = vl::aad::tape();
+    tape.clear();
+    const Number x = Number::input(0.6), y = Number::input(1.2);
+    const Number inner = x * x * y;
+    const Number full = exp(inner) + y;
+    const double e = std::exp(0.6 * 0.6 * 1.2);
+    const vl::aad::Local<2> jac{e, {x.index(), y.index()}, {e * 2.0 * 0.6 * 1.2, e * 0.36}};
+    const Number pre = jac + y;
+    const auto gf = adjoints(full.index()), gp = adjoints(pre.index());
+    EXPECT_NEAR(gp[x.index()], gf[x.index()], 1e-14);
+    EXPECT_NEAR(gp[y.index()], gf[y.index()], 1e-14);
+    EXPECT_DOUBLE_EQ(pre.value(), full.value());
 }
 
 TEST(Dual, MatchesAad) {
@@ -128,8 +186,7 @@ TEST(QEStep, TapeAndDualAgreeWithBumps) {
                 for (std::size_t i = 0; i < 5; ++i) in[i] = Number::input(p[i]);
                 const Number xa = qe_x(in, u, z, mart);
                 EXPECT_DOUBLE_EQ(xa.value(), x0);
-                std::vector<double> adj;
-                vl::aad::tape().backward(xa.index(), adj);
+                const auto adj = adjoints(xa.index());
 
                 for (std::size_t i = 0; i < 5; ++i) {
                     auto up = p, dn = p;

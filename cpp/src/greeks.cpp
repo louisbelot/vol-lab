@@ -1,6 +1,7 @@
 #include "vl/greeks.hpp"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cmath>
 #include <numbers>
@@ -188,20 +189,27 @@ void heston_qe_greeks(const HestonTerm& h, double F, double T, const QEOptions& 
             for (double x : p) in.push_back(aad::Number::input(x));
             const Path<aad::Number> path(in, T, opt, mixed);
             const std::size_t mark = tape.size();
-            std::vector<double> adj;
-            const auto sweep = [&](const aad::Number& y, std::vector<double>& d) {
-                std::fill(d.begin(), d.end(), 0.0);
-                if (!y.index()) return;
-                tape.backward(y.index(), adj);
-                for (std::size_t k = 0; k < n_in; ++k) d[k] = adj[in[k].index()];
+            std::vector<std::array<double, 2>> adj2;
+            std::vector<std::array<double, 1>> adj1;
+            const auto pull = [&](const auto& adj, std::size_t lane) {
+                for (std::size_t k = 0; k < n_in; ++k) {
+                    const std::uint32_t j = in[k].index();
+                    (lane ? db : da)[k] = j < adj.size() ? adj[j][lane] : 0.0;
+                }
             };
             for (std::size_t i = begin; i < end; ++i) {
                 draw();
                 tape.rewind(mark);
                 aad::Number a, b;
                 if (!path(u, z, a, b)) return fail();
-                sweep(a, da);
-                sweep(b, db);
+                if (mixed) {
+                    tape.backward<2>({a.index(), b.index()}, adj2);
+                    pull(adj2, 0);
+                    pull(adj2, 1);
+                } else {
+                    tape.backward<1>({a.index()}, adj1);
+                    pull(adj1, 0);
+                }
                 chain(a.value(), b.value(), true);
             }
             break;
