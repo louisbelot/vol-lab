@@ -31,7 +31,8 @@ public:
           per_(static_cast<std::size_t>(opt.n_steps) / (p_.size() - 5)),
           mixed_(mixed) {}
 
-    bool operator()(std::span<const double> u, std::span<const double> z, R& a, R& b) const {
+    [[gnu::flatten]] bool operator()(std::span<const double> u, std::span<const double> z, R& a,
+                                     R& b) const {
         R x = 0.0, v = p_[1];
         if (mixed_) {
             R dx = 0.0, w = 0.0;
@@ -70,8 +71,8 @@ public:
           per_(static_cast<std::size_t>(opt.n_steps) / (p_.size() - 5)),
           mixed_(mixed) {}
 
-    bool operator()(std::span<const double> u, std::span<const double> z, aad::Number& a,
-                    aad::Number& b) const {
+    [[gnu::flatten]] bool operator()(std::span<const double> u, std::span<const double> z,
+                                     aad::Number& a, aad::Number& b) const {
         aad::Number x = 0.0, v = p_[1];
         b = 0.0;
         for (std::size_t k = 0; k < u.size(); ++k) {
