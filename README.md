@@ -406,6 +406,9 @@ g = heston_mc.greeks(term, 100.0, [90.0, 100.0, 110.0], 1.0, n_steps=64, n_paths
                      mixed=True, seed=1)  # adjoint Greeks of every input, all strikes
 g.names  # ('F', 'v0', 'kappa', 'xi', 'rho', 'theta1', 'theta2', 'theta3', 'theta4')
 g.grad[1]  # ATM: [0.677, 43.616, 0.736, -2.22, 1.225, 16.181, 15.46, 13.337, 6.56]
+g = heston_mc.greeks(term, 100.0, [90.0, 100.0, 110.0], 1.0, n_steps=64, n_paths=200_000,
+                     mixed=True, second="F", seed=1)  # adds the F row of the Hessian
+g.hess[:, 0]  # gammas: array([0.00981, 0.02847, 0.04218])
 
 from vollab import deephedge as dh
 from vollab import dml, dmldata
@@ -470,7 +473,7 @@ about 8 minutes in all.
 their dividend history and the bill curve, prints the per-expiry carry table and draws
 `docs/dividends.png`; other tickers go on the command line.
 `python examples/aad_greeks.py` needs the C++ core, prints the Greek tables below and
-draws `docs/aad_greeks.png` in about a minute.
+draws `docs/aad_greeks.png` in a few minutes.
 `python examples/vix_term.py` needs cached `_SPX` and `_VIX` snapshots
 (`chains.fetch_cboe("_SPX")`), downloads the five index closes and the day's VX
 settlements, prints the tables below and draws `docs/vix_term.png`.
@@ -2302,12 +2305,15 @@ lines overlap in the chart) and adds nothing on this date.
 
 ### Adjoint Greeks for the QE simulator
 
-`cpp/include/vl/aad.hpp` is a small reverse-mode tape. Every arithmetic operation on an
-`aad::Number` appends one node holding at most two parent indices and the two local
-partials, and the backward sweep walks the tape once from the output, adding
-`partial * adjoint` into each parent. Node 0 is a sink: constants carry index 0, so
-anything that touches only constants records nothing and adjoints sent to it are thrown
-away. Each thread has its own tape. Per Monte Carlo block the inputs and the QE step
+`cpp/include/vl/aad.hpp` is a small reverse-mode tape built on expression templates.
+Arithmetic on `aad::Number` returns a lightweight expression object that holds its operands
+and its value; nothing reaches the tape until the expression is assigned to a `Number`.
+At that point the expression tree is walked once, at compile-time-known shape, and one node
+is written with an edge (parent index, partial) for every non-constant leaf, the partials
+multiplied down the tree. Nodes have variable arity, stored as offsets into flat arrays of
+parent indices and partials. The backward sweep walks the nodes from the top, adding
+`partial * adjoint` into each parent, and takes N outputs at once (an array of N adjoints per
+node). Constants carry index 0 and leave no edge. Each thread has its own tape. Per Monte Carlo block the inputs and the QE step
 constants are recorded once, the tape position is marked, and every path rewinds to the
 mark, so the tape never grows past one path. `dual.hpp` is forward mode with N tangents per
 number.
@@ -2350,27 +2356,52 @@ uniforms, so given the variance path log S_T is Gaussian with mean sum(K0 + K1 v
 and variance W = sum K3 (v + v'), and the call is a Black-Scholes price in those two
 numbers (Willard's mixing estimator, the same idea as `vl_mixed_otm` for rough Bergomi).
 The tape then differentiates two smooth outputs and the payoff is chained on afterwards,
-with one backward sweep for each of the two whatever the number of strikes. That is the
+with one backward sweep carrying two adjoint lanes whatever the number of strikes. That is the
 mixed column: every Greek within 1.5 standard errors of COS and standard errors 1.7 to
 24 times smaller. It is not fully tamed either: over the same six seeds its v0 standard error
 ranged from 0.16 to 0.69.
 
 ![AAD cost and bump noise](docs/aad_greeks.png)
 
-Cost, single thread, 20,000 paths of 64 steps, relative to pricing alone (about 43 ms):
+Cost, single thread, 20,000 paths of 64 steps, relative to pricing alone (about 36 ms; the
+mixed columns are relative to the mixed pricing):
 
-| inputs | adjoint | forward | central bumps | adjoint, mixed |
-|---|---|---|---|---|
-| 6 | 6.5 | 3.1 | 7.7 | 7.9 |
-| 9 | 8.7 | 8.2 | 14.8 | 10.7 |
-| 21 | 8.1 | 11.2 | 30.5 | 10.5 |
-| 69 | 7.9 | 33.4 | 101.8 | 10.0 |
+| inputs | tape | tape, steps preaccumulated | forward | central bumps | tape, mixed | preaccumulated, mixed |
+|---|---|---|---|---|---|---|
+| 6 | 4.66 | 2.58 | 1.86 | 9.98 | 5.32 | 3.31 |
+| 9 | 4.66 | 2.60 | 3.55 | 14.58 | 5.20 | 3.27 |
+| 21 | 4.70 | 2.56 | 5.31 | 32.11 | 5.25 | 3.31 |
+| 69 | 4.92 | 2.73 | 14.96 | 102.74 | 5.26 | 3.35 |
 
-The adjoint costs about 8 pricings however many inputs there are; forward mode and bumps
-grow linearly, and forward mode wins up to about 13 inputs (two sweeps of 8 tangents). Of the 8, recording the
-tape is 4.6 and the backward sweep 3.4: each QE step records a few dozen 24-byte nodes.
-Hoisting the step-invariant expressions out of the loop took it from 8.5 to 8.0. Savine's
-book cuts this overhead with expression templates, which is what this tape needs next.
+The first version of the tape wrote one 24-byte node per operation, two parents each, and
+cost 7.2 to 7.4 pricings (9.3 to 9.6 for the mixed estimator, which swept the tape twice),
+measured on the same machine before the changes below. Three things brought it down.
+
+Expression templates (Savine, Modern Computational Finance, chapter 15). One QE step in the
+quadratic branch used to record 43 nodes; it now records 14 nodes with 42 edges, since a
+statement like `m = theta + (v - theta) * e` becomes one node with three edges instead of
+three nodes. That took the tape from 7.3 to 4.8 pricings. The mixed estimator also gained
+the two-lane sweep: one pass over the tape for both outputs instead of two passes, 9.4 to
+5.2.
+
+Preaccumulation. A QE step is a small function of five inputs (v, the step's theta, kappa,
+xi, rho) to at most three outputs (v', the log-price increment, the integrated variance).
+`StepPath` runs the step in forward mode with five tangents, seeded on those inputs (kappa,
+xi and rho are seeded once per path in the step constants), and writes the local Jacobian
+to the tape as one node per output through `aad::Local`, an expression leaf that carries a
+value with its precomputed partials. A step is then 2 nodes and 11 edges (3 and 16 for the
+mixed estimator). Gradients agree with the full tape to 1e-11. That gave 3.6 pricings (4.5
+mixed).
+
+Inlining. Templating the dual number over its scalar (for the second-order work below)
+pushed the tape back up to 5.9 pricings without touching its code: dropping `noexcept` on
+the dual operators added exception-handling paths to the translation unit, and the extra
+instantiations crossed GCC's inlining budget, so the expression templates stopped being
+inlined into the path loop. Restoring `noexcept` got back to 5.2, and `[[gnu::flatten]]` on
+the two path functions forces everything they call inline: tape 4.7, preaccumulated 2.6,
+and forward mode went from 3.3 to 1.9 at six inputs as a side effect. Forward mode is now
+the cheapest up to about 7 inputs; past that, the preaccumulated tape stays near 2.6
+pricings out to 69 inputs, against 103 for bumps.
 
 The right panel is the other reason not to bump QE. With common random numbers, a bump
 that moves a path across the psi_c switch between the quadratic and exponential branches
@@ -2387,6 +2418,59 @@ the payoff is S_T itself, so E[S_T] = F gives a Greek of 1 for F and 0 for every
 and both estimators pass that within 4 standard errors at 100,000 to 200,000 paths; four
 equal theta buckets give Greeks that sum to the flat-theta Greek to 1e-10; results do not
 depend on the thread count, since partial sums are kept per block and added in order.
+
+#### Second-order Greeks
+
+Gamma is impossible for the pathwise estimator (the call payoff has zero second derivative
+almost everywhere) but comes for free from the mixed one. Per path the price is
+c(F, a, b) = BS(G, K, b) with G = F e^(a + b/2), where a is the conditional mean of log
+S_T / F and b the integrated variance. Neither a nor b depends on F, so every second
+derivative that involves F needs only the first derivatives of a and b, which the tape
+already returns:
+
+    d2c/dF2       = G phi(d1) / (F^2 sqrt(b))
+    d2c/dF dp_i   = (c_aa a_i + c_ab b_i) / F,   c_aa = G (N(d1) + phi(d1) / sqrt(b))
+
+with c_ab the same idea in b (the payoff code carries all of c_aa, c_ab, c_bb). So the whole
+F row of the Hessian (gamma, vanna in v0, and the cross-gammas in kappa, xi, rho and each
+theta bucket) costs nothing beyond the gradient, in any of the three AD modes. On the ATM
+call above at a million paths, gamma is 0.02846 by AD and 0.02846 from differences of the
+COS gradient, and every cross-gamma is within 1.3 standard errors.
+
+Rows in a model input need second derivatives of a and b themselves. `fwd::Dual` is now a
+template on its scalar, and `Dual<1, aad::Number>` runs the path in forward mode on top of
+the tape: the tangent along input q is itself a tape variable, so one backward sweep from it
+gives the q row of the Hessians of a and b (reverse over forward). Four adjoint lanes (a, b
+and their two tangents) go back in one sweep, and the row of the price is
+
+    H_iq = c_aa a_i a_q + c_ab (a_i b_q + a_q b_i) + c_bb b_i b_q + c_a a_iq + c_b b_iq
+
+plus the F terms. Rows are symmetric to 1e-9 across inputs, match differences of the AAD
+gradient on common random numbers to 1e-5 where no path switches QE branch, and the v0 row
+in the Black-Scholes limit (xi = 0.001) gives the closed-form gamma, vanna and volga to within 0.3%.
+
+The rho row is right on the hard case too (xi = 0.9), because rho only enters the log-price
+constants and never the variance path. The v0 row is a different story:
+
+| xi | paths | COS d2P/dv0^2 | AD (se) |
+|---|---|---|---|
+| 0.3 | 800,000 | -299.10 | -299.09 (0.44) |
+| 0.3 | 3,200,000 | -299.10 | -299.07 (0.22) |
+| 0.5 | 800,000 | -249.40 | -192.14 (1.49) |
+| 0.5 | 3,200,000 | -249.40 | -192.54 (0.74) |
+| 0.9 | 800,000 | -175.64 | 499,014 (469,625) |
+| 0.9 | 3,200,000 | -175.64 | 142,904 (117,455) |
+
+At xi = 0.3 the exponential branch is rare and the estimate converges on COS. At xi = 0.5 it
+converges, with a shrinking standard error, to the wrong number: the QE map v -> v' is
+continuous but has a kink where the uniform crosses the atom probability p (v' = 0 on one
+side, log((1 - p)/(1 - u)) / beta on the other), and a pathwise second derivative misses the
+Dirac mass that the kink puts in the true second derivative. At xi = 0.9, with Feller
+violated hard, the second derivative of v' near the atom is not even square-integrable and
+the standard error grows with the path count, one order up from the infinite-variance
+first derivative of the pathwise estimator. Rows in F and rho are safe; rows in v0, kappa, xi
+and theta are only trustworthy while the exponential branch stays rare. A v0 row costs 36
+mixed pricings at 9 inputs, since every dual operation records its own tape nodes.
 
 ### Realized volatility from daily bars
 
