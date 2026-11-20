@@ -177,8 +177,8 @@ class Greeks(NamedTuple):
     grad: np.ndarray
     grad_se: np.ndarray
     names: tuple[str, ...]
-    hess_F: np.ndarray | None = None
-    hess_F_se: np.ndarray | None = None
+    hess: np.ndarray | None = None
+    hess_se: np.ndarray | None = None
 
 
 def greeks(
@@ -195,7 +195,7 @@ def greeks(
     bump: float = 1e-4,
     seed: Seed = None,
     threads: int = 0,
-    second: bool = False,
+    second: str | None = None,
 ) -> Greeks:
     theta = np.atleast_1d(np.asarray(h.theta, dtype=float))
     m = theta.size
@@ -203,10 +203,13 @@ def greeks(
         raise ValueError("the theta buckets must split [0, T] evenly")
     params = (F, h.v0, h.kappa, h.xi, h.rho)
     opts = dict(mixed=mixed, martingale=martingale, psi_c=psi_c, bump=bump, seed=seed)
-    K = np.atleast_1d(K)
-    price, price_se, grad, grad_se, *hess = core.heston_qe_greeks(
-        params, theta, T, K, n_steps, n_paths, method, threads=threads, hessian=second, **opts
-    )
     buckets = ("theta",) if m == 1 else tuple(f"theta{j + 1}" for j in range(m))
     names = ("F", "v0", "kappa", "xi", "rho", *buckets)
+    if second is not None and second not in names:
+        raise ValueError(f"second must be one of {names}, got {second!r}")
+    row = None if second is None else names.index(second)
+    K = np.atleast_1d(K)
+    price, price_se, grad, grad_se, *hess = core.heston_qe_greeks(
+        params, theta, T, K, n_steps, n_paths, method, threads=threads, row=row, **opts
+    )
     return Greeks(price, price_se, grad, grad_se, names, *hess)

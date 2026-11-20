@@ -59,6 +59,7 @@ private:
 };
 
 using Jet = fwd::Dual<5>;
+using Tangent = fwd::Dual<1, aad::Number>;
 
 class StepPath {
 public:
@@ -101,7 +102,7 @@ private:
 };
 
 struct Payoff {
-    double c, da, db, dF, dFF = 0.0, dFa = 0.0, dFb = 0.0;
+    double c, ca, cb, cF, caa = 0.0, cab = 0.0, cbb = 0.0, cFF = 0.0;
 };
 
 constexpr double kInvSqrt2 = 1.0 / std::numbers::sqrt2;
@@ -112,24 +113,24 @@ double ndtr(double x) { return 0.5 * std::erfc(-x * kInvSqrt2); }
 Payoff call(double F, double a, double b, double K, bool mixed) {
     if (!mixed) return a > K ? Payoff{a - K, 1.0, 0.0, 0.0} : Payoff{0.0, 0.0, 0.0, 0.0};
     const double G = F * std::exp(a + 0.5 * b);
-    if (K <= 0.0) return {G - K, G, 0.5 * G, G / F, 0.0, G / F, 0.5 * G / F};
-    if (!(b > 0.0)) {
-        const double in = G > K ? 1.0 : 0.0;
-        return {std::max(G - K, 0.0), in * G, 0.5 * in * G, in * G / F, 0.0, in * G / F,
-                0.5 * in * G / F};
+    if (K <= 0.0 || !(b > 0.0)) {
+        const double in = K <= 0.0 || G > K ? 1.0 : 0.0, g = in * G;
+        return {K <= 0.0 ? G - K : std::max(G - K, 0.0), g, 0.5 * g, g / F, g, 0.5 * g,
+                0.25 * g, 0.0};
     }
     const double sd = std::sqrt(b);
     const double d1 = (std::log(G / K) + 0.5 * b) / sd, d2 = d1 - sd;
     const double n1 = ndtr(d1), phi1 = kInvSqrt2Pi * std::exp(-0.5 * d1 * d1);
-    const double cw = K * kInvSqrt2Pi * std::exp(-0.5 * d2 * d2) / (2.0 * sd);
-    const double dD = n1 + phi1 / sd;
+    const double vega = G * phi1 / (2.0 * sd), gb = -phi1 * d2 / (2.0 * b);
+    const double gg = G * phi1 / sd;
     return {G * n1 - K * ndtr(d2),
             n1 * G,
-            0.5 * n1 * G + cw,
+            0.5 * n1 * G + vega,
             n1 * G / F,
-            G * phi1 / (F * F * sd),
-            G * dD / F,
-            (0.5 * G * dD - G * phi1 * d2 / (2.0 * b)) / F};
+            gg + n1 * G,
+            0.5 * gg + G * gb + 0.5 * n1 * G,
+            0.25 * gg + G * gb + 0.25 * n1 * G + vega * (d1 * d2 - 1.0) / (2.0 * b),
+            gg / (F * F)};
 }
 
 void check(std::span<const double> p) {
@@ -178,11 +179,15 @@ void heston_qe_greeks(const HestonTerm& h, double F, double T, const QEOptions& 
     if (out.price.size() != n_k || out.price_se.size() != n_k || out.grad.size() != n_k * n_in ||
         out.grad_se.size() != n_k * n_in)
         throw std::invalid_argument("output spans do not match the strikes and inputs");
-    const bool second = !out.hess_F.empty();
-    if (second && (out.hess_F.size() != n_k * n_in || out.hess_F_se.size() != n_k * n_in))
+    const bool second = !out.hess.empty();
+    const std::size_t row = spec.row;
+    if (second && (out.hess.size() != n_k * n_in || out.hess_se.size() != n_k * n_in))
         throw std::invalid_argument("hessian spans do not match the strikes and inputs");
     if (second && (!spec.mixed || spec.mode == Sens::price || spec.mode == Sens::bump))
-        throw std::invalid_argument("the F row of the hessian needs the mixed estimator and AD");
+        throw std::invalid_argument("a hessian row needs the mixed estimator and AD");
+    if (second && row >= n_in) throw std::invalid_argument("hessian row out of range");
+    if (second && row > 0 && spec.mode != Sens::aad)
+        throw std::invalid_argument("hessian rows other than F need the aad tape");
 
     std::vector<double> p{F, h.v0, h.kappa, h.xi, h.rho};
     p.insert(p.end(), h.theta.begin(), h.theta.end());
@@ -213,6 +218,7 @@ void heston_qe_greeks(const HestonTerm& h, double F, double T, const QEOptions& 
     for_blocks(n_paths, seed, threads, [&](Xoshiro256& g, std::size_t begin, std::size_t end) {
         Sums acc{std::span<double>(sums).subspan(begin / kBlock * w, w), stride};
         std::vector<double> u(steps), z(steps), da(n_in), db(n_in), gk(n_in), hk(n_in);
+        std::vector<double> dda(n_in), ddb(n_in);
         const auto draw = [&] {
             for (std::size_t k = 0; k < steps; ++k) {
                 u[k] = g.uniform();
@@ -222,12 +228,21 @@ void heston_qe_greeks(const HestonTerm& h, double F, double T, const QEOptions& 
         const auto chain = [&](double a, double b, bool with_grad) {
             for (std::size_t j = 0; j < n_k; ++j) {
                 const Payoff c = call(F, a, b, K[j], mixed);
-                for (std::size_t i = 0; i < n_in; ++i) {
-                    gk[i] = c.da * da[i] + c.db * db[i];
-                    hk[i] = c.dFa * da[i] + c.dFb * db[i];
+                for (std::size_t i = 0; i < n_in; ++i) gk[i] = c.ca * da[i] + c.cb * db[i];
+                gk[0] += c.cF;
+                if (second) {
+                    const double aq = da[row], bq = db[row];
+                    for (std::size_t i = 0; i < n_in; ++i)
+                        hk[i] = c.caa * da[i] * aq + c.cab * (da[i] * bq + aq * db[i]) +
+                                c.cbb * db[i] * bq + c.ca * dda[i] + c.cb * ddb[i];
+                    if (row == 0) {
+                        for (std::size_t i = 0; i < n_in; ++i)
+                            hk[i] += (c.caa * da[i] + c.cab * db[i]) / F;
+                        hk[0] += c.cFF;
+                    } else {
+                        hk[0] += (c.caa * aq + c.cab * bq) / F;
+                    }
                 }
-                gk[0] += c.dF;
-                hk[0] += c.dFF;
                 acc.add(j, c.c, std::span<const double>(gk).first(with_grad ? n_in : 0),
                         std::span<const double>(hk).first(second ? n_in : 0));
             }
@@ -253,10 +268,10 @@ void heston_qe_greeks(const HestonTerm& h, double F, double T, const QEOptions& 
             for (double x : p) in.push_back(aad::Number::input(x));
             std::vector<std::array<double, 2>> adj2;
             std::vector<std::array<double, 1>> adj1;
-            const auto pull = [&](const auto& adj, std::size_t lane) {
+            const auto pull = [&](const auto& adj, std::size_t lane, std::vector<double>& to) {
                 for (std::size_t k = 0; k < n_in; ++k) {
                     const std::uint32_t j = in[k].index();
-                    (lane ? db : da)[k] = j < adj.size() ? adj[j][lane] : 0.0;
+                    to[k] = j < adj.size() ? adj[j][lane] : 0.0;
                 }
             };
             const auto run = [&](const auto& path) {
@@ -268,18 +283,45 @@ void heston_qe_greeks(const HestonTerm& h, double F, double T, const QEOptions& 
                     if (!path(u, z, a, b)) return false;
                     if (mixed) {
                         tape.backward<2>({a.index(), b.index()}, adj2);
-                        pull(adj2, 0);
-                        pull(adj2, 1);
+                        pull(adj2, 0, da);
+                        pull(adj2, 1, db);
                     } else {
                         tape.backward<1>({a.index()}, adj1);
-                        pull(adj1, 0);
+                        pull(adj1, 0, da);
                     }
                     chain(a.value(), b.value(), true);
                 }
                 return true;
             };
-            const bool done = spec.mode == Sens::aad ? run(Path<aad::Number>(in, T, opt, mixed))
-                                                     : run(StepPath(in, T, opt, mixed));
+            const auto run_row = [&] {
+                std::vector<Tangent> tin;
+                for (std::size_t k = 0; k < n_in; ++k)
+                    tin.push_back(k == row ? Tangent::seed(in[k], 0) : Tangent(in[k]));
+                const Path<Tangent> path(tin, T, opt, true);
+                const std::size_t mark = tape.size();
+                std::vector<std::array<double, 4>> adj4;
+                for (std::size_t i = begin; i < end; ++i) {
+                    draw();
+                    tape.rewind(mark);
+                    Tangent a, b;
+                    if (!path(u, z, a, b)) return false;
+                    tape.backward<4>({a.v.index(), b.v.index(), a.d[0].index(), b.d[0].index()},
+                                     adj4);
+                    pull(adj4, 0, da);
+                    pull(adj4, 1, db);
+                    pull(adj4, 2, dda);
+                    pull(adj4, 3, ddb);
+                    chain(a.v.value(), b.v.value(), true);
+                }
+                return true;
+            };
+            bool done = false;
+            if (second && row > 0)
+                done = run_row();
+            else if (spec.mode == Sens::aad)
+                done = run(Path<aad::Number>(in, T, opt, mixed));
+            else
+                done = run(StepPath(in, T, opt, mixed));
             if (!done) return fail();
             break;
         }
@@ -351,7 +393,7 @@ void heston_qe_greeks(const HestonTerm& h, double F, double T, const QEOptions& 
         for (std::size_t i = 0; i < n_in; ++i) {
             const std::size_t o = j * n_in + i;
             moments(at + 2 + 2 * i, out.grad[o], out.grad_se[o]);
-            if (second) moments(at + 2 + 2 * (n_in + i), out.hess_F[o], out.hess_F_se[o]);
+            if (second) moments(at + 2 + 2 * (n_in + i), out.hess[o], out.hess_se[o]);
         }
     }
 }

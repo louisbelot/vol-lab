@@ -196,14 +196,14 @@ struct Second {
 };
 
 Second second(vl::Sens mode, const std::array<double, 5>& p, const std::vector<double>& theta,
-              const std::vector<double>& K, std::size_t n, unsigned threads = 4) {
+              const std::vector<double>& K, std::size_t n, std::size_t row = 0) {
     const std::size_t ng = K.size() * vl::greek_inputs(theta.size());
     Second s{{std::vector<double>(K.size()), std::vector<double>(K.size()),
               std::vector<double>(ng), std::vector<double>(ng)},
              std::vector<double>(ng),
              std::vector<double>(ng)};
     vl::heston_qe_greeks({p[1], p[2], p[3], p[4], theta}, p[0], 1.0, opts(32), K,
-                         {mode, true, 1e-6}, 11, threads, n,
+                         {mode, true, 1e-6, row}, 11, 4, n,
                          {s.r.price, s.r.price_se, s.r.grad, s.r.grad_se, s.h, s.h_se});
     return s;
 }
@@ -284,6 +284,60 @@ TEST(MixedHessian, NeedsTheMixedEstimator) {
                                           100.0, 1.0, opts(32), std::vector<double>{100.0}, spec,
                                           1, 1, 100, out),
                      std::invalid_argument);
+}
+
+
+TEST(MixedHessian, RowsMatchGradientDifferences) {
+    const auto base = second(vl::Sens::preacc, kSoft, {0.05}, kStrikes, 20000);
+    for (std::size_t q = 1; q < 6; ++q) {
+        const auto s = second(vl::Sens::aad, kSoft, {0.05}, kStrikes, 20000, q);
+        const double h = 1e-6;
+        const auto bumped = [&](double sign) {
+            auto p = kSoft;
+            std::vector<double> theta{0.05};
+            (q < 5 ? p[q] : theta[0]) += sign * h;
+            return second(vl::Sens::preacc, p, theta, kStrikes, 20000);
+        };
+        const auto u = bumped(1.0), d = bumped(-1.0);
+        for (std::size_t o = 0; o < s.h.size(); ++o) {
+            const double fd = (u.r.grad[o] - d.r.grad[o]) / (2.0 * h);
+            EXPECT_NEAR(s.h[o], fd, 1e-5 * (1.0 + std::fabs(fd))) << q << " " << o;
+        }
+        for (std::size_t o = 0; o < s.r.grad.size(); ++o) {
+            const double g = base.r.grad[o];
+            EXPECT_NEAR(s.r.grad[o], g, 1e-11 * (1.0 + std::fabs(g)));
+        }
+    }
+}
+
+TEST(MixedHessian, RowsAreSymmetric) {
+    const std::array<double, 5> p{100.0, 0.04, 1.5, 0.9, -0.7};
+    const std::vector<double> theta{0.03, 0.06};
+    std::vector<Second> rows;
+    for (std::size_t q = 0; q < 7; ++q)
+        rows.push_back(second(vl::Sens::aad, p, theta, kStrikes, 4000, q));
+    for (std::size_t j = 0; j < kStrikes.size(); ++j)
+        for (std::size_t q = 0; q < 7; ++q)
+            for (std::size_t i = 0; i < q; ++i) {
+                const double a = rows[q].h[j * 7 + i], b = rows[i].h[j * 7 + q];
+                EXPECT_NEAR(a, b, 1e-9 * (1.0 + std::fabs(a))) << j << " " << q << " " << i;
+            }
+}
+
+TEST(MixedHessian, BlackScholesVolga) {
+    const std::array<double, 5> p{100.0, 0.04, 1.5, 1e-3, 0.0};
+    const auto s = second(vl::Sens::aad, p, {0.04}, {100.0}, 20000, 1);
+    const double w = 0.04, phi = std::exp(-w / 8.0) / std::sqrt(2.0 * std::numbers::pi);
+    const double vega = 100.0 * phi / (2.0 * std::sqrt(w));
+    const double dw = -std::expm1(-1.5) / 1.5;
+    const double volga = vega * (-w / 4.0 - 1.0) / (2.0 * w) * dw * dw;
+    EXPECT_NEAR(s.h[1], volga, 2e-3 * std::fabs(volga));
+    EXPECT_NEAR(s.h[0], phi * 1.25 * dw, 2e-3 * phi);
+}
+
+TEST(MixedHessian, RejectsBadRows) {
+    EXPECT_THROW(second(vl::Sens::aad, kSoft, {0.05}, kStrikes, 100, 6), std::invalid_argument);
+    EXPECT_THROW(second(vl::Sens::preacc, kSoft, {0.05}, kStrikes, 100, 1), std::invalid_argument);
 }
 
 }

@@ -26,9 +26,9 @@ VL_API int vl_heston_qe(double v0, double kappa, double theta, double xi, double
 VL_API int vl_heston_qe_greeks(double F, double v0, double kappa, double xi, double rho,
                                const double* theta, int n_theta, double T, int n_steps,
                                int martingale, double psi_c, const double* K, int64_t n_k,
-                               int mode, int mixed, double bump, uint64_t seed, int threads,
+                               int mode, int mixed, double bump, int row, uint64_t seed, int threads,
                                int64_t n_paths, double* price, double* price_se, double* grad, double* grad_se,
-                               double* hess_F, double* hess_F_se);
+                               double* hess, double* hess_se);
 
 VL_API int vl_gbm_averages(double S, double T, double r, double q, double sigma, int n_fix,
                            int antithetic, uint64_t seed, int threads, int64_t n_out,

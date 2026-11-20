@@ -13,7 +13,7 @@ from vollab.heston import Heston
 
 Backend = Literal["numpy", "cpp"]
 
-ABI = 5
+ABI = 6
 _LIBS = {"win32": "libvollab_core.dll", "darwin": "libvollab_core.dylib"}
 _F64 = np.ctypeslib.ndpointer(np.float64, flags="C_CONTIGUOUS")
 
@@ -50,6 +50,7 @@ def _lib() -> ctypes.CDLL | None:
         i,
         i,
         d,
+        i,
         u64,
         i,
         i64,
@@ -145,7 +146,7 @@ def heston_qe_greeks(
     bump: float = 1e-4,
     seed: int | np.random.Generator | None = None,
     threads: int = 0,
-    hessian: bool = False,
+    row: int | None = None,
 ) -> tuple[np.ndarray, ...]:
     if method not in SENS:
         raise ValueError(f"method must be one of {sorted(SENS)}, got {method!r}")
@@ -155,8 +156,8 @@ def heston_qe_greeks(
     n_in = 5 + theta.size
     out = np.empty(K.size), np.empty(K.size), np.empty(K.size * n_in), np.empty(K.size * n_in)
     grid = (theta, theta.size, T, n_steps, martingale, psi_c, K, K.size)
-    run = (SENS[method], mixed, bump, seed64(seed), threads, n_paths)
-    hess = (np.empty(K.size * n_in), np.empty(K.size * n_in)) if hessian else ()
+    run = (SENS[method], mixed, bump, row or 0, seed64(seed), threads, n_paths)
+    hess = () if row is None else (np.empty(K.size * n_in), np.empty(K.size * n_in))
     ptrs = [h.ctypes.data for h in hess] or [None, None]
     _check(lib, lib.vl_heston_qe_greeks(*params, *grid, *run, *out, *ptrs))
     price, price_se, *rest = (*out, *hess)

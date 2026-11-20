@@ -225,18 +225,37 @@ def test_greeks_reject_uneven_buckets():
 @needs_core
 def test_gamma_and_cross_gammas_match_cos():
     kw = dict(n_steps=64, n_paths=200_000, seed=8)
-    g = hm.greeks(GREEK_MODEL, 100.0, GREEK_K, 1.0, mixed=True, second=True, **kw)
+    g = hm.greeks(GREEK_MODEL, 100.0, GREEK_K, 1.0, mixed=True, second="F", **kw)
     e = 0.05
     ref = cos_greeks(GREEK_MODEL, 100 + e, GREEK_K, 1.0) - cos_greeks(
         GREEK_MODEL, 100 - e, GREEK_K, 1.0
     )
     ref /= 2 * e
-    assert np.all(g.hess_F[:, 0] > 0)
-    assert np.all(np.abs(g.hess_F - ref) < 4 * g.hess_F_se + 2e-3 * np.abs(ref))
+    assert np.all(g.hess[:, 0] > 0)
+    assert np.all(np.abs(g.hess - ref) < 4 * g.hess_se + 2e-3 * np.abs(ref))
 
 
 @needs_core
 def test_second_order_needs_the_mixed_estimator():
     with pytest.raises(ValueError, match="mixed"):
-        hm.greeks(GREEK_MODEL, 100.0, 100.0, 1.0, n_paths=1000, second=True)
-    assert hm.greeks(GREEK_MODEL, 100.0, 100.0, 1.0, n_paths=1000).hess_F is None
+        hm.greeks(GREEK_MODEL, 100.0, 100.0, 1.0, n_paths=1000, second="F")
+    with pytest.raises(ValueError, match="aad tape"):
+        hm.greeks(GREEK_MODEL, 100.0, 100.0, 1.0, n_paths=1000, mixed=True, second="v0")
+    with pytest.raises(ValueError, match="second must be"):
+        hm.greeks(GREEK_MODEL, 100.0, 100.0, 1.0, n_paths=1000, mixed=True, second="vega")
+    assert hm.greeks(GREEK_MODEL, 100.0, 100.0, 1.0, n_paths=1000).hess is None
+
+
+def cos_hessian_row(term, F, K, T, name, e=1e-3):
+    x = getattr(term, name)
+    up, dn = replace(term, **{name: x + e}), replace(term, **{name: x - e})
+    return (cos_greeks(up, F, K, T) - cos_greeks(dn, F, K, T)) / (2 * e)
+
+
+@needs_core
+def test_hessian_rows_match_cos():
+    kw = dict(n_steps=64, n_paths=200_000, mixed=True, method="aad", seed=9)
+    for model, name in ((GREEK_MODEL, "rho"), (replace(GREEK_MODEL, xi=0.3), "v0")):
+        g = hm.greeks(model, 100.0, GREEK_K, 1.0, second=name, **kw)
+        ref = cos_hessian_row(model, 100.0, GREEK_K, 1.0, name)
+        assert np.all(np.abs(g.hess - ref) < 4 * g.hess_se + 2e-3 * np.abs(ref)), name

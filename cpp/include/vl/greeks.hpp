@@ -19,10 +19,11 @@ struct GreeksSpec {
     Sens mode = Sens::aad;
     bool mixed = false;
     double bump = 1e-4;
+    std::size_t row = 0;
 };
 
 struct GreeksOut {
-    std::span<double> price, price_se, grad, grad_se, hess_F = {}, hess_F_se = {};
+    std::span<double> price, price_se, grad, grad_se, hess = {}, hess_se = {};
 };
 
 constexpr std::size_t greek_inputs(std::size_t n_theta) noexcept { return 5 + n_theta; }
