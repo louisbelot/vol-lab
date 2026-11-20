@@ -58,6 +58,48 @@ private:
     bool mixed_;
 };
 
+using Jet = fwd::Dual<5>;
+
+class StepPath {
+public:
+    StepPath(std::vector<aad::Number> p, double T, const QEOptions& opt, bool mixed)
+        : p_(std::move(p)),
+          step_(Jet::seed(p_[2].value(), 2), Jet::seed(p_[3].value(), 3),
+                Jet::seed(p_[4].value(), 4), T / opt.n_steps, opt.psi_c, opt.martingale),
+          per_(static_cast<std::size_t>(opt.n_steps) / (p_.size() - 5)),
+          mixed_(mixed) {}
+
+    bool operator()(std::span<const double> u, std::span<const double> z, aad::Number& a,
+                    aad::Number& b) const {
+        aad::Number x = 0.0, v = p_[1];
+        b = 0.0;
+        for (std::size_t k = 0; k < u.size(); ++k) {
+            const aad::Number& th = p_[5 + k / per_];
+            const std::array<std::uint32_t, 5> at{v.index(), th.index(), p_[2].index(),
+                                                  p_[3].index(), p_[4].index()};
+            Jet jv = Jet::seed(v.value(), 0), dx = 0.0, w = 0.0;
+            if (!step_.variance(jv, Jet::seed(th.value(), 1), u[k], dx, w)) return false;
+            if (mixed_)
+                b += aad::Local<5>{w.v, at, w.d};
+            else if (w.v > 0.0)
+                dx += sqrt(w) * z[k];
+            x += aad::Local<5>{dx.v, at, dx.d};
+            v = aad::Local<5>{jv.v, at, jv.d};
+        }
+        if (mixed_)
+            a = x;
+        else
+            a = p_[0] * exp(x);
+        return true;
+    }
+
+private:
+    std::vector<aad::Number> p_;
+    QEStep<Jet> step_;
+    std::size_t per_;
+    bool mixed_;
+};
+
 struct Payoff {
     double c, da, db, dF;
 };
@@ -182,13 +224,12 @@ void heston_qe_greeks(const HestonTerm& h, double F, double T, const QEOptions& 
             }
             break;
         }
-        case Sens::aad: {
+        case Sens::aad:
+        case Sens::preacc: {
             aad::Tape& tape = aad::tape();
             tape.clear();
             std::vector<aad::Number> in;
             for (double x : p) in.push_back(aad::Number::input(x));
-            const Path<aad::Number> path(in, T, opt, mixed);
-            const std::size_t mark = tape.size();
             std::vector<std::array<double, 2>> adj2;
             std::vector<std::array<double, 1>> adj1;
             const auto pull = [&](const auto& adj, std::size_t lane) {
@@ -197,21 +238,28 @@ void heston_qe_greeks(const HestonTerm& h, double F, double T, const QEOptions& 
                     (lane ? db : da)[k] = j < adj.size() ? adj[j][lane] : 0.0;
                 }
             };
-            for (std::size_t i = begin; i < end; ++i) {
-                draw();
-                tape.rewind(mark);
-                aad::Number a, b;
-                if (!path(u, z, a, b)) return fail();
-                if (mixed) {
-                    tape.backward<2>({a.index(), b.index()}, adj2);
-                    pull(adj2, 0);
-                    pull(adj2, 1);
-                } else {
-                    tape.backward<1>({a.index()}, adj1);
-                    pull(adj1, 0);
+            const auto run = [&](const auto& path) {
+                const std::size_t mark = tape.size();
+                for (std::size_t i = begin; i < end; ++i) {
+                    draw();
+                    tape.rewind(mark);
+                    aad::Number a, b;
+                    if (!path(u, z, a, b)) return false;
+                    if (mixed) {
+                        tape.backward<2>({a.index(), b.index()}, adj2);
+                        pull(adj2, 0);
+                        pull(adj2, 1);
+                    } else {
+                        tape.backward<1>({a.index()}, adj1);
+                        pull(adj1, 0);
+                    }
+                    chain(a.value(), b.value(), true);
                 }
-                chain(a.value(), b.value(), true);
-            }
+                return true;
+            };
+            const bool done = spec.mode == Sens::aad ? run(Path<aad::Number>(in, T, opt, mixed))
+                                                     : run(StepPath(in, T, opt, mixed));
+            if (!done) return fail();
             break;
         }
         case Sens::forward: {

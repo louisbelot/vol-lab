@@ -128,7 +128,7 @@ def heston_qe(
     return S, v
 
 
-SENS = {"price": 0, "aad": 1, "forward": 2, "bump": 3}
+SENS = {"price": 0, "aad": 1, "forward": 2, "bump": 3, "preacc": 4}
 
 
 def heston_qe_greeks(

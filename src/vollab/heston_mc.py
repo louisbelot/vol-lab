@@ -14,7 +14,7 @@ from vollab.heston import Heston, HestonTerm
 from vollab.mc import MCResult, Seed, estimate
 
 Scheme = Literal["qe", "euler"]
-Method = Literal["aad", "forward", "bump"]
+Method = Literal["preacc", "aad", "forward", "bump"]
 
 
 def variance_moments(h: Heston, v: np.ndarray, dt: float) -> tuple[np.ndarray, np.ndarray]:
@@ -186,7 +186,7 @@ def greeks(
     T: float,
     n_steps: int = 32,
     n_paths: int = 100_000,
-    method: Method = "aad",
+    method: Method = "preacc",
     mixed: bool = False,
     martingale: bool = True,
     psi_c: float = 1.5,

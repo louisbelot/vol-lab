@@ -67,7 +67,7 @@ int vl_heston_qe_greeks(double F, double v0, double kappa, double xi, double rho
                         double bump, uint64_t seed, int threads, int64_t n_paths,
                         double* price, double* price_se, double* grad, double* grad_se) {
     return guarded([&] {
-        if (n_theta < 1 || mode < 0 || mode > 3) throw std::invalid_argument("bad theta or mode");
+        if (n_theta < 1 || mode < 0 || mode > 4) throw std::invalid_argument("bad theta or mode");
         const auto m = static_cast<std::size_t>(n_theta), nk = count(n_k);
         const auto ng = nk * vl::greek_inputs(m);
         const vl::QEOptions opt{n_steps, martingale != 0, psi_c, false};

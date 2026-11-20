@@ -50,7 +50,7 @@ TEST(Greeks, PriceModeReproducesTheSimulator) {
 
 TEST(Greeks, PricesMatchAcrossModes) {
     const auto p = run({0.05}, kK, vl::Sens::price, 3000);
-    for (auto mode : {vl::Sens::aad, vl::Sens::forward, vl::Sens::bump}) {
+    for (auto mode : {vl::Sens::aad, vl::Sens::forward, vl::Sens::bump, vl::Sens::preacc}) {
         const auto r = run({0.05}, kK, mode, 3000);
         for (std::size_t j = 0; j < kK.size(); ++j)
             EXPECT_NEAR(r.price[j], p.price[j], 1e-11 * p.price[j]);
@@ -65,6 +65,18 @@ TEST(Greeks, AdjointEqualsForwardMode) {
     for (std::size_t i = 0; i < a.grad.size(); ++i) {
         EXPECT_NEAR(a.grad[i], f.grad[i], 1e-11 * (1.0 + std::fabs(a.grad[i])));
         EXPECT_NEAR(a.grad_se[i], f.grad_se[i], 1e-9 * (1.0 + a.grad_se[i]));
+    }
+}
+
+TEST(Greeks, PreaccumulatedStepsMatchTheFullTape) {
+    const std::vector<double> theta{0.03, 0.05, 0.04, 0.06, 0.05, 0.02, 0.07, 0.04, 0.05, 0.03};
+    const auto a = run(theta, kK, vl::Sens::aad, 4000, 40);
+    const auto p = run(theta, kK, vl::Sens::preacc, 4000, 40);
+    for (std::size_t j = 0; j < kK.size(); ++j)
+        EXPECT_NEAR(p.price[j], a.price[j], 1e-12 * (1.0 + a.price[j]));
+    for (std::size_t i = 0; i < a.grad.size(); ++i) {
+        EXPECT_NEAR(p.grad[i], a.grad[i], 1e-11 * (1.0 + std::fabs(a.grad[i])));
+        EXPECT_NEAR(p.grad_se[i], a.grad_se[i], 1e-9 * (1.0 + a.grad_se[i]));
     }
 }
 
@@ -131,6 +143,13 @@ TEST(MixedGreeks, AdjointEqualsForwardMode) {
     const auto f = mixed(vl::Sens::forward, 4000, 0.9);
     for (std::size_t i = 0; i < a.grad.size(); ++i)
         EXPECT_NEAR(a.grad[i], f.grad[i], 1e-11 * (1.0 + std::fabs(a.grad[i])));
+}
+
+TEST(MixedGreeks, PreaccumulatedStepsMatchTheFullTape) {
+    const auto a = mixed(vl::Sens::aad, 4000, 0.9);
+    const auto p = mixed(vl::Sens::preacc, 4000, 0.9);
+    for (std::size_t i = 0; i < a.grad.size(); ++i)
+        EXPECT_NEAR(p.grad[i], a.grad[i], 1e-11 * (1.0 + std::fabs(a.grad[i])));
 }
 
 TEST(MixedGreeks, AdjointMatchesBumpWithoutBranchSwitches) {
