@@ -1,7 +1,9 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <numbers>
 #include <numeric>
 #include <stdexcept>
 #include <vector>
@@ -182,6 +184,106 @@ TEST(MixedGreeks, AgreesWithPlainAndIsTighter) {
             EXPECT_LT(cond.grad_se[c], plain.grad_se[c]) << j << " " << i;
         }
     }
+}
+
+}
+
+namespace {
+
+struct Second {
+    Result r;
+    std::vector<double> h, h_se;
+};
+
+Second second(vl::Sens mode, const std::array<double, 5>& p, const std::vector<double>& theta,
+              const std::vector<double>& K, std::size_t n, unsigned threads = 4) {
+    const std::size_t ng = K.size() * vl::greek_inputs(theta.size());
+    Second s{{std::vector<double>(K.size()), std::vector<double>(K.size()),
+              std::vector<double>(ng), std::vector<double>(ng)},
+             std::vector<double>(ng),
+             std::vector<double>(ng)};
+    vl::heston_qe_greeks({p[1], p[2], p[3], p[4], theta}, p[0], 1.0, opts(32), K,
+                         {mode, true, 1e-6}, 11, threads, n,
+                         {s.r.price, s.r.price_se, s.r.grad, s.r.grad_se, s.h, s.h_se});
+    return s;
+}
+
+const std::array<double, 5> kSoft{100.0, 0.04, 1.5, 0.25, -0.7};
+const std::vector<double> kStrikes{80.0, 100.0, 120.0};
+
+TEST(MixedHessian, GammaMatchesDeltaDifferences) {
+    const auto s = second(vl::Sens::preacc, kSoft, {0.05}, kStrikes, 20000);
+    const double h = 0.01;
+    auto up = kSoft, dn = kSoft;
+    up[0] += h;
+    dn[0] -= h;
+    const auto u = second(vl::Sens::preacc, up, {0.05}, kStrikes, 20000);
+    const auto d = second(vl::Sens::preacc, dn, {0.05}, kStrikes, 20000);
+    for (std::size_t j = 0; j < kStrikes.size(); ++j) {
+        const std::size_t o = j * 6;
+        const double fd = (u.r.grad[o] - d.r.grad[o]) / (2.0 * h);
+        EXPECT_GT(s.h[o], 0.0);
+        EXPECT_NEAR(s.h[o], fd, 1e-6 * (1.0 + std::fabs(fd))) << j;
+    }
+}
+
+TEST(MixedHessian, CrossTermsMatchDeltaDifferences) {
+    const auto s = second(vl::Sens::preacc, kSoft, {0.05}, kStrikes, 20000);
+    for (std::size_t i = 1; i < 6; ++i) {
+        const double h = 1e-6;
+        const auto bumped = [&](double sign) {
+            auto p = kSoft;
+            std::vector<double> theta{0.05};
+            (i < 5 ? p[i] : theta[0]) += sign * h;
+            return second(vl::Sens::preacc, p, theta, kStrikes, 20000);
+        };
+        const auto u = bumped(1.0), d = bumped(-1.0);
+        for (std::size_t j = 0; j < kStrikes.size(); ++j) {
+            const double fd = (u.r.grad[j * 6] - d.r.grad[j * 6]) / (2.0 * h);
+            EXPECT_NEAR(s.h[j * 6 + i], fd, 1e-5 * (1.0 + std::fabs(fd))) << i << " " << j;
+        }
+    }
+}
+
+TEST(MixedHessian, ModesAgree) {
+    const std::vector<double> theta{0.03, 0.05, 0.04, 0.06};
+    const std::array<double, 5> p{100.0, 0.04, 1.5, 0.9, -0.7};
+    const auto t = second(vl::Sens::aad, p, theta, kStrikes, 4000);
+    for (auto mode : {vl::Sens::preacc, vl::Sens::forward}) {
+        const auto s = second(mode, p, theta, kStrikes, 4000);
+        for (std::size_t i = 0; i < t.h.size(); ++i) {
+            EXPECT_NEAR(s.h[i], t.h[i], 1e-11 * (1.0 + std::fabs(t.h[i])));
+            EXPECT_NEAR(s.h_se[i], t.h_se[i], 1e-9 * (1.0 + t.h_se[i]));
+        }
+    }
+}
+
+TEST(MixedHessian, BlackScholesLimit) {
+    const std::array<double, 5> p{100.0, 0.04, 1.5, 1e-3, 0.0};
+    const auto s = second(vl::Sens::preacc, p, {0.04}, {100.0}, 20000);
+    const double phi = std::exp(-0.005) / std::sqrt(2.0 * std::numbers::pi);
+    const double dw_dv0 = -std::expm1(-1.5) / 1.5;
+    EXPECT_NEAR(s.h[0], phi / 20.0, 2e-4 * phi / 20.0);
+    EXPECT_NEAR(s.h[1], phi * 1.25 * dw_dv0, 2e-3 * phi);
+    EXPECT_NEAR(s.h[2], 0.0, 2e-3 * phi);
+    EXPECT_NEAR(s.h[5], phi * 1.25 * (1.0 - dw_dv0), 2e-3 * phi);
+}
+
+TEST(MixedHessian, ForwardHasNoGamma) {
+    const auto s = second(vl::Sens::aad, {100.0, 0.04, 1.5, 0.9, -0.7}, {0.05}, {0.0}, 100000);
+    EXPECT_EQ(s.h[0], 0.0);
+    for (std::size_t i = 1; i < 6; ++i) EXPECT_NEAR(s.h[i], 0.0, 4.0 * s.h_se[i]) << i;
+}
+
+TEST(MixedHessian, NeedsTheMixedEstimator) {
+    std::vector<double> o(6);
+    const vl::GreeksOut out{std::span(o).first(1), std::span(o).first(1), o, o, o, o};
+    for (auto spec : {vl::GreeksSpec{vl::Sens::aad, false}, vl::GreeksSpec{vl::Sens::bump, true},
+                      vl::GreeksSpec{vl::Sens::price, true}})
+        EXPECT_THROW(vl::heston_qe_greeks({0.04, 1.5, 0.9, -0.7, std::span(kStrikes).first(1)},
+                                          100.0, 1.0, opts(32), std::vector<double>{100.0}, spec,
+                                          1, 1, 100, out),
+                     std::invalid_argument);
 }
 
 }

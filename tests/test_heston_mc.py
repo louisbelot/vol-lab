@@ -220,3 +220,23 @@ def test_greeks_reject_uneven_buckets():
     term = HestonTerm(0.04, 1.5, 0.9, -0.7, (0.03, 0.06), (0.3, 1.0))
     with pytest.raises(ValueError, match="evenly"):
         hm.greeks(term, 100.0, 100.0, 1.0)
+
+
+@needs_core
+def test_gamma_and_cross_gammas_match_cos():
+    kw = dict(n_steps=64, n_paths=200_000, seed=8)
+    g = hm.greeks(GREEK_MODEL, 100.0, GREEK_K, 1.0, mixed=True, second=True, **kw)
+    e = 0.05
+    ref = cos_greeks(GREEK_MODEL, 100 + e, GREEK_K, 1.0) - cos_greeks(
+        GREEK_MODEL, 100 - e, GREEK_K, 1.0
+    )
+    ref /= 2 * e
+    assert np.all(g.hess_F[:, 0] > 0)
+    assert np.all(np.abs(g.hess_F - ref) < 4 * g.hess_F_se + 2e-3 * np.abs(ref))
+
+
+@needs_core
+def test_second_order_needs_the_mixed_estimator():
+    with pytest.raises(ValueError, match="mixed"):
+        hm.greeks(GREEK_MODEL, 100.0, 100.0, 1.0, n_paths=1000, second=True)
+    assert hm.greeks(GREEK_MODEL, 100.0, 100.0, 1.0, n_paths=1000).hess_F is None

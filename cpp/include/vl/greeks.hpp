@@ -22,7 +22,7 @@ struct GreeksSpec {
 };
 
 struct GreeksOut {
-    std::span<double> price, price_se, grad, grad_se;
+    std::span<double> price, price_se, grad, grad_se, hess_F = {}, hess_F_se = {};
 };
 
 constexpr std::size_t greek_inputs(std::size_t n_theta) noexcept { return 5 + n_theta; }

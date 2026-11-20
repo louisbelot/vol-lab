@@ -101,7 +101,7 @@ private:
 };
 
 struct Payoff {
-    double c, da, db, dF;
+    double c, da, db, dF, dFF = 0.0, dFa = 0.0, dFb = 0.0;
 };
 
 constexpr double kInvSqrt2 = 1.0 / std::numbers::sqrt2;
@@ -112,18 +112,24 @@ double ndtr(double x) { return 0.5 * std::erfc(-x * kInvSqrt2); }
 Payoff call(double F, double a, double b, double K, bool mixed) {
     if (!mixed) return a > K ? Payoff{a - K, 1.0, 0.0, 0.0} : Payoff{0.0, 0.0, 0.0, 0.0};
     const double G = F * std::exp(a + 0.5 * b);
-    double c = std::max(G - K, 0.0), cg = G > K ? 1.0 : 0.0, cw = 0.0;
-    if (K <= 0.0) {
-        c = G - K;
-        cg = 1.0;
-    } else if (b > 0.0) {
-        const double sd = std::sqrt(b);
-        const double d1 = (std::log(G / K) + 0.5 * b) / sd, d2 = d1 - sd;
-        cg = ndtr(d1);
-        c = G * cg - K * ndtr(d2);
-        cw = K * kInvSqrt2Pi * std::exp(-0.5 * d2 * d2) / (2.0 * sd);
+    if (K <= 0.0) return {G - K, G, 0.5 * G, G / F, 0.0, G / F, 0.5 * G / F};
+    if (!(b > 0.0)) {
+        const double in = G > K ? 1.0 : 0.0;
+        return {std::max(G - K, 0.0), in * G, 0.5 * in * G, in * G / F, 0.0, in * G / F,
+                0.5 * in * G / F};
     }
-    return {c, cg * G, 0.5 * cg * G + cw, cg * G / F};
+    const double sd = std::sqrt(b);
+    const double d1 = (std::log(G / K) + 0.5 * b) / sd, d2 = d1 - sd;
+    const double n1 = ndtr(d1), phi1 = kInvSqrt2Pi * std::exp(-0.5 * d1 * d1);
+    const double cw = K * kInvSqrt2Pi * std::exp(-0.5 * d2 * d2) / (2.0 * sd);
+    const double dD = n1 + phi1 / sd;
+    return {G * n1 - K * ndtr(d2),
+            n1 * G,
+            0.5 * n1 * G + cw,
+            n1 * G / F,
+            G * phi1 / (F * F * sd),
+            G * dD / F,
+            (0.5 * G * dD - G * phi1 * d2 / (2.0 * b)) / F};
 }
 
 void check(std::span<const double> p) {
@@ -135,15 +141,20 @@ void check(std::span<const double> p) {
 
 class Sums {
 public:
-    Sums(std::span<double> s, std::size_t n_in) : s_(s), w_(2 + 2 * n_in) {}
+    Sums(std::span<double> s, std::size_t width) : s_(s), w_(width) {}
 
-    void add(std::size_t j, double c, std::span<const double> g) {
+    void add(std::size_t j, double c, std::span<const double> g, std::span<const double> h) {
         double* a = s_.data() + j * w_;
         a[0] += c;
         a[1] += c * c;
-        for (std::size_t i = 0; i < g.size(); ++i) {
-            a[2 + 2 * i] += g[i];
-            a[3 + 2 * i] += g[i] * g[i];
+        a += 2;
+        for (double x : g) {
+            *a++ += x;
+            *a++ += x * x;
+        }
+        for (double x : h) {
+            *a++ += x;
+            *a++ += x * x;
         }
     }
 
@@ -167,6 +178,11 @@ void heston_qe_greeks(const HestonTerm& h, double F, double T, const QEOptions& 
     if (out.price.size() != n_k || out.price_se.size() != n_k || out.grad.size() != n_k * n_in ||
         out.grad_se.size() != n_k * n_in)
         throw std::invalid_argument("output spans do not match the strikes and inputs");
+    const bool second = !out.hess_F.empty();
+    if (second && (out.hess_F.size() != n_k * n_in || out.hess_F_se.size() != n_k * n_in))
+        throw std::invalid_argument("hessian spans do not match the strikes and inputs");
+    if (second && (!spec.mixed || spec.mode == Sens::price || spec.mode == Sens::bump))
+        throw std::invalid_argument("the F row of the hessian needs the mixed estimator and AD");
 
     std::vector<double> p{F, h.v0, h.kappa, h.xi, h.rho};
     p.insert(p.end(), h.theta.begin(), h.theta.end());
@@ -188,15 +204,15 @@ void heston_qe_greeks(const HestonTerm& h, double F, double T, const QEOptions& 
 
     const bool mixed = spec.mixed;
     const std::size_t steps = static_cast<std::size_t>(opt.n_steps);
-    const std::size_t w = (2 + 2 * n_in) * n_k;
+    const std::size_t stride = 2 + 2 * n_in * (second ? 2 : 1), w = stride * n_k;
     const std::size_t blocks = (n_paths + kBlock - 1) / kBlock;
     std::vector<double> sums(blocks * w, 0.0);
     std::atomic<bool> ok{true};
     const Ziggurat& normal = ziggurat();
 
     for_blocks(n_paths, seed, threads, [&](Xoshiro256& g, std::size_t begin, std::size_t end) {
-        Sums acc{std::span<double>(sums).subspan(begin / kBlock * w, w), n_in};
-        std::vector<double> u(steps), z(steps), da(n_in), db(n_in), gk(n_in);
+        Sums acc{std::span<double>(sums).subspan(begin / kBlock * w, w), stride};
+        std::vector<double> u(steps), z(steps), da(n_in), db(n_in), gk(n_in), hk(n_in);
         const auto draw = [&] {
             for (std::size_t k = 0; k < steps; ++k) {
                 u[k] = g.uniform();
@@ -206,9 +222,14 @@ void heston_qe_greeks(const HestonTerm& h, double F, double T, const QEOptions& 
         const auto chain = [&](double a, double b, bool with_grad) {
             for (std::size_t j = 0; j < n_k; ++j) {
                 const Payoff c = call(F, a, b, K[j], mixed);
-                for (std::size_t i = 0; i < n_in; ++i) gk[i] = c.da * da[i] + c.db * db[i];
+                for (std::size_t i = 0; i < n_in; ++i) {
+                    gk[i] = c.da * da[i] + c.db * db[i];
+                    hk[i] = c.dFa * da[i] + c.dFb * db[i];
+                }
                 gk[0] += c.dF;
-                acc.add(j, c.c, std::span<const double>(gk).first(with_grad ? n_in : 0));
+                hk[0] += c.dFF;
+                acc.add(j, c.c, std::span<const double>(gk).first(with_grad ? n_in : 0),
+                        std::span<const double>(hk).first(second ? n_in : 0));
             }
         };
         const auto fail = [&] { ok.store(false, std::memory_order_relaxed); };
@@ -303,7 +324,7 @@ void heston_qe_greeks(const HestonTerm& h, double F, double T, const QEOptions& 
                         const double cd = call(bumped[dn][0], sa[dn], sb[dn], K[j], mixed).c;
                         gk[k] = (cu - cd) / (2.0 * dh[k]);
                     }
-                    acc.add(j, call(F, a, b, K[j], mixed).c, gk);
+                    acc.add(j, call(F, a, b, K[j], mixed).c, gk, {});
                 }
             }
             break;
@@ -324,11 +345,14 @@ void heston_qe_greeks(const HestonTerm& h, double F, double T, const QEOptions& 
         mean = s / N;
         se = std::sqrt(std::max(s2 / N - mean * mean, 0.0) / (N - 1.0));
     };
-    const std::size_t stride = 2 + 2 * n_in;
     for (std::size_t j = 0; j < n_k; ++j) {
-        moments(j * stride, out.price[j], out.price_se[j]);
-        for (std::size_t i = 0; i < n_in; ++i)
-            moments(j * stride + 2 + 2 * i, out.grad[j * n_in + i], out.grad_se[j * n_in + i]);
+        const std::size_t at = j * stride;
+        moments(at, out.price[j], out.price_se[j]);
+        for (std::size_t i = 0; i < n_in; ++i) {
+            const std::size_t o = j * n_in + i;
+            moments(at + 2 + 2 * i, out.grad[o], out.grad_se[o]);
+            if (second) moments(at + 2 + 2 * (n_in + i), out.hess_F[o], out.hess_F_se[o]);
+        }
     }
 }
 

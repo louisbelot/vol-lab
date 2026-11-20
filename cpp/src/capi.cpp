@@ -40,7 +40,7 @@ std::size_t count(int64_t n) {
 
 extern "C" {
 
-int vl_abi_version(void) { return 4; }
+int vl_abi_version(void) { return 5; }
 
 const char* vl_last_error(void) { return last_error.c_str(); }
 
@@ -65,17 +65,19 @@ int vl_heston_qe_greeks(double F, double v0, double kappa, double xi, double rho
                         const double* theta, int n_theta, double T, int n_steps, int martingale,
                         double psi_c, const double* K, int64_t n_k, int mode, int mixed,
                         double bump, uint64_t seed, int threads, int64_t n_paths,
-                        double* price, double* price_se, double* grad, double* grad_se) {
+                        double* price, double* price_se, double* grad, double* grad_se,
+                        double* hess_F, double* hess_F_se) {
     return guarded([&] {
         if (n_theta < 1 || mode < 0 || mode > 4) throw std::invalid_argument("bad theta or mode");
         const auto m = static_cast<std::size_t>(n_theta), nk = count(n_k);
-        const auto ng = nk * vl::greek_inputs(m);
+        const auto ng = nk * vl::greek_inputs(m), nh = hess_F && hess_F_se ? ng : 0;
         const vl::QEOptions opt{n_steps, martingale != 0, psi_c, false};
         const vl::GreeksSpec spec{static_cast<vl::Sens>(mode), mixed != 0, bump};
         vl::heston_qe_greeks({v0, kappa, xi, rho, std::span(theta, m)}, F, T, opt,
                              std::span(K, nk), spec, seed, threads_arg(threads), count(n_paths),
                              {std::span(price, nk), std::span(price_se, nk), std::span(grad, ng),
-                              std::span(grad_se, ng)});
+                              std::span(grad_se, ng), std::span(hess_F, nh),
+                              std::span(hess_F_se, nh)});
     });
 }
 
