@@ -2231,3 +2231,91 @@ Notes:
 Next: rate vol from something that actually prices it (SOFR caps or swaptions if a free
 source exists, otherwise the Treasury curve's own history), H2-HW inside the joint fit with
 rho_xr free once eta is pinned, and the Heston-CIR Riccati system in the C++ core.
+
+## 2026-11-20: A faster tape, and second-order Greeks for the QE simulator
+
+Built:
+
+- `aad.hpp` rewritten around expression templates. `Binary<Op, L, R>` and `Unary<Op, E>`
+  hold their operands (a `Number` by reference, sub-expressions by value) and their value;
+  assignment to a `Number` walks the tree once and writes a single node. The tape stores
+  nodes as offsets into flat arrays of parent indices and partials, so a node has any
+  number of edges, and constant leaves write none. `backward<N>` sweeps N outputs in one
+  pass with an array of N adjoints per node.
+- `aad::Local<N>`: an expression leaf that carries a value and its precomputed partials
+  against N tape variables. It is how a preaccumulated Jacobian goes back on the tape.
+- `StepPath` in `greeks.cpp` (`method="preacc"`, now the default in `heston_mc.greeks`): each
+  QE step runs in forward mode with five tangents (v, theta, kappa, xi, rho) and lands on the
+  tape as one node per output. kappa, xi and rho are seeded once per path in the step
+  constants, v and theta at every step.
+- The F row of the Hessian for the mixed estimator, in every AD mode: the payoff code now
+  returns c_a, c_b, c_aa, c_ab, c_bb and c_FF of BS(F e^(a + b/2), K, b), and since a and b
+  do not depend on F, the row only needs the gradient of a and b.
+- `fwd::Dual<N, T>` templated on its scalar, and `Dual<1, aad::Number>` for any other
+  Hessian row: the tangent along the chosen input is recorded on the tape, and one sweep
+  with four lanes (a, b, a', b') gives the gradient and the row together. `GreeksSpec.row`,
+  `GreeksOut.hess`, C ABI version 6, `heston_mc.greeks(..., second="v0")`.
+- `[[gnu::flatten]]` on both path functions, after the dual change cost the tape 15%.
+- `examples/aad_greeks.py` prints the F row against COS, the v0 row at three xi and three
+  path counts, and the new cost table; `docs/aad_greeks.png` redrawn.
+
+Checks:
+
+- Tape: one statement is one node with the right edge count; constant leaves are dropped;
+  two lanes equal two single sweeps exactly; a `Local` Jacobian chains like the full
+  expression to 1e-14; a dual over the tape gives the analytic Hessian row of
+  exp(xy) + x^2 / y to 1e-12.
+- Preaccumulated gradients equal the full tape to 1e-11 on ten theta buckets, pathwise and
+  mixed.
+- Hessian rows: gamma against differences of the AD delta in F to 1e-6; every F-row entry and
+  every row in v0, kappa, xi, rho and theta against differences of the AD gradient on common
+  random numbers to 1e-5 (xi = 0.25, no branch switches); tape, preaccumulated and forward
+  F rows agree to 1e-11; rows symmetric to 1e-9 over seven inputs; Black-Scholes limit
+  (xi = 0.001) gives gamma, vanna, the theta cross term and volga in v0 in closed form to
+  0.02 to 0.3%; with K = 0 the F row is zero within 4 standard errors and gamma exactly 0.
+- Python: the F row on three strikes, and the rho row (xi = 0.9) and v0 row (xi = 0.3)
+  against nested differences of COS, within 4 standard errors at 200,000 paths.
+- 82 C++ tests (17 new), the full Python suite, ruff clean.
+
+Results:
+
+- Cost relative to pricing, 20,000 paths of 64 steps, single thread. Before today: tape 7.2
+  to 7.4, mixed 9.3 to 9.6. Expression templates and the two-lane sweep: 4.8 and 5.2.
+  Preaccumulation: 3.6 and 4.5. After `flatten`: 4.7 and 5.3 for the tape, 2.6 and 3.3
+  preaccumulated, flat out to 69 inputs, where bumps cost 103.
+- A QE step records 43 nodes on the old tape, 14 nodes and 42 edges with expression
+  templates, 2 nodes and 11 edges preaccumulated.
+- ATM gamma 0.02846 against 0.02846 from COS at a million paths; the cross-gammas all within
+  1.3 standard errors.
+- d2P/dv0^2 converges on COS at xi = 0.3 (-299.07 against -299.10 at 3.2 million paths),
+  converges to the wrong value at xi = 0.5 (-192.5 against -249.4, se 0.74) and has an
+  error that grows with the path count at xi = 0.9.
+
+Notes:
+
+- The first preaccumulated run gave gradients off by three orders of magnitude. The tape
+  mark was taken before the path object was built, and the path records the QE step
+  constants in its constructor, so every rewind erased them and later nodes reused their
+  indices. The mark now comes after construction.
+- Gamma and vanna were planned as forward-over-reverse. They turned out not to need it:
+  F enters the mixed payoff only through G = F e^(a + b/2), so the F row is first-order
+  information. Reverse over forward is only needed for rows in the model inputs.
+- The v0 row's bias at xi = 0.5 is the QE map's kink at the atom: v' = 0 for u <= p and
+  log((1 - p)/(1 - u)) / beta above, continuous with a jump in slope, so its true second
+  derivative has a Dirac part that pathwise AD drops. The rho row is safe because rho never
+  enters the variance path. Differences of the AD gradient on common random numbers do see
+  the kink (a path that crosses it moves the gradient by a finite amount), which is the
+  obvious next comparison.
+- Templating `Dual` on its scalar and dropping `noexcept` made the tape 10% slower without
+  touching the tape code, and instantiating the dual over the tape in the same file took
+  another 5%. Both were inlining: GCC stopped inlining the expression templates into the
+  path loop once the translation unit grew. Restoring `noexcept` and adding `flatten` fixed
+  it, and forward mode got 1.8x faster at six inputs as a side effect.
+- The Hessian row by reverse over forward costs 36 mixed pricings at 9 inputs, because each
+  dual operation converts to `Number` and records its own node. An expression-template
+  aware dual, or preaccumulating the step's second-order Jacobian, would cut that.
+
+Next: the kink in the QE second derivative (a likelihood-ratio term at the atom, or
+differences of the AD gradient compared against the row on the same paths), the dual over
+the tape fused with the expression templates so a Hessian row costs a few pricings, and
+the same preaccumulation for the rough Bergomi engine.
