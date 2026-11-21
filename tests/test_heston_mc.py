@@ -255,7 +255,21 @@ def cos_hessian_row(term, F, K, T, name, e=1e-3):
 @needs_core
 def test_hessian_rows_match_cos():
     kw = dict(n_steps=64, n_paths=200_000, mixed=True, method="aad", seed=9)
-    for model, name in ((GREEK_MODEL, "rho"), (replace(GREEK_MODEL, xi=0.3), "v0")):
+    cases = (
+        (GREEK_MODEL, "rho"),
+        (replace(GREEK_MODEL, xi=0.3), "v0"),
+        (replace(GREEK_MODEL, xi=0.5), "v0"),
+    )
+    for model, name in cases:
         g = hm.greeks(model, 100.0, GREEK_K, 1.0, second=name, **kw)
         ref = cos_hessian_row(model, 100.0, GREEK_K, 1.0, name)
         assert np.all(np.abs(g.hess - ref) < 4 * g.hess_se + 2e-3 * np.abs(ref)), name
+
+
+@needs_core
+def test_kink_term_fixes_the_v0_row():
+    model = replace(GREEK_MODEL, xi=0.5)
+    kw = dict(n_steps=64, n_paths=200_000, mixed=True, method="aad", seed=9, second="v0")
+    ref = cos_hessian_row(model, 100.0, GREEK_K, 1.0, "v0")[:, 1]
+    plain = hm.greeks(model, 100.0, GREEK_K, 1.0, kink=False, **kw)
+    assert np.abs(plain.hess[1, 1] - ref[1]) > 8 * plain.hess_se[1, 1]

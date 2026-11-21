@@ -10,6 +10,7 @@
 
 #include "vl/greeks.hpp"
 #include "vl/mc.hpp"
+#include "vl/qe.hpp"
 
 namespace {
 
@@ -196,14 +197,15 @@ struct Second {
 };
 
 Second second(vl::Sens mode, const std::array<double, 5>& p, const std::vector<double>& theta,
-              const std::vector<double>& K, std::size_t n, std::size_t row = 0) {
+              const std::vector<double>& K, std::size_t n, std::size_t row = 0,
+              bool kink = false, int n_steps = 32, double T = 1.0) {
     const std::size_t ng = K.size() * vl::greek_inputs(theta.size());
     Second s{{std::vector<double>(K.size()), std::vector<double>(K.size()),
               std::vector<double>(ng), std::vector<double>(ng)},
              std::vector<double>(ng),
              std::vector<double>(ng)};
-    vl::heston_qe_greeks({p[1], p[2], p[3], p[4], theta}, p[0], 1.0, opts(32), K,
-                         {mode, true, 1e-6, row}, 11, 4, n,
+    vl::heston_qe_greeks({p[1], p[2], p[3], p[4], theta}, p[0], T, opts(n_steps), K,
+                         {mode, true, 1e-6, row, kink}, 11, 4, n,
                          {s.r.price, s.r.price_se, s.r.grad, s.r.grad_se, s.h, s.h_se});
     return s;
 }
@@ -313,15 +315,17 @@ TEST(MixedHessian, RowsMatchGradientDifferences) {
 TEST(MixedHessian, RowsAreSymmetric) {
     const std::array<double, 5> p{100.0, 0.04, 1.5, 0.9, -0.7};
     const std::vector<double> theta{0.03, 0.06};
-    std::vector<Second> rows;
-    for (std::size_t q = 0; q < 7; ++q)
-        rows.push_back(second(vl::Sens::aad, p, theta, kStrikes, 4000, q));
-    for (std::size_t j = 0; j < kStrikes.size(); ++j)
+    for (bool kink : {false, true}) {
+        std::vector<Second> rows;
         for (std::size_t q = 0; q < 7; ++q)
-            for (std::size_t i = 0; i < q; ++i) {
-                const double a = rows[q].h[j * 7 + i], b = rows[i].h[j * 7 + q];
-                EXPECT_NEAR(a, b, 1e-9 * (1.0 + std::fabs(a))) << j << " " << q << " " << i;
-            }
+            rows.push_back(second(vl::Sens::aad, p, theta, kStrikes, 4000, q, kink));
+        for (std::size_t j = 0; j < kStrikes.size(); ++j)
+            for (std::size_t q = 0; q < 7; ++q)
+                for (std::size_t i = 0; i < q; ++i) {
+                    const double a = rows[q].h[j * 7 + i], b = rows[i].h[j * 7 + q];
+                    EXPECT_NEAR(a, b, 1e-9 * (1.0 + std::fabs(a))) << kink << j << q << i;
+                }
+    }
 }
 
 TEST(MixedHessian, BlackScholesVolga) {
@@ -338,6 +342,92 @@ TEST(MixedHessian, BlackScholesVolga) {
 TEST(MixedHessian, RejectsBadRows) {
     EXPECT_THROW(second(vl::Sens::aad, kSoft, {0.05}, kStrikes, 100, 6), std::invalid_argument);
     EXPECT_THROW(second(vl::Sens::preacc, kSoft, {0.05}, kStrikes, 100, 1), std::invalid_argument);
+}
+
+double mixed_call(double F, double a, double b, double K) {
+    const double G = F * std::exp(a + 0.5 * b), sd = std::sqrt(b);
+    const double d1 = (std::log(G / K) + 0.5 * b) / sd;
+    const auto N = [](double x) { return 0.5 * std::erfc(-x / std::numbers::sqrt2); };
+    return G * N(d1) - K * N(d1 - sd);
+}
+
+template <class F>
+double simpson(F&& f, double lo, double hi, int n) {
+    const double h = (hi - lo) / n;
+    double s = f(lo) + f(hi);
+    for (int i = 1; i < n; ++i) s += (i % 2 ? 4.0 : 2.0) * f(lo + i * h);
+    return s * h / 3.0;
+}
+
+double one_step(const std::array<double, 6>& q, double K, double T) {
+    const auto [F, v0, kappa, xi, rho, theta] = q;
+    const vl::QEStep<double> step(kappa, xi, rho, T, 1.5, true);
+    const auto l = step.law(v0, theta);
+    const auto at = [&](double vn) {
+        double v = v0, dx = 0.0, w = 0.0;
+        step.pinned(v, theta, vn, dx, w);
+        return mixed_call(F, dx, w, K);
+    };
+    if (l.quadratic) {
+        const double c = std::sqrt(l.b2);
+        return simpson(
+            [&](double z) {
+                const double y = c + z;
+                return at(l.a * y * y) * std::exp(-0.5 * z * z) / std::sqrt(2.0 * std::numbers::pi);
+            },
+            -10.0, 10.0, 40000);
+    }
+    const double tail = simpson([&](double s) { return at(s / l.beta) * std::exp(-s); }, 0.0, 60.0,
+                                40000);
+    return l.p * at(0.0) + (1.0 - l.p) * tail;
+}
+
+double one_step_cross(std::array<double, 6> q, std::size_t i, std::size_t j, double K, double T) {
+    const double hi = 1e-4 * std::max(std::fabs(q[i]), 1.0);
+    const double hj = 1e-4 * std::max(std::fabs(q[j]), 1.0);
+    const auto f = [&](double si, double sj) {
+        auto r = q;
+        r[i] += si * hi;
+        r[j] += sj * hj;
+        return one_step(r, K, T);
+    };
+    return (f(1, 1) - f(1, -1) - f(-1, 1) + f(-1, -1)) / (4.0 * hi * hj);
+}
+
+TEST(KinkTerm, OneStepRowMatchesQuadrature) {
+    const std::array<double, 5> p{100.0, 0.02, 1.5, 0.9, -0.7};
+    const std::array<double, 6> q{100.0, 0.02, 1.5, 0.9, -0.7, 0.04};
+    const std::vector<double> K{90.0, 100.0, 110.0};
+    const double T = 0.25;
+    const auto with = second(vl::Sens::aad, p, {0.04}, K, 400000, 1, true, 1, T);
+    const auto without = second(vl::Sens::aad, p, {0.04}, K, 400000, 1, false, 1, T);
+    for (std::size_t j = 0; j < K.size(); ++j) {
+        for (std::size_t i = 0; i < 6; ++i) {
+            const double ref = one_step_cross(q, 1, i, K[j], T), se = with.h_se[j * 6 + i];
+            EXPECT_NEAR(with.h[j * 6 + i], ref, 4.0 * se + 1e-4 * std::fabs(ref)) << j << i;
+        }
+        const double ref = one_step_cross(q, 1, 1, K[j], T);
+        EXPECT_GT(std::fabs(without.h[j * 6 + 1] - ref), 20.0 * without.h_se[j * 6 + 1]) << j;
+    }
+}
+
+TEST(KinkTerm, VanishesWithoutTheExponentialBranch) {
+    const std::array<double, 5> p{100.0, 0.04, 1.5, 0.1, -0.7};
+    for (std::size_t row = 1; row < 6; ++row) {
+        const auto a = second(vl::Sens::aad, p, {0.04}, kStrikes, 4000, row, false);
+        const auto b = second(vl::Sens::aad, p, {0.04}, kStrikes, 4000, row, true);
+        EXPECT_EQ(a.h, b.h) << row;
+        EXPECT_EQ(a.h_se, b.h_se) << row;
+    }
+}
+
+TEST(KinkTerm, LeavesPricesAndGradientsAlone) {
+    const std::array<double, 5> p{100.0, 0.04, 1.5, 0.9, -0.7};
+    const auto a = second(vl::Sens::aad, p, {0.03, 0.06}, kStrikes, 4000, 2, false);
+    const auto b = second(vl::Sens::aad, p, {0.03, 0.06}, kStrikes, 4000, 2, true);
+    EXPECT_EQ(a.r.price, b.r.price);
+    EXPECT_EQ(a.r.grad, b.r.grad);
+    EXPECT_NE(a.h, b.h);
 }
 
 }
