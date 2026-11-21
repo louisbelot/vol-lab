@@ -4,6 +4,7 @@
 #include <array>
 #include <atomic>
 #include <cmath>
+#include <cstdint>
 #include <numbers>
 #include <span>
 #include <stdexcept>
@@ -14,6 +15,7 @@
 #include "vl/dual.hpp"
 #include "vl/paths.hpp"
 #include "vl/qe.hpp"
+#include "vl/rng.hpp"
 #include "vl/ziggurat.hpp"
 
 namespace vl {
@@ -21,6 +23,14 @@ namespace {
 
 constexpr std::size_t kLanes = 8;
 using Lane = fwd::Dual<kLanes>;
+
+template <class R>
+struct Probe {
+    std::size_t k;
+    bool hit = false;
+    R p{}, m{};
+    double v = 0.0, x = 0.0, b = 0.0;
+};
 
 template <class R>
 class Path {
@@ -32,13 +42,18 @@ public:
           mixed_(mixed) {}
 
     [[gnu::flatten]] bool operator()(std::span<const double> u, std::span<const double> z, R& a,
-                                     R& b) const {
+                                     R& b, Probe<R>* probe = nullptr) const {
         R x = 0.0, v = p_[1];
         if (mixed_) {
             R dx = 0.0, w = 0.0;
             b = 0.0;
             for (std::size_t k = 0; k < u.size(); ++k) {
-                if (!step_.variance(v, p_[5 + k / per_], u[k], dx, w)) return false;
+                const R& th = p_[5 + k / per_];
+                if (probe && probe->k == k) {
+                    const auto l = step_.law(v, th);
+                    *probe = {k, !l.quadratic, l.p, l.m, value(v), value(x), value(b)};
+                }
+                if (!step_.variance(v, th, u[k], dx, w)) return false;
                 x += dx;
                 b += w;
             }
@@ -61,6 +76,33 @@ private:
 
 using Jet = fwd::Dual<5>;
 using Tangent = fwd::Dual<1, aad::Number>;
+using D1 = fwd::Dual<1>;
+
+class Tail {
+public:
+    Tail(std::span<const double> p, double T, const QEOptions& opt)
+        : theta_(p.begin() + 5, p.end()),
+          step_(p[2], p[3], p[4], T / opt.n_steps, opt.psi_c, opt.martingale),
+          per_(static_cast<std::size_t>(opt.n_steps) / theta_.size()) {}
+
+    bool operator()(std::span<const double> u, const Probe<Tangent>& at, D1& a, D1& b) const {
+        D1 v = at.v, dx, w;
+        if (!step_.pinned(v, theta_[at.k / per_], D1::seed(0.0, 0), dx, w)) return false;
+        a = at.x + dx;
+        b = at.b + w;
+        for (std::size_t k = at.k + 1; k < u.size(); ++k) {
+            if (!step_.variance(v, theta_[k / per_], u[k], dx, w)) return false;
+            a += dx;
+            b += w;
+        }
+        return true;
+    }
+
+private:
+    std::vector<D1> theta_;
+    QEStep<D1> step_;
+    std::size_t per_;
+};
 
 class StepPath {
 public:
@@ -219,7 +261,12 @@ void heston_qe_greeks(const HestonTerm& h, double F, double T, const QEOptions& 
     for_blocks(n_paths, seed, threads, [&](Xoshiro256& g, std::size_t begin, std::size_t end) {
         Sums acc{std::span<double>(sums).subspan(begin / kBlock * w, w), stride};
         std::vector<double> u(steps), z(steps), da(n_in), db(n_in), gk(n_in), hk(n_in);
-        std::vector<double> dda(n_in), ddb(n_in);
+        std::vector<double> dda(n_in), ddb(n_in), dp(n_in);
+        struct {
+            bool hit = false;
+            double w = 0.0;
+            D1 a, b;
+        } atom;
         const auto draw = [&] {
             for (std::size_t k = 0; k < steps; ++k) {
                 u[k] = g.uniform();
@@ -242,6 +289,11 @@ void heston_qe_greeks(const HestonTerm& h, double F, double T, const QEOptions& 
                         hk[0] += c.cFF;
                     } else {
                         hk[0] += (c.caa * aq + c.cab * bq) / F;
+                    }
+                    if (atom.hit) {
+                        const Payoff t = call(F, atom.a.v, atom.b.v, K[j], mixed);
+                        const double lam = atom.w * (t.ca * atom.a.d[0] + t.cb * atom.b.d[0]);
+                        for (std::size_t i = 0; i < n_in; ++i) hk[i] += lam * dp[i];
                     }
                 }
                 acc.add(j, c.c, std::span<const double>(gk).first(with_grad ? n_in : 0),
@@ -299,19 +351,41 @@ void heston_qe_greeks(const HestonTerm& h, double F, double T, const QEOptions& 
                 for (std::size_t k = 0; k < n_in; ++k)
                     tin.push_back(k == row ? Tangent::seed(in[k], 0) : Tangent(in[k]));
                 const Path<Tangent> path(tin, T, opt, true);
+                const Tail tail(p, T, opt);
                 const std::size_t mark = tape.size();
                 std::vector<std::array<double, 4>> adj4;
+                std::vector<std::array<double, 5>> adj5;
+                const auto pick = [&](std::size_t i) {
+                    std::uint64_t s = seed ^ (0xd1b54a32d192ed03ULL * (i + 1));
+                    return static_cast<std::size_t>(splitmix64(s) % steps);
+                };
                 for (std::size_t i = begin; i < end; ++i) {
                     draw();
                     tape.rewind(mark);
                     Tangent a, b;
-                    if (!path(u, z, a, b)) return false;
-                    tape.backward<4>({a.v.index(), b.v.index(), a.d[0].index(), b.d[0].index()},
-                                     adj4);
-                    pull(adj4, 0, da);
-                    pull(adj4, 1, db);
-                    pull(adj4, 2, dda);
-                    pull(adj4, 3, ddb);
+                    Probe<Tangent> at{pick(i)};
+                    if (!path(u, z, a, b, spec.kink ? &at : nullptr)) return false;
+                    const std::array<std::uint32_t, 4> out{a.v.index(), b.v.index(),
+                                                           a.d[0].index(), b.d[0].index()};
+                    atom.hit = spec.kink && at.hit;
+                    if (atom.hit) {
+                        if (!tail(u, at, atom.a, atom.b)) return false;
+                        const double q = 1.0 - at.p.v.value();
+                        atom.w = static_cast<double>(steps) * at.m.v.value() / (q * q) *
+                                 at.p.d[0].value();
+                        tape.backward<5>({out[0], out[1], out[2], out[3], at.p.v.index()}, adj5);
+                        pull(adj5, 0, da);
+                        pull(adj5, 1, db);
+                        pull(adj5, 2, dda);
+                        pull(adj5, 3, ddb);
+                        pull(adj5, 4, dp);
+                    } else {
+                        tape.backward<4>(out, adj4);
+                        pull(adj4, 0, da);
+                        pull(adj4, 1, db);
+                        pull(adj4, 2, dda);
+                        pull(adj4, 3, ddb);
+                    }
                     chain(a.v.value(), b.v.value(), true);
                 }
                 return true;

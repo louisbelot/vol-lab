@@ -20,6 +20,7 @@ struct GreeksSpec {
     bool mixed = false;
     double bump = 1e-4;
     std::size_t row = 0;
+    bool kink = false;
 };
 
 struct GreeksOut {

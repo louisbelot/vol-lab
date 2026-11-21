@@ -196,6 +196,7 @@ def greeks(
     seed: Seed = None,
     threads: int = 0,
     second: str | None = None,
+    kink: bool = True,
 ) -> Greeks:
     theta = np.atleast_1d(np.asarray(h.theta, dtype=float))
     m = theta.size
@@ -210,6 +211,7 @@ def greeks(
     row = None if second is None else names.index(second)
     K = np.atleast_1d(K)
     price, price_se, grad, grad_se, *hess = core.heston_qe_greeks(
-        params, theta, T, K, n_steps, n_paths, method, threads=threads, row=row, **opts
+        params, theta, T, K, n_steps, n_paths, method, threads=threads, row=row, kink=kink, **opts
     )
     return Greeks(price, price_se, grad, grad_se, names, *hess)
+
