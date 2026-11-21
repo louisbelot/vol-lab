@@ -31,35 +31,44 @@ public:
         B_ = K1_ + 0.5 * K3_;
     }
 
-    bool variance(R& v, const R& theta, double u, R& dx, R& w) const {
-        const R m = theta + (v - theta) * e_;
-        const R psi = s2_ * (v * e_ + 0.5 * theta * a_) / (m * m);
-        R vn = 0.0, log_mgf = 0.0;
-        if (value(psi) <= psi_c_) {
+    struct Law {
+        bool quadratic = true;
+        R m{}, a{}, b2{}, p{}, beta{};
+    };
+
+    Law law(const R& v, const R& theta) const {
+        Law l;
+        l.m = theta + (v - theta) * e_;
+        const R psi = s2_ * (v * e_ + 0.5 * theta * a_) / (l.m * l.m);
+        l.quadratic = value(psi) <= psi_c_;
+        if (l.quadratic) {
             const R t = 2.0 / psi;
-            const R b2 = t - 1.0 + sqrt(t * (t - 1.0));
-            const R a = m / (1.0 + b2);
-            const R y = sqrt(b2) + ndtri(u);
-            vn = a * y * y;
-            if (martingale_) {
-                const R q = 1.0 - A2_ * a;
-                if (!(value(q) > 0.0)) return false;
-                log_mgf = A_ * b2 * a / q - 0.5 * log(q);
-            }
+            l.b2 = t - 1.0 + sqrt(t * (t - 1.0));
+            l.a = l.m / (1.0 + l.b2);
         } else {
-            const R p = (psi - 1.0) / (psi + 1.0);
-            const R beta = (1.0 - p) / m;
-            if (u > value(p)) vn = log((1.0 - p) / (1.0 - u)) / beta;
-            if (martingale_) {
-                if (!(value(beta) > value(A_))) return false;
-                log_mgf = log(p + beta * (1.0 - p) / (beta - A_));
-            }
+            l.p = (psi - 1.0) / (psi + 1.0);
+            l.beta = (1.0 - l.p) / l.m;
         }
-        const R K0 = martingale_ ? R(-log_mgf - B_ * v) : R(nrk_ * theta / xi_ * dt_);
-        w = K3_ * (v + vn);
-        dx = K0 + K1_ * v + K2_ * vn;
-        v = vn;
-        return true;
+        return l;
+    }
+
+    R log_density(const R& v, const R& theta, double vn) const {
+        const Law l = law(v, theta);
+        if (l.quadratic) {
+            const R r = sqrt(vn / l.a), c = sqrt(l.b2);
+            return log(1.0 + exp(-2.0 * r * c)) - 0.5 * (r - c) * (r - c) - 0.5 * log(l.a * vn) -
+                   kLogTwoSqrtTwoPi;
+        }
+        if (vn == 0.0) return log(l.p);
+        return log((1.0 - l.p) * l.beta) - l.beta * vn;
+    }
+
+    bool variance(R& v, const R& theta, double u, R& dx, R& w) const {
+        return step(v, theta, u, nullptr, dx, w);
+    }
+
+    bool pinned(R& v, const R& theta, const R& vn, R& dx, R& w) const {
+        return step(v, theta, 0.0, &vn, dx, w);
     }
 
     bool operator()(R& x, R& v, const R& theta, double u, double z) const {
@@ -71,6 +80,40 @@ public:
     }
 
 private:
+    static constexpr double kLogTwoSqrtTwoPi = 1.6120857137646178;
+
+    bool step(R& v, const R& theta, double u, const R* pin, R& dx, R& w) const {
+        const Law l = law(v, theta);
+        R vn = 0.0, log_mgf = 0.0;
+        if (l.quadratic) {
+            if (pin) {
+                vn = *pin;
+            } else {
+                const R y = sqrt(l.b2) + ndtri(u);
+                vn = l.a * y * y;
+            }
+            if (martingale_) {
+                const R q = 1.0 - A2_ * l.a;
+                if (!(value(q) > 0.0)) return false;
+                log_mgf = A_ * l.b2 * l.a / q - 0.5 * log(q);
+            }
+        } else {
+            if (pin)
+                vn = *pin;
+            else if (u > value(l.p))
+                vn = log((1.0 - l.p) / (1.0 - u)) / l.beta;
+            if (martingale_) {
+                if (!(value(l.beta) > value(A_))) return false;
+                log_mgf = log(l.p + l.beta * (1.0 - l.p) / (l.beta - A_));
+            }
+        }
+        const R K0 = martingale_ ? R(-log_mgf - B_ * v) : R(nrk_ * theta / xi_ * dt_);
+        w = K3_ * (v + vn);
+        dx = K0 + K1_ * v + K2_ * vn;
+        v = vn;
+        return true;
+    }
+
     R e_, a_, s2_, nrk_, xi_;
     double dt_, psi_c_;
     bool martingale_;
