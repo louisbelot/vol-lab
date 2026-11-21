@@ -341,7 +341,21 @@ TEST(MixedHessian, BlackScholesVolga) {
 
 TEST(MixedHessian, RejectsBadRows) {
     EXPECT_THROW(second(vl::Sens::aad, kSoft, {0.05}, kStrikes, 100, 6), std::invalid_argument);
-    EXPECT_THROW(second(vl::Sens::preacc, kSoft, {0.05}, kStrikes, 100, 1), std::invalid_argument);
+    EXPECT_THROW(second(vl::Sens::forward, kSoft, {0.05}, kStrikes, 100, 1), std::invalid_argument);
+}
+
+TEST(MixedHessian, PreaccumulatedRowsMatchTheTape) {
+    const std::array<double, 5> p{100.0, 0.04, 1.5, 0.9, -0.7};
+    const std::vector<double> theta{0.03, 0.06};
+    for (bool kink : {false, true})
+        for (std::size_t q = 1; q < 7; ++q) {
+            const auto t = second(vl::Sens::aad, p, theta, kStrikes, 4000, q, kink);
+            const auto s = second(vl::Sens::preacc, p, theta, kStrikes, 4000, q, kink);
+            for (std::size_t i = 0; i < t.h.size(); ++i) {
+                EXPECT_NEAR(s.h[i], t.h[i], 1e-10 * (1.0 + std::fabs(t.h[i]))) << kink << q << i;
+                EXPECT_NEAR(s.r.grad[i], t.r.grad[i], 1e-11 * (1.0 + std::fabs(t.r.grad[i])));
+            }
+        }
 }
 
 double mixed_call(double F, double a, double b, double K) {

@@ -144,6 +144,72 @@ private:
     bool mixed_;
 };
 
+using Jet2 = fwd::Dual<1, Jet>;
+
+class StepRow {
+public:
+    StepRow(std::vector<aad::Number> p, std::size_t row, double T, const QEOptions& opt)
+        : p_(std::move(p)),
+          row_(row),
+          step_(lift(2), lift(3), lift(4), T / opt.n_steps, opt.psi_c, opt.martingale),
+          per_(static_cast<std::size_t>(opt.n_steps) / (p_.size() - 5)) {}
+
+    [[gnu::flatten]] bool operator()(std::span<const double> u, std::span<const double>,
+                                     Tangent& a, Tangent& b, Probe<Tangent>* probe) const {
+        aad::Number x = 0.0, xd = 0.0, bv = 0.0, bd = 0.0, v = p_[1];
+        aad::Number vd = row_ == 1 ? 1.0 : 0.0;
+        for (std::size_t k = 0; k < u.size(); ++k) {
+            const std::size_t j = 5 + k / per_;
+            const aad::Number& th = p_[j];
+            const std::array<std::uint32_t, 5> at{v.index(), th.index(), p_[2].index(),
+                                                  p_[3].index(), p_[4].index()};
+            const std::array<std::uint32_t, 6> at6{at[0], at[1], at[2], at[3], at[4], vd.index()};
+            Jet2 jv(Jet::seed(v.value(), 0)), jth(Jet::seed(th.value(), 1)), dx = 0.0, w = 0.0;
+            jv.d[0] = vd.value();
+            jth.d[0] = row_ == j ? 1.0 : 0.0;
+            if (probe && probe->k == k) {
+                const auto l = step_.law(jv, jth);
+                probe->hit = !l.quadratic;
+                probe->p.v = aad::Local<5>{l.p.v.v, at, l.p.v.d};
+                probe->p.d[0] = l.p.d[0].v;
+                probe->m.v = l.m.v.v;
+                probe->v = v.value();
+                probe->x = x.value();
+                probe->b = bv.value();
+            }
+            if (!step_.variance(jv, jth, u[k], dx, w)) return false;
+            const auto val = [&](const Jet2& y) { return aad::Local<5>{y.v.v, at, y.v.d}; };
+            const auto tan = [&](const Jet2& y) {
+                const auto& h = y.d[0].d;
+                return aad::Local<6>{y.d[0].v, at6, {h[0], h[1], h[2], h[3], h[4], y.v.d[0]}};
+            };
+            x += val(dx);
+            xd += tan(dx);
+            bv += val(w);
+            bd += tan(w);
+            v = val(jv);
+            vd = tan(jv);
+        }
+        a.v = x;
+        a.d[0] = xd;
+        b.v = bv;
+        b.d[0] = bd;
+        return true;
+    }
+
+private:
+    Jet2 lift(std::size_t i) const {
+        Jet2 r(Jet::seed(p_[i].value(), i));
+        r.d[0] = row_ == i ? 1.0 : 0.0;
+        return r;
+    }
+
+    std::vector<aad::Number> p_;
+    std::size_t row_;
+    QEStep<Jet2> step_;
+    std::size_t per_;
+};
+
 struct Payoff {
     double c, ca, cb, cF, caa = 0.0, cab = 0.0, cbb = 0.0, cFF = 0.0;
 };
@@ -256,7 +322,7 @@ void heston_qe_greeks(const HestonTerm& h, double F, double T, const QEOptions& 
     if (second && (!spec.mixed || spec.mode == Sens::price || spec.mode == Sens::bump))
         throw std::invalid_argument("a hessian row needs the mixed estimator and AD");
     if (second && row >= n_in) throw std::invalid_argument("hessian row out of range");
-    if (second && row > 0 && spec.mode != Sens::aad)
+    if (second && row > 0 && spec.mode != Sens::aad && spec.mode != Sens::preacc)
         throw std::invalid_argument("hessian rows other than F need the aad tape");
 
     std::vector<double> p{F, h.v0, h.kappa, h.xi, h.rho};
@@ -373,11 +439,7 @@ void heston_qe_greeks(const HestonTerm& h, double F, double T, const QEOptions& 
                 }
                 return true;
             };
-            const auto run_row = [&] {
-                std::vector<Tangent> tin;
-                for (std::size_t k = 0; k < n_in; ++k)
-                    tin.push_back(k == row ? Tangent::seed(in[k], 0) : Tangent(in[k]));
-                const Path<Tangent> path(tin, T, opt, true);
+            const auto run_row = [&](const auto& path) {
                 const Tail tail(p, T, opt);
                 const std::size_t mark = tape.size();
                 std::vector<std::array<double, 4>> adj4;
@@ -418,9 +480,14 @@ void heston_qe_greeks(const HestonTerm& h, double F, double T, const QEOptions& 
                 return true;
             };
             bool done = false;
-            if (second && row > 0)
-                done = run_row();
-            else if (spec.mode == Sens::aad)
+            if (second && row > 0 && spec.mode == Sens::preacc) {
+                done = run_row(StepRow(in, row, T, opt));
+            } else if (second && row > 0) {
+                std::vector<Tangent> tin;
+                for (std::size_t k = 0; k < n_in; ++k)
+                    tin.push_back(k == row ? Tangent::seed(in[k], 0) : Tangent(in[k]));
+                done = run_row(Path<Tangent>(tin, T, opt, true));
+            } else if (spec.mode == Sens::aad)
                 done = run(Path<aad::Number>(in, T, opt, mixed));
             else
                 done = run(StepPath(in, T, opt, mixed));

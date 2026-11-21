@@ -240,7 +240,7 @@ def test_second_order_needs_the_mixed_estimator():
     with pytest.raises(ValueError, match="mixed"):
         hm.greeks(GREEK_MODEL, 100.0, 100.0, 1.0, n_paths=1000, second="F")
     with pytest.raises(ValueError, match="aad tape"):
-        hm.greeks(GREEK_MODEL, 100.0, 100.0, 1.0, n_paths=1000, mixed=True, second="v0")
+        hm.greeks(GREEK_MODEL, 100.0, 100.0, 1.0, 32, 1000, "forward", mixed=True, second="v0")
     with pytest.raises(ValueError, match="second must be"):
         hm.greeks(GREEK_MODEL, 100.0, 100.0, 1.0, n_paths=1000, mixed=True, second="vega")
     assert hm.greeks(GREEK_MODEL, 100.0, 100.0, 1.0, n_paths=1000).hess is None
@@ -254,7 +254,7 @@ def cos_hessian_row(term, F, K, T, name, e=1e-3):
 
 @needs_core
 def test_hessian_rows_match_cos():
-    kw = dict(n_steps=64, n_paths=200_000, mixed=True, method="aad", seed=9)
+    kw = dict(n_steps=64, n_paths=200_000, mixed=True, seed=9)
     cases = (
         (GREEK_MODEL, "rho"),
         (replace(GREEK_MODEL, xi=0.3), "v0"),
