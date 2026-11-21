@@ -83,6 +83,22 @@ int vl_heston_qe_greeks(double F, double v0, double kappa, double xi, double rho
     });
 }
 
+int vl_heston_qe_v0(double F, double v0, double kappa, double xi, double rho,
+                    const double* theta, int n_theta, double T, int n_steps, int martingale,
+                    double psi_c, const double* K, int64_t n_k, uint64_t seed, int threads,
+                    int64_t n_paths, double* price, double* price_se, double* sens,
+                    double* sens_se) {
+    return guarded([&] {
+        if (n_theta < 1) throw std::invalid_argument("need at least one theta bucket");
+        const auto m = static_cast<std::size_t>(n_theta), nk = count(n_k);
+        const vl::QEOptions opt{n_steps, martingale != 0, psi_c, false};
+        vl::heston_qe_v0({v0, kappa, xi, rho, std::span(theta, m)}, F, T, opt, std::span(K, nk),
+                         seed, threads_arg(threads), count(n_paths),
+                         {std::span(price, nk), std::span(price_se, nk),
+                          std::span(sens, 3 * nk), std::span(sens_se, 3 * nk)});
+    });
+}
+
 int vl_gbm_averages(double S, double T, double r, double q, double sigma, int n_fix,
                     int antithetic, uint64_t seed, int threads, int64_t n_out, double* arith,
                     double* geo) {

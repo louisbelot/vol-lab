@@ -228,6 +228,14 @@ void moments(std::span<const double> sums, std::size_t width, std::size_t col, s
     se = std::sqrt(std::max(s2 / N - mean * mean, 0.0) / (N - 1.0));
 }
 
+using Hyper = fwd::Dual<1, D1>;
+
+Hyper hyper(double x) {
+    Hyper r(D1::seed(x, 0));
+    r.d[0] = 1.0;
+    return r;
+}
+
 constexpr const char* kNoMartingale =
     "martingale correction undefined at this step size, use a smaller dt";
 
@@ -478,6 +486,80 @@ void heston_qe_greeks(const HestonTerm& h, double F, double T, const QEOptions& 
             if (second)
                 moments(sums, w, at + 2 + 2 * (n_in + i), n_paths, out.hess[o], out.hess_se[o]);
         }
+    }
+}
+
+void heston_qe_v0(const HestonTerm& h, double F, double T, const QEOptions& opt,
+                  std::span<const double> K, std::uint64_t seed, unsigned threads,
+                  std::size_t n_paths, const V0Out& out) {
+    const std::size_t m = h.theta.size(), n_k = K.size();
+    validate(m, T, opt, n_paths);
+    if (out.price.size() != n_k || out.price_se.size() != n_k || out.sens.size() != 3 * n_k ||
+        out.sens_se.size() != 3 * n_k)
+        throw std::invalid_argument("output spans do not match the strikes");
+    std::vector<double> p{F, h.v0, h.kappa, h.xi, h.rho};
+    p.insert(p.end(), h.theta.begin(), h.theta.end());
+    check(p);
+
+    const std::size_t steps = static_cast<std::size_t>(opt.n_steps), per = steps / m;
+    const double dt = T / opt.n_steps, th = h.theta[0];
+    const QEStep<double> step(h.kappa, h.xi, h.rho, dt, opt.psi_c, opt.martingale);
+    const QEStep<Hyper> first(h.kappa, h.xi, h.rho, dt, opt.psi_c, opt.martingale);
+    const double vbar = th + (h.v0 - th) * std::exp(-h.kappa * dt);
+    Hyper hv = hyper(h.v0), hdx, hw;
+    if (!first.pinned(hv, th, vbar, hdx, hw)) throw std::domain_error(kNoMartingale);
+    const double dx1 = hdx.v.d[0], dx2 = hdx.d[0].d[0], w1 = hw.v.d[0];
+
+    const std::size_t stride = 8, w = stride * n_k;
+    std::vector<double> sums((n_paths + kBlock - 1) / kBlock * w, 0.0);
+    std::atomic<bool> ok{true};
+    const Ziggurat& normal = ziggurat();
+
+    for_blocks(n_paths, seed, threads, [&](Xoshiro256& g, std::size_t begin, std::size_t end) {
+        Sums acc{std::span<double>(sums).subspan(begin / kBlock * w, w), stride};
+        std::vector<double> u(steps);
+        std::array<double, 3> s{};
+        const auto rest = [&](double v, double& a, double& b) {
+            double dx = 0.0, dw = 0.0;
+            for (std::size_t k = 1; k < steps; ++k) {
+                if (!step.variance(v, h.theta[k / per], u[k], dx, dw)) return false;
+                a += dx;
+                b += dw;
+            }
+            return true;
+        };
+        for (std::size_t i = begin; i < end; ++i) {
+            for (std::size_t k = 0; k < steps; ++k) {
+                u[k] = g.uniform();
+                normal(g);
+            }
+            double v = h.v0, a = 0.0, b = 0.0, vc = h.v0, ac = 0.0, bc = 0.0;
+            if (!step.variance(v, th, u[0], a, b) || !step.pinned(vc, th, vbar, ac, bc) ||
+                !rest(v, a, b) || !rest(vc, ac, bc)) {
+                ok.store(false, std::memory_order_relaxed);
+                return;
+            }
+            const Hyper lq = first.log_density(hyper(h.v0), th, v);
+            const double s1 = lq.v.d[0], s2 = lq.d[0].d[0];
+            for (std::size_t j = 0; j < n_k; ++j) {
+                const Payoff c = call(F, a, b, K[j], true), r = call(F, ac, bc, K[j], true);
+                const double c0 = c.ca * dx1 + c.cb * w1, r0 = r.ca * dx1 + r.cb * w1;
+                const double d = c.c - r.c;
+                s[0] = d * s1 + c0;
+                s[1] = d * (s1 * s1 + s2) + 2.0 * (c0 - r0) * s1 + c.caa * dx1 * dx1 +
+                       2.0 * c.cab * dx1 * w1 + c.cbb * w1 * w1 + c.ca * dx2;
+                s[2] = (c.cF - r.cF) * s1 + (c.caa * dx1 + c.cab * w1) / F;
+                acc.add(j, c.c, s, {});
+            }
+        }
+    });
+    if (!ok) throw std::domain_error(kNoMartingale);
+
+    for (std::size_t j = 0; j < n_k; ++j) {
+        moments(sums, w, j * stride, n_paths, out.price[j], out.price_se[j]);
+        for (std::size_t i = 0; i < 3; ++i)
+            moments(sums, w, j * stride + 2 + 2 * i, n_paths, out.sens[3 * j + i],
+                    out.sens_se[3 * j + i]);
     }
 }
 

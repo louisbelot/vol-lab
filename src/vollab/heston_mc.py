@@ -171,6 +171,14 @@ def european(
     return estimate(y, x, D * F) if control else estimate(y)
 
 
+def even_buckets(h: Heston | HestonTerm, T: float) -> np.ndarray:
+    theta = np.atleast_1d(np.asarray(h.theta, dtype=float))
+    m = theta.size
+    if isinstance(h, HestonTerm) and not np.allclose(h.knots, T * np.arange(1, m + 1) / m):
+        raise ValueError("the theta buckets must split [0, T] evenly")
+    return theta
+
+
 class Greeks(NamedTuple):
     price: np.ndarray
     price_se: np.ndarray
@@ -198,10 +206,8 @@ def greeks(
     second: str | None = None,
     kink: bool = True,
 ) -> Greeks:
-    theta = np.atleast_1d(np.asarray(h.theta, dtype=float))
+    theta = even_buckets(h, T)
     m = theta.size
-    if isinstance(h, HestonTerm) and not np.allclose(h.knots, T * np.arange(1, m + 1) / m):
-        raise ValueError("the theta buckets must split [0, T] evenly")
     params = (F, h.v0, h.kappa, h.xi, h.rho)
     opts = dict(mixed=mixed, martingale=martingale, psi_c=psi_c, bump=bump, seed=seed)
     buckets = ("theta",) if m == 1 else tuple(f"theta{j + 1}" for j in range(m))
@@ -215,3 +221,33 @@ def greeks(
     )
     return Greeks(price, price_se, grad, grad_se, names, *hess)
 
+
+class V0Greeks(NamedTuple):
+    price: np.ndarray
+    price_se: np.ndarray
+    dv0: np.ndarray
+    dv0_se: np.ndarray
+    dv0dv0: np.ndarray
+    dv0dv0_se: np.ndarray
+    dv0dF: np.ndarray
+    dv0dF_se: np.ndarray
+
+
+def v0_greeks(
+    h: Heston | HestonTerm,
+    F: float,
+    K: ArrayLike,
+    T: float,
+    n_steps: int = 32,
+    n_paths: int = 100_000,
+    martingale: bool = True,
+    psi_c: float = 1.5,
+    seed: Seed = None,
+    threads: int = 0,
+) -> V0Greeks:
+    theta = even_buckets(h, T)
+    params = (F, h.v0, h.kappa, h.xi, h.rho)
+    price, price_se, s, se = core.heston_qe_v0(
+        params, theta, T, np.atleast_1d(K), n_steps, n_paths, martingale, psi_c, seed, threads
+    )
+    return V0Greeks(price, price_se, *(x[:, i] for i in range(3) for x in (s, se)))

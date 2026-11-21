@@ -57,6 +57,8 @@ def _lib() -> ctypes.CDLL | None:
         i64,
     ]
     lib.vl_heston_qe_greeks.argtypes += [_F64] * 4 + [ctypes.c_void_p] * 2
+    lib.vl_heston_qe_v0.argtypes = [d] * 5 + [_F64, i, d, i, i, d, _F64, i64, u64, i, i64]
+    lib.vl_heston_qe_v0.argtypes += [_F64] * 4
     lib.vl_gbm_averages.argtypes = [d] * 5 + [i, i, u64, i, i64, _F64, _F64]
     lib.vl_barrier_paths.argtypes = [d] * 6 + [i, i, i, i, u64, i, i64, _F64, _F64, _F64]
     lib.vl_rbergomi.argtypes = [d] * 4 + [_F64, i, i, u64, i, i64, _F64, _F64, _F64]
@@ -164,6 +166,28 @@ def heston_qe_greeks(
     _check(lib, lib.vl_heston_qe_greeks(*params, *grid, *run, *out, *ptrs))
     price, price_se, *rest = (*out, *hess)
     return price, price_se, *(x.reshape(K.size, n_in) for x in rest)
+
+
+def heston_qe_v0(
+    params: tuple[float, float, float, float, float],
+    theta: np.ndarray,
+    T: float,
+    K: np.ndarray,
+    n_steps: int,
+    n_paths: int,
+    martingale: bool = True,
+    psi_c: float = 1.5,
+    seed: int | np.random.Generator | None = None,
+    threads: int = 0,
+) -> tuple[np.ndarray, ...]:
+    lib = _require()
+    theta = np.ascontiguousarray(theta, dtype=np.float64)
+    K = np.ascontiguousarray(K, dtype=np.float64)
+    price, price_se, sens, sens_se = (np.empty(K.size * k) for k in (1, 1, 3, 3))
+    grid = (theta, theta.size, T, n_steps, martingale, psi_c, K, K.size)
+    run = (seed64(seed), threads, n_paths)
+    _check(lib, lib.vl_heston_qe_v0(*params, *grid, *run, price, price_se, sens, sens_se))
+    return price, price_se, sens.reshape(K.size, 3), sens_se.reshape(K.size, 3)
 
 
 def gbm_averages(
