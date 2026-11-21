@@ -382,6 +382,14 @@ double one_step(const std::array<double, 6>& q, double K, double T) {
     return l.p * at(0.0) + (1.0 - l.p) * tail;
 }
 
+double one_step_slope(std::array<double, 6> q, std::size_t i, double K, double T) {
+    const double h = 1e-4 * std::max(std::fabs(q[i]), 1.0);
+    auto up = q, dn = q;
+    up[i] += h;
+    dn[i] -= h;
+    return (one_step(up, K, T) - one_step(dn, K, T)) / (2.0 * h);
+}
+
 double one_step_cross(std::array<double, 6> q, std::size_t i, std::size_t j, double K, double T) {
     const double hi = 1e-4 * std::max(std::fabs(q[i]), 1.0);
     const double hj = 1e-4 * std::max(std::fabs(q[j]), 1.0);
@@ -428,6 +436,79 @@ TEST(KinkTerm, LeavesPricesAndGradientsAlone) {
     EXPECT_EQ(a.r.price, b.r.price);
     EXPECT_EQ(a.r.grad, b.r.grad);
     EXPECT_NE(a.h, b.h);
+}
+
+struct V0 {
+    std::vector<double> price, price_se, sens, sens_se;
+};
+
+V0 v0_lr(const std::array<double, 5>& p, const std::vector<double>& theta,
+         const std::vector<double>& K, std::size_t n, int n_steps, double T) {
+    V0 r{std::vector<double>(K.size()), std::vector<double>(K.size()),
+         std::vector<double>(3 * K.size()), std::vector<double>(3 * K.size())};
+    vl::heston_qe_v0({p[1], p[2], p[3], p[4], theta}, p[0], T, opts(n_steps), K, 11, 4, n,
+                     {r.price, r.price_se, r.sens, r.sens_se});
+    return r;
+}
+
+void expect_one_step(const std::array<double, 5>& p, double theta, double T) {
+    const std::array<double, 6> q{p[0], p[1], p[2], p[3], p[4], theta};
+    const std::vector<double> K{90.0, 100.0, 110.0};
+    const auto r = v0_lr(p, {theta}, K, 4000000, 1, T);
+    for (std::size_t j = 0; j < K.size(); ++j) {
+        const std::array<double, 3> ref{one_step_slope(q, 1, K[j], T),
+                                        one_step_cross(q, 1, 1, K[j], T),
+                                        one_step_cross(q, 1, 0, K[j], T)};
+        for (std::size_t i = 0; i < 3; ++i) {
+            const double se = r.sens_se[3 * j + i];
+            EXPECT_NEAR(r.sens[3 * j + i], ref[i], 4.0 * se + 1e-4 * std::fabs(ref[i])) << j << i;
+        }
+    }
+}
+
+TEST(V0LikelihoodRatio, ExponentialStepMatchesQuadrature) {
+    expect_one_step({100.0, 0.02, 1.5, 0.9, -0.7}, 0.04, 0.25);
+}
+
+TEST(V0LikelihoodRatio, QuadraticStepMatchesQuadrature) {
+    expect_one_step({100.0, 0.04, 1.5, 0.3, -0.7}, 0.05, 0.25);
+}
+
+TEST(V0LikelihoodRatio, SamePathsAsThePriceMode) {
+    const std::array<double, 5> p{100.0, 0.04, 1.5, 0.9, -0.7};
+    const std::vector<double> theta{0.03, 0.06};
+    const auto r = v0_lr(p, theta, kStrikes, 5000, 32, 1.0);
+    const auto s = run(theta, kStrikes, vl::Sens::price, 5000, 32, 4, 1e-5, 0.9, true);
+    EXPECT_EQ(r.price, s.price);
+    EXPECT_EQ(r.price_se, s.price_se);
+}
+
+TEST(V0LikelihoodRatio, AgreesWithPathwiseAboveHalfFeller) {
+    const std::array<double, 5> p{100.0, 0.04, 1.5, 0.3, -0.7};
+    const auto r = v0_lr(p, {0.05}, kStrikes, 200000, 32, 1.0);
+    const auto s = second(vl::Sens::aad, p, {0.05}, kStrikes, 200000, 1, true);
+    for (std::size_t j = 0; j < kStrikes.size(); ++j) {
+        const std::size_t o = 6 * j;
+        const std::array<double, 3> pw{s.r.grad[o + 1], s.h[o + 1], s.h[o]};
+        const std::array<double, 3> pw_se{s.r.grad_se[o + 1], s.h_se[o + 1], s.h_se[o]};
+        for (std::size_t i = 0; i < 3; ++i) {
+            const double tol = 4.0 * std::hypot(r.sens_se[3 * j + i], pw_se[i]);
+            EXPECT_NEAR(r.sens[3 * j + i], pw[i], tol) << j << i;
+        }
+    }
+}
+
+TEST(V0LikelihoodRatio, RejectsBadInput) {
+    std::vector<double> o(3);
+    const vl::V0Out out{std::span(o).first(1), std::span(o).first(1), o, o};
+    const std::vector<double> theta{0.04}, K{100.0};
+    const auto run = [&](double v0, int n_steps, const vl::V0Out& to) {
+        vl::heston_qe_v0({v0, 1.5, 0.9, -0.7, theta}, 100.0, 1.0, opts(n_steps), K, 1, 1, 100, to);
+    };
+    EXPECT_THROW(run(-0.01, 8, out), std::invalid_argument);
+    EXPECT_THROW(run(0.04, 0, out), std::invalid_argument);
+    EXPECT_THROW(run(0.04, 8, {o, o, o, o}), std::invalid_argument);
+    EXPECT_NO_THROW(run(0.04, 8, out));
 }
 
 }

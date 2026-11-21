@@ -267,6 +267,16 @@ def test_hessian_rows_match_cos():
 
 
 @needs_core
+def test_v0_likelihood_ratio_matches_cos():
+    g = hm.v0_greeks(GREEK_MODEL, 100.0, GREEK_K, 1.0, n_steps=64, n_paths=400_000, seed=3)
+    ref = cos_hessian_row(GREEK_MODEL, 100.0, GREEK_K, 1.0, "v0")
+    slope = cos_greeks(GREEK_MODEL, 100.0, GREEK_K, 1.0)[:, 1]
+    for est, se, want in ((g.dv0, g.dv0_se, slope), (g.dv0dv0, g.dv0dv0_se, ref[:, 1])):
+        assert np.all(np.abs(est - want) < 4 * se + 2e-3 * np.abs(want))
+    assert np.all(np.abs(g.dv0dF - ref[:, 0]) < 4 * g.dv0dF_se + 1e-3)
+
+
+@needs_core
 def test_kink_term_fixes_the_v0_row():
     model = replace(GREEK_MODEL, xi=0.5)
     kw = dict(n_steps=64, n_paths=200_000, mixed=True, method="aad", seed=9, second="v0")
