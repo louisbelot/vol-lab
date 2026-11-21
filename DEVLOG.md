@@ -2319,3 +2319,87 @@ Next: the kink in the QE second derivative (a likelihood-ratio term at the atom,
 differences of the AD gradient compared against the row on the same paths), the dual over
 the tape fused with the expression templates so a Hessian row costs a few pricings, and
 the same preaccumulation for the rough Bergomi engine.
+
+## 2026-11-21: The QE kink, the half-Feller line, and v0 Greeks by likelihood ratio
+
+Built:
+
+- `QEStep::law` returns the branch and its parameters (m, a, b^2 or p, beta) so the
+  simulator, the kink term and the density all read the same numbers. `QEStep::pinned` runs a
+  step with v' given instead of drawn, and `QEStep::log_density` is the step's transition
+  law: an atom log p plus log((1 - p) beta) - beta v' in the exponential branch, the scaled
+  noncentral chi-square with one degree of freedom in the quadratic one.
+- The kink term for Hessian rows (`GreeksSpec::kink`, `heston_mc.greeks(..., kink=True)`, on
+  by default). Each path draws one step k from a splitmix hash of the seed and path index, so
+  the random stream and the prices are unchanged. If step k is in the exponential branch the
+  path records p_k and m_k, a `Tail` reruns steps k..n in forward mode from v'_k = 0 with one
+  tangent on v'_k (that gives lambda_k per strike), and a fifth adjoint lane in the same
+  backward sweep gives grad p_k. The row gets n * lambda_k * m_k / (1 - p_k)^2 * p_q * grad p_k.
+- `heston_qe_v0` (C ABI `vl_heston_qe_v0`, `heston_mc.v0_greeks`): dP/dv0, d2P/dv0^2 and
+  d2P/dv0 dF by the likelihood ratio of the first QE step. The score and its derivative come
+  from `log_density` evaluated on a dual of duals; the drift and variance of the first step
+  are differentiated with v1 held fixed (those derivatives do not depend on v1, so they are
+  computed once). Control: the same path rerun with v1 pinned at its conditional mean.
+- `StepRow`: preaccumulated Hessian rows (`method="preacc"` with `second=`). Each QE step runs
+  in `Dual<1, Dual<5>>`, inner gradient in the five local inputs, outer tangent along the row,
+  and writes per output one value node (5 edges) and one tangent node (6 edges: the inputs with
+  weights H x', and the incoming v' with weight J_v). The kink probe reads p from the same jet.
+- `validate` and `moments` pulled out of `heston_qe_greeks` for the second entry point. C ABI
+  version 7.
+- `examples/v0_volga.py` and `docs/v0_volga.png`; the old v0 table left `aad_greeks.py`.
+
+Checks:
+
+- One QE step is a one-dimensional integral in u, so Simpson quadrature plus second
+  differences gives the exact Hessian of the discretized model. The kink-corrected v0 row
+  matches it in every entry (v0, kappa, xi, rho, theta, F) at three strikes within 4 standard
+  errors at 400,000 paths, and the uncorrected one misses the v0 entry by more than 20 standard
+  errors. The likelihood-ratio dP/dv0, d2P/dv0^2 and d2P/dv0 dF match quadrature in both
+  branches (exponential at xi = 0.9, quadratic at xi = 0.3) at 4 million one-step paths.
+- The kink term is exactly zero when no step reaches the exponential branch (xi = 0.1), leaves
+  prices and gradients bit-for-bit alone, and keeps rows symmetric to 1e-9 across seven inputs.
+- Likelihood-ratio prices are bit-for-bit the price mode's (same draws, same order), and its
+  three outputs agree with the pathwise ones at xi = 0.3 within 4 combined standard errors.
+- Python: the kink-corrected v0 row at xi = 0.5 against nested COS differences, the plain row
+  more than 8 standard errors off, and `v0_greeks` against COS at xi = 0.9.
+- Preaccumulated rows equal the tape rows to 1e-10 in every entry for all six model rows, with
+  and without the kink term.
+- 91 C++ tests (9 new), the full Python suite, ruff clean.
+
+Results:
+
+- One step, xi = 0.9, v0 = 0.02, T = 0.25: ATM d2P/dv0^2 is -920.02 by quadrature, -919.61
+  (0.54) with the kink term, -659.01 without. At K = 90 the plain row has the wrong sign (+518
+  against -57).
+- 64 steps, flat theta = 0.04, ATM, 800,000 paths, COS / pathwise / kink / likelihood ratio:
+  xi = 0.3: -311.60 / -311.44 (0.41) / same / -322.22 (45.48). xi = 0.5: -264.89 / -234.87
+  (0.95) / -263.68 (1.42) / -267.99 (12.51). xi = 0.9: -190.09 / 99,588 (87,921) / 93,191
+  (87,955) / -189.88 (2.52).
+- Over a sweep of xi at 200,000 paths the plain row is 16 to 24 standard errors off between
+  xi = 0.5 and 0.6 and the kink row within 1.6; the pathwise standard error explodes past 0.6
+  and crosses the likelihood-ratio one at about 0.6.
+- Cost: the kink term adds about 5% to a row (37 to 43 mixed pricings either way, run to run
+  noise is that large). The likelihood ratio is two pricings: 0.07 s for 200,000 paths
+  against 1.55 s for the tape row.
+- Row cost relative to a mixed pricing, 20,000 paths of 64 steps, single thread: tape 37.2 to
+  45.9, preaccumulated 7.5 to 9.8 from 6 to 69 inputs, 8.2 to 10.3 with the kink term. The
+  preaccumulated gradient is 3.3 to 4.1.
+
+Notes:
+
+- The DEVLOG of 2026-11-20 blamed xi = 0.9 on the kink as well. It is not the kink. Printing
+  the tangent along the worst paths showed dv_k/dv0 in the thousands, flipping sign each time v
+  passed near zero. For X = sqrt(v) the tangent obeys dX'/X' = (-(4 kappa theta - xi^2) /
+  (8 X^2) - kappa/2) dt: it can only shrink when xi^2 < 4 kappa theta, and below that line it is
+  multiplied up on every visit to zero. QE copies the continuous model here. With kappa = 1.5
+  and theta = 0.04 the line is xi = 0.49, which is where the chart's pathwise curve turns up.
+- The first finite-difference reference for the F entry used a step of 1.0 in F, which made a
+  correct estimator look wrong at two strikes.
+- The likelihood ratio only works for v0 because v0 touches nothing but the first step. kappa,
+  xi and theta enter every step, so their rows keep the tangent problem below the half-Feller
+  line.
+
+Next: the kappa, xi and theta rows below the half-Feller line by a per-step likelihood ratio
+of the QE transition (the first-step one does not reach them, and its variance cost needs
+measuring), preaccumulation for the rough Bergomi engine, and the kink term checked against
+Daluiso's distributional second-order pathwise method.
