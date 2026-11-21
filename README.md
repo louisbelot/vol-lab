@@ -2450,27 +2450,78 @@ gradient on common random numbers to 1e-5 where no path switches QE branch, and 
 in the Black-Scholes limit (xi = 0.001) gives the closed-form gamma, vanna and volga to within 0.3%.
 
 The rho row is right on the hard case too (xi = 0.9), because rho only enters the log-price
-constants and never the variance path. The v0 row is a different story:
+constants and never the variance path. Rows in v0, kappa, xi and theta need two more pieces.
 
-| xi | paths | COS d2P/dv0^2 | AD (se) |
-|---|---|---|---|
-| 0.3 | 800,000 | -299.10 | -299.09 (0.44) |
-| 0.3 | 3,200,000 | -299.10 | -299.07 (0.22) |
-| 0.5 | 800,000 | -249.40 | -192.14 (1.49) |
-| 0.5 | 3,200,000 | -249.40 | -192.54 (0.74) |
-| 0.9 | 800,000 | -175.64 | 499,014 (469,625) |
-| 0.9 | 3,200,000 | -175.64 | 142,904 (117,455) |
+#### The kink term, and where pathwise stops working
 
-At xi = 0.3 the exponential branch is rare and the estimate converges on COS. At xi = 0.5 it
-converges, with a shrinking standard error, to the wrong number: the QE map v -> v' is
-continuous but has a kink where the uniform crosses the atom probability p (v' = 0 on one
-side, log((1 - p)/(1 - u)) / beta on the other), and a pathwise second derivative misses the
-Dirac mass that the kink puts in the true second derivative. At xi = 0.9, with Feller
-violated hard, the second derivative of v' near the atom is not even square-integrable and
-the standard error grows with the path count, one order up from the infinite-variance
-first derivative of the pathwise estimator. Rows in F and rho are safe; rows in v0, kappa, xi
-and theta are only trustworthy while the exponential branch stays rare. A v0 row costs 36
-mixed pricings at 9 inputs, since every dual operation records its own tape nodes.
+The QE map v -> v' is continuous but has a kink in the exponential branch: v' = 0 when the
+uniform u is below the atom probability p, and log((1 - p)/(1 - u)) / beta above it. Its
+pathwise derivative jumps across u = p, from 0 to -p_q m / (1 - p)^2 (m the conditional mean,
+p_q the derivative of p along input q), and the boundary itself moves with the inputs. Splitting
+the u integral at p and differentiating the boundary gives the term the pathwise second
+derivative misses:
+
+    H_iq += sum over steps k of E[ lambda_k p_i p_q m_k / (1 - p_k)^2 | u_k = p_k ]
+
+where lambda_k is the derivative of the payoff in v'_k with the rest of the path held fixed,
+evaluated on the path where step k lands exactly on the atom (v'_k = 0). With `kink=True` (the
+default in `heston_mc.greeks`) each path draws one step k uniformly, checks whether it is in
+the exponential branch, reruns the rest of the path from v'_k = 0 in forward mode with one
+tangent on v'_k to get lambda_k, and pulls the gradient of p_k out of the same backward sweep
+through a fifth adjoint lane. Weighted by the number of steps, that is unbiased for the sum, and
+it costs about 5% on top of the row.
+
+The cleanest check is one QE step, where the mixed price is a one-dimensional integral over u
+(the atom plus an exponential tail) and second differences of Simpson quadrature give
+the exact Hessian of the discretized model. At xi = 0.9, v0 = 0.02, T = 0.25, ATM: quadrature
+-920.02, kink-corrected -919.61 (0.54), plain pathwise -659.01. At K = 90 the plain estimator
+has the wrong sign (+518 against -57).
+
+Over the full path, ATM, 64 steps, 800,000 paths (`examples/v0_volga.py`, flat theta = 0.04):
+
+| xi | COS d2P/dv0^2 | pathwise | pathwise + kink | likelihood ratio |
+|---|---|---|---|---|
+| 0.3 | -311.60 | -311.44 (0.41) | -311.44 (0.41) | -322.22 (45.48) |
+| 0.5 | -264.89 | -234.87 (0.95) | -263.68 (1.42) | -267.99 (12.51) |
+| 0.9 | -190.09 | 99,588 (87,921) | 93,191 (87,955) | -189.88 (2.52) |
+
+The kink term fixes xi = 0.5 and does nothing at xi = 0.9, and tracing the bad paths shows
+why: there the tangent dv_k/dv0 itself grows to the thousands, flipping sign each time the
+variance passes near zero. That is a property of the model, not of QE. Write X = sqrt(v); by
+Ito, dX = ((4 kappa theta - xi^2) / (8X) - kappa X / 2) dt + xi/2 dW, so the tangent of X
+obeys dX'/X' = (-(4 kappa theta - xi^2) / (8 X^2) - kappa/2) dt. When xi^2 < 4 kappa theta
+(Feller ratio above one half) the drift is negative, X' only decays and the pathwise
+derivative is bounded by sqrt(v_t / v0) e^(-kappa t / 2). Below that line the coefficient
+turns positive where X is small and the tangent is multiplied up on every visit near zero.
+QE reproduces this faithfully. Here 4 kappa theta = 0.24, so the line sits at xi = 0.49.
+
+So for v0 there is a second estimator. v0 enters the simulation only through the first QE
+step, and that step has a density in closed form: an atom at 0 with mass p plus
+(1 - p) beta e^(-beta v') in the exponential branch, a scaled noncentral chi-square with one
+degree of freedom, (phi(r - c) + phi(r + c)) / (2 sqrt(a v')) with r = sqrt(v'/a) and
+c = sqrt(b^2), in the quadratic one. Differentiating that density instead of the path gives
+
+    d2P/dv0^2 = E[ c (S^2 + S') + 2 c_0 S + c_00 ]
+
+with S = d log q(v1 | v0) / dv0, S' its derivative (both from a dual-of-duals pass over the
+log-density) and c_0, c_00 the derivatives of the mixed payoff through the first step's drift
+and variance with v1 held fixed. Nothing downstream of v1 is differentiated, so the tangent
+blow-up never happens. The raw estimator is noisy (S is of order one over the standard
+deviation of v1, about 1/0.02 at xi = 0.9), and the control is the same path rerun with v1 pinned at
+its conditional mean: that path depends on u_2, ..., u_n but not on v1, so subtracting its
+payoff from c leaves the mean alone and cancels most of the noise. `heston_mc.v0_greeks`
+returns dP/dv0, d2P/dv0^2 and d2P/dv0 dF this way for two pricings per path, 0.07 s for
+200,000 paths against 1.55 s for the tape row.
+
+![noise of the three v0 estimators](docs/v0_volga.png)
+
+The two estimators fail on opposite sides. Likelihood-ratio noise grows as xi shrinks (the
+first step's density gets narrower), pathwise noise explodes once xi passes the half-Feller
+line, and they cross at about xi = 0.6. Past 0.6 the pathwise standard errors in the chart are
+sample values of an estimator without a finite variance, so they understate the problem. Rows
+in F and rho stay pathwise everywhere; rows in kappa, xi and theta still have the tangent
+problem below the half-Feller line, and a v0 row on the tape costs about 40 mixed pricings at
+9 inputs because every dual operation records its own nodes.
 
 ### Realized volatility from daily bars
 
