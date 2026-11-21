@@ -207,18 +207,37 @@ private:
     std::size_t w_;
 };
 
-}
-
-void heston_qe_greeks(const HestonTerm& h, double F, double T, const QEOptions& opt,
-                      std::span<const double> K, const GreeksSpec& spec, std::uint64_t seed,
-                      unsigned threads, std::size_t n_paths, const GreeksOut& out) {
-    const std::size_t m = h.theta.size(), n_in = greek_inputs(m), n_k = K.size();
+void validate(std::size_t m, double T, const QEOptions& opt, std::size_t n_paths) {
     if (m == 0 || opt.n_steps < 1 || opt.n_steps % static_cast<int>(m))
         throw std::invalid_argument("n_steps must be a positive multiple of the theta buckets");
     if (!(T > 0.0) || n_paths < 2) throw std::invalid_argument("need T > 0 and two paths");
     if (!(opt.psi_c >= 1.0 && opt.psi_c <= 2.0))
         throw std::invalid_argument("psi_c must lie in [1, 2]");
     if (opt.antithetic) throw std::invalid_argument("greeks do not take antithetic paths");
+}
+
+void moments(std::span<const double> sums, std::size_t width, std::size_t col, std::size_t n,
+             double& mean, double& se) {
+    double s = 0.0, s2 = 0.0;
+    for (std::size_t b = 0; b * width < sums.size(); ++b) {
+        s += sums[b * width + col];
+        s2 += sums[b * width + col + 1];
+    }
+    const double N = static_cast<double>(n);
+    mean = s / N;
+    se = std::sqrt(std::max(s2 / N - mean * mean, 0.0) / (N - 1.0));
+}
+
+constexpr const char* kNoMartingale =
+    "martingale correction undefined at this step size, use a smaller dt";
+
+}
+
+void heston_qe_greeks(const HestonTerm& h, double F, double T, const QEOptions& opt,
+                      std::span<const double> K, const GreeksSpec& spec, std::uint64_t seed,
+                      unsigned threads, std::size_t n_paths, const GreeksOut& out) {
+    const std::size_t m = h.theta.size(), n_in = greek_inputs(m), n_k = K.size();
+    validate(m, T, opt, n_paths);
     if (out.price.size() != n_k || out.price_se.size() != n_k || out.grad.size() != n_k * n_in ||
         out.grad_se.size() != n_k * n_in)
         throw std::invalid_argument("output spans do not match the strikes and inputs");
@@ -448,27 +467,16 @@ void heston_qe_greeks(const HestonTerm& h, double F, double T, const QEOptions& 
         }
         }
     });
-    if (!ok)
-        throw std::domain_error(
-            "martingale correction undefined at this step size, use a smaller dt");
+    if (!ok) throw std::domain_error(kNoMartingale);
 
-    const double N = static_cast<double>(n_paths);
-    const auto moments = [&](std::size_t col, double& mean, double& se) {
-        double s = 0.0, s2 = 0.0;
-        for (std::size_t b = 0; b < blocks; ++b) {
-            s += sums[b * w + col];
-            s2 += sums[b * w + col + 1];
-        }
-        mean = s / N;
-        se = std::sqrt(std::max(s2 / N - mean * mean, 0.0) / (N - 1.0));
-    };
     for (std::size_t j = 0; j < n_k; ++j) {
         const std::size_t at = j * stride;
-        moments(at, out.price[j], out.price_se[j]);
+        moments(sums, w, at, n_paths, out.price[j], out.price_se[j]);
         for (std::size_t i = 0; i < n_in; ++i) {
             const std::size_t o = j * n_in + i;
-            moments(at + 2 + 2 * i, out.grad[o], out.grad_se[o]);
-            if (second) moments(at + 2 + 2 * (n_in + i), out.hess[o], out.hess_se[o]);
+            moments(sums, w, at + 2 + 2 * i, n_paths, out.grad[o], out.grad_se[o]);
+            if (second)
+                moments(sums, w, at + 2 + 2 * (n_in + i), n_paths, out.hess[o], out.hess_se[o]);
         }
     }
 }
