@@ -2520,8 +2520,33 @@ first step's density gets narrower), pathwise noise explodes once xi passes the 
 line, and they cross at about xi = 0.6. Past 0.6 the pathwise standard errors in the chart are
 sample values of an estimator without a finite variance, so they understate the problem. Rows
 in F and rho stay pathwise everywhere; rows in kappa, xi and theta still have the tangent
-problem below the half-Feller line, and a v0 row on the tape costs about 40 mixed pricings at
-9 inputs because every dual operation records its own nodes.
+problem below the half-Feller line.
+
+#### Preaccumulated Hessian rows
+
+On the tape, a row costs about 37 mixed pricings, because the dual-over-tape records two
+nodes for every arithmetic operation of the QE step. `method="preacc"` (the default in
+`heston_mc.greeks`) now does for rows what it already did for gradients. Each step runs in a
+forward-over-forward jet, `Dual<1, Dual<5>>`: the inner part is the gradient in the step's five
+local inputs (v, the theta bucket, kappa, xi, rho), the outer tangent is the direction of the
+row. For each step output y (the drift, the variance increment and the next v) that gives the
+value, the local gradient J, the tangent y' = J . x' and the gradient of y' in the local
+inputs, which is H x' without ever forming the Hessian H. Two nodes go on the tape per output:
+y with five edges, and y' with six (the five inputs with weights H x', and the incoming
+tangent v' with weight J_v). The tangents of theta, kappa, xi and rho are constants, so only v'
+needs an edge. The kink probe reads p and its local gradient off the same jet.
+
+Rows match the tape to 1e-10 in every entry, with and without the kink term, and the cost at
+20,000 paths of 64 steps, single thread, relative to a mixed pricing:
+
+| inputs | tape row | preaccumulated row | with kink term | preaccumulated gradient |
+|---|---|---|---|---|
+| 6 | 37.2 | 7.6 | 8.3 | 3.3 |
+| 9 | 37.4 | 7.6 | 8.2 | 3.4 |
+| 21 | 45.9 | 9.8 | 8.2 | 3.4 |
+| 69 | 37.5 | 7.5 | 10.3 | 4.1 |
+
+Run-to-run noise on this machine is about 10%, which is why the kink column is not monotone.
 
 ### Realized volatility from daily bars
 
