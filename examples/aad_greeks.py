@@ -56,16 +56,6 @@ for i, name in enumerate(second.names):
     hv, sh = second.hess[0, i], second.hess_se[0, i]
     print(f"{name:8s} {ref2[i]:9.5f}  {hv:9.5f} ({sh:.5f})")
 
-print("\nd2Price/dv0^2, tape over duals, mixed estimator, against COS")
-print("  xi      paths        COS          AAD (se)")
-for xi in (0.3, 0.5, 0.9):
-    flat = replace(term, xi=xi)
-    up, dn = replace(flat, v0=flat.v0 + 1e-3), replace(flat, v0=flat.v0 - 1e-3)
-    volga = (cos_grad(up, K) - cos_grad(dn, K))[1, 0] / 2e-3
-    for n in (200_000, 800_000, 3_200_000):
-        r = hm.greeks(flat, F, K, T, STEPS, n, "aad", mixed=True, second="v0", seed=1)
-        print(f"{xi:4.1f}  {n:9,d}  {volga:9.2f}  {r.hess[0, 1]:12.2f} ({r.hess_se[0, 1]:.2f})")
-
 buckets = [1, 2, 4, 8, 16, 32, 64]
 runs = {"price": ("price", False), "aad": ("aad", False), "preacc": ("preacc", False)}
 runs |= {"forward": ("forward", False), "bump": ("bump", False)}
