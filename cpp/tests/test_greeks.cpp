@@ -525,4 +525,82 @@ TEST(V0LikelihoodRatio, RejectsBadInput) {
     EXPECT_NO_THROW(run(0.04, 8, out));
 }
 
+void expect_lr_one_step(const std::array<double, 5>& p, double theta, double T) {
+    const std::array<double, 6> q{p[0], p[1], p[2], p[3], p[4], theta};
+    const std::vector<double> K{90.0, 100.0, 110.0};
+    for (std::size_t row : {2, 3, 5}) {
+        const auto s = second(vl::Sens::lr, p, {theta}, K, 4000000, row, false, 1, T);
+        for (std::size_t j = 0; j < K.size(); ++j)
+            for (std::size_t i = 0; i < 6; ++i) {
+                const std::size_t o = j * 6 + i;
+                const double g = one_step_slope(q, i, K[j], T);
+                const double h = one_step_cross(q, row, i, K[j], T);
+                EXPECT_NEAR(s.r.grad[o], g, 4.0 * s.r.grad_se[o] + 1e-4 * std::fabs(g)) << j << i;
+                EXPECT_NEAR(s.h[o], h, 4.0 * s.h_se[o] + 1e-4 * std::fabs(h)) << row << j << i;
+            }
+    }
+}
+
+TEST(LikelihoodRatio, ExponentialStepMatchesQuadrature) {
+    expect_lr_one_step({100.0, 0.02, 1.5, 0.9, -0.7}, 0.04, 0.25);
+}
+
+TEST(LikelihoodRatio, QuadraticStepMatchesQuadrature) {
+    expect_lr_one_step({100.0, 0.04, 1.5, 0.3, -0.7}, 0.05, 0.25);
+}
+
+TEST(LikelihoodRatio, SamePathsAsThePriceMode) {
+    const std::vector<double> theta{0.03, 0.06};
+    const auto r = run(theta, kStrikes, vl::Sens::lr, 5000, 32, 4, 1e-5, 0.9, true);
+    const auto s = run(theta, kStrikes, vl::Sens::price, 5000, 32, 4, 1e-5, 0.9, true);
+    EXPECT_EQ(r.price, s.price);
+    EXPECT_EQ(r.price_se, s.price_se);
+}
+
+TEST(LikelihoodRatio, AgreesWithPathwiseAboveHalfFeller) {
+    const std::array<double, 5> p{100.0, 0.04, 1.5, 0.3, -0.7};
+    for (std::size_t row : {2, 3, 5}) {
+        const auto r = second(vl::Sens::lr, p, {0.05}, kStrikes, 200000, row);
+        const auto s = second(vl::Sens::aad, p, {0.05}, kStrikes, 200000, row, true);
+        for (std::size_t o = 0; o < r.h.size(); ++o) {
+            const double tg = 4.0 * std::hypot(r.r.grad_se[o], s.r.grad_se[o]);
+            const double th = 4.0 * std::hypot(r.h_se[o], s.h_se[o]);
+            EXPECT_NEAR(r.r.grad[o], s.r.grad[o], tg) << row << o;
+            EXPECT_NEAR(r.h[o], s.h[o], th) << row << o;
+        }
+    }
+}
+
+TEST(LikelihoodRatio, RowsAreSymmetricAndShareTheGradient) {
+    const std::array<double, 5> p{100.0, 0.04, 1.5, 0.9, -0.7};
+    const std::vector<double> theta{0.03, 0.06};
+    const auto flat = run(theta, kStrikes, vl::Sens::lr, 4000, 32, 4, 1e-5, 0.9, true);
+    std::vector<Second> rows;
+    for (std::size_t q = 0; q < 7; ++q)
+        rows.push_back(second(vl::Sens::lr, p, theta, kStrikes, 4000, q));
+    for (std::size_t q = 0; q < 7; ++q) EXPECT_EQ(rows[q].r.grad, flat.grad) << q;
+    for (std::size_t j = 0; j < kStrikes.size(); ++j)
+        for (std::size_t q = 0; q < 7; ++q)
+            for (std::size_t i = 0; i < q; ++i) {
+                const double a = rows[q].h[j * 7 + i], b = rows[i].h[j * 7 + q];
+                EXPECT_NEAR(a, b, 1e-9 * (1.0 + std::fabs(a))) << j << q << i;
+            }
+}
+
+TEST(LikelihoodRatio, BucketsSumToTheFlatTheta) {
+    const auto flat = run({0.05}, kStrikes, vl::Sens::lr, 4000, 32, 4, 1e-5, 0.9, true);
+    const auto split = run({0.05, 0.05}, kStrikes, vl::Sens::lr, 4000, 32, 4, 1e-5, 0.9, true);
+    for (std::size_t j = 0; j < kStrikes.size(); ++j) {
+        const double sum = split.grad[j * 7 + 5] + split.grad[j * 7 + 6];
+        EXPECT_NEAR(sum, flat.grad[j * 6 + 5], 1e-9 * (1.0 + std::fabs(sum))) << j;
+        for (std::size_t i = 0; i < 5; ++i)
+            EXPECT_NEAR(split.grad[j * 7 + i], flat.grad[j * 6 + i], 1e-9) << j << i;
+    }
+}
+
+TEST(LikelihoodRatio, NeedsTheMixedEstimator) {
+    EXPECT_THROW(run({0.05}, kStrikes, vl::Sens::lr, 1000), std::invalid_argument);
+    EXPECT_NO_THROW(second(vl::Sens::lr, kSoft, {0.05}, kStrikes, 1000, 3));
+}
+
 }

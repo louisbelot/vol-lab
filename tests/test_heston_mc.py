@@ -283,3 +283,20 @@ def test_kink_term_fixes_the_v0_row():
     ref = cos_hessian_row(model, 100.0, GREEK_K, 1.0, "v0")[:, 1]
     plain = hm.greeks(model, 100.0, GREEK_K, 1.0, kink=False, **kw)
     assert np.abs(plain.hess[1, 1] - ref[1]) > 8 * plain.hess_se[1, 1]
+
+
+@needs_core
+def test_likelihood_ratio_rows_match_cos_below_half_feller():
+    kw = dict(n_steps=64, n_paths=200_000, method="lr", mixed=True, seed=4)
+    ref_grad = cos_greeks(GREEK_MODEL, 100.0, GREEK_K, 1.0)
+    for name in ("kappa", "xi"):
+        g = hm.greeks(GREEK_MODEL, 100.0, GREEK_K, 1.0, second=name, **kw)
+        ref = cos_hessian_row(GREEK_MODEL, 100.0, GREEK_K, 1.0, name)
+        assert np.all(np.abs(g.grad - ref_grad) < 4 * g.grad_se + 1e-3 * np.abs(ref_grad))
+        assert np.all(np.abs(g.hess - ref) < 4 * g.hess_se + 2e-3 * np.abs(ref)), name
+
+
+@needs_core
+def test_likelihood_ratio_needs_the_mixed_estimator():
+    with pytest.raises(ValueError, match="mixed"):
+        hm.greeks(GREEK_MODEL, 100.0, 100.0, 1.0, n_paths=1000, method="lr")
