@@ -2403,3 +2403,75 @@ Next: the kappa, xi and theta rows below the half-Feller line by a per-step like
 of the QE transition (the first-step one does not reach them, and its variance cost needs
 measuring), preaccumulation for the rough Bergomi engine, and the kink term checked against
 Daluiso's distributional second-order pathwise method.
+
+## 2026-11-24: Every Heston row by likelihood ratio, and an adjoint for rough Bergomi
+
+Built:
+
+- `method="lr"` in `heston_mc.greeks` (C++ `Sens::lr`, C ABI 9): gradient and any Hessian row
+  of the mixed QE price by the per-step likelihood ratio. The variance path is simulated in
+  doubles, then each step is rerun in `Dual<1, Dual<5>>` pinned at the simulated v', and the
+  new `QEStep::scored` returns dx, w and log q(v' | v) from one evaluation of the step's law
+  (`density` and `advance` split out of `log_density` and `step`). Only the first step seeds
+  v, so nothing is differentiated along the path. Per path the five local entries scatter into
+  the gradient and the row of a, b and S = sum log q, and the row is
+  c_iq + c_i S_q + c_q S_i + c (S_iq + S_i S_q).
+- Baselines for the score terms from an independent pilot of n/16 paths (E[c] and E[c_i] per
+  strike), unbiased because E[S] = 0 and the pilot uses its own seed.
+- `vl::rbergomi_greeks`, `vl_rbergomi_greeks`, `rbergomi.greeks`: price, dP/dH, dP/deta,
+  dP/drho and dP/dxi for every step of the forward variance curve, hand-written pathwise on
+  the mixed estimator. H runs through a `Dual<1>` version of the hybrid kernel, the near-field
+  covariance and its Cholesky factor, and the scheme variance (`kernel_of`, `variance_of`,
+  `pair_cov` are now templates; the double versions give the same numbers as before), and
+  each path carries dY/dH by a second convolution. `fwd::Dual` gained `pow`.
+- `examples/qe_lr.py` with `docs/qe_lr.png`, `examples/rbergomi_greeks.py` with
+  `docs/rbergomi_xi_profile.png`.
+
+Checks:
+
+- One QE step, both branches: the likelihood-ratio gradient and the kappa, xi and theta rows
+  match second differences of Simpson quadrature in all six inputs at three strikes, within 4
+  standard errors at 4 million paths.
+- Above the half-Feller line (xi = 0.3) the LR gradient and rows agree with the tape rows
+  within 4 combined standard errors at 200,000 paths. Prices are bit-for-bit the price mode's,
+  every row gives the same gradient, rows are symmetric to 1e-9, buckets sum to flat theta.
+- Python: kappa and xi rows at xi = 0.9 against COS differences.
+- rough Bergomi: CRN central differences agree with the pathwise gradient to 1e-6 relative in
+  eta, H, rho and xi buckets; the numpy hybrid scheme bumped in H, eta and rho agrees within
+  4 combined standard errors; eta = rho = 0 gives Black-Scholes and xi gradients equal to
+  vega times dt to 1e-13; buckets sum to a parallel shift to 1e-6; thread count changes
+  nothing.
+- 103 C++ tests (12 new), the full Python suite, ruff clean.
+
+Results:
+
+- ATM, 64 steps, 400,000 paths, COS / pathwise + kink / LR. xi = 0.9: d2P/dtheta^2 -369.96 /
+  24,087 (23,583) / -358.61 (17.87), d2P/dxi^2 1.50 / 2,534 (2,538) / 1.10 (0.81),
+  d2P/dkappa^2 -0.35 / 10.67 (11.92) / -0.34 (0.01). xi = 0.3: pathwise has 37 to 210x smaller standard errors.
+- Standard errors cross at xi = 0.55 to 0.6 for all three rows, just past the half-Feller
+  line at 0.49. An LR row costs the same as a preaccumulated row, 0.30 s at 200,000 paths.
+- The pilot baseline cuts LR errors 1.8x at xi = 0.3 and 3.2x at xi = 0.9.
+- LR noise grows with steps: at xi = 0.9 gradient errors like n^0.35 to n^0.5, Hessian errors
+  like n^0.85 to n^0.93 (16 to 256 steps).
+- rough Bergomi gradient in 259 inputs (256 steps) for 2.91 single-thread pricings, against
+  518 for bumping; 1.12 pricings at 32 steps.
+- At H = 0.07, eta = 1.9, rho = -0.9, T = 1, the ATM option is 1.49 times as sensitive to the
+  first forward variance bucket as to the average one, the 10% OTM call 1.79, the 30% OTM put
+  0.85. rho = 0 keeps most of it (1.49, 1.33, 0.80), eta = 0.3 removes it.
+
+Notes:
+
+- kappa and theta were expected to behave like drift parameters under the likelihood ratio.
+  They do not under QE: for v near zero psi tends to xi^2 / (2 kappa theta) whatever dt is,
+  so the exponential branch carries an O(1) dependence on kappa and theta on every step spent
+  near zero, and their scores add up like a volatility parameter's.
+- Both LR and pathwise drop the derivative of the branch switch at psi = psi_c. On one step
+  from a fixed v0 it is absent, and over 64 steps it stays inside the noise against COS.
+- The rough Bergomi gradient engine runs per path, not across eight lanes like the pricer,
+  and does the O(n^2) convolution twice. Lanes and a shared FFT would bring 256 steps closer
+  to 1.5 pricings.
+
+Next: an LR estimator whose noise does not grow with the step count (a score on blocks of
+steps, or Daluiso's distributional second-order pathwise method as the cross-check the kink
+term still lacks), lane-vectorizing the rough Bergomi gradient, and using it as the Jacobian
+in `rbergomi.calibrate` with the forward variance curve free per expiry.
