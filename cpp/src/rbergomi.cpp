@@ -5,6 +5,7 @@
 #include <numbers>
 #include <stdexcept>
 
+#include "vl/dual.hpp"
 #include "vl/parallel.hpp"
 #include "vl/paths.hpp"
 #include "vl/ziggurat.hpp"
@@ -15,13 +16,43 @@ namespace {
 constexpr int kLanes = 8;
 static_assert(kBlock % kLanes == 0);
 
+template <class R>
 struct PairCov {
-    double c00, c01, c11;
+    R c00, c01, c11;
 };
 
-PairCov pair_cov(double H, double dt) {
-    const double a = H - 0.5;
-    return {dt, std::pow(dt, a + 1.0) / (a + 1.0), std::pow(dt, 2.0 * a + 1.0) / (2.0 * a + 1.0)};
+template <class R>
+PairCov<R> pair_cov(const R& H, double dt) {
+    using std::pow;
+    const R a = H - 0.5;
+    return {R(dt), pow(dt, a + 1.0) / (a + 1.0), pow(dt, 2.0 * a + 1.0) / (2.0 * a + 1.0)};
+}
+
+template <class R>
+R bstar_of(int k, const R& alpha) {
+    using std::pow;
+    const R a1 = alpha + 1.0;
+    return pow((pow(static_cast<double>(k), a1) - pow(k - 1.0, a1)) / a1, 1.0 / alpha);
+}
+
+template <class R>
+std::vector<R> kernel_of(const R& H, double dt, int n) {
+    using std::pow;
+    std::vector<R> g(n + 1, R(0.0));
+    for (int k = 2; k <= n; ++k) g[k] = pow(bstar_of(k, H - 0.5) * dt, H - 0.5);
+    return g;
+}
+
+template <class R>
+std::vector<R> variance_of(const R& H, double dt, int n) {
+    const auto g = kernel_of(H, dt, n);
+    std::vector<R> v(n + 1, R(0.0));
+    R acc = pair_cov(H, dt).c11;
+    for (int m = 1; m <= n; ++m) {
+        if (m >= 2) acc += dt * g[m] * g[m];
+        v[m] = 2.0 * H * acc;
+    }
+    return v;
 }
 
 double ncdf(double x) noexcept { return 0.5 * std::erfc(-x / std::numbers::sqrt2); }
@@ -41,26 +72,12 @@ std::size_t samples(std::size_t n, bool antithetic) {
 
 }
 
-double bstar(int k, double alpha) {
-    const double a1 = alpha + 1.0;
-    return std::pow((std::pow(k, a1) - std::pow(k - 1.0, a1)) / a1, 1.0 / alpha);
-}
+double bstar(int k, double alpha) { return bstar_of(k, alpha); }
 
-std::vector<double> hybrid_kernel(double H, double dt, int n) {
-    std::vector<double> g(n + 1, 0.0);
-    for (int k = 2; k <= n; ++k) g[k] = std::pow(bstar(k, H - 0.5) * dt, H - 0.5);
-    return g;
-}
+std::vector<double> hybrid_kernel(double H, double dt, int n) { return kernel_of(H, dt, n); }
 
 std::vector<double> hybrid_variance(double H, double dt, int n) {
-    const auto g = hybrid_kernel(H, dt, n);
-    std::vector<double> v(n + 1, 0.0);
-    double acc = pair_cov(H, dt).c11;
-    for (int m = 1; m <= n; ++m) {
-        if (m >= 2) acc += dt * g[m] * g[m];
-        v[m] = 2.0 * H * acc;
-    }
-    return v;
+    return variance_of(H, dt, n);
 }
 
 void rbergomi(const RoughBergomi& m, double T, std::span<const double> xi, bool antithetic,
@@ -133,6 +150,126 @@ void rbergomi(const RoughBergomi& m, double T, std::span<const double> xi, bool 
             }
         }
     });
+}
+
+void rbergomi_greeks(const RoughBergomi& m, double T, std::span<const double> xi,
+                     std::span<const double> k, bool antithetic, std::uint64_t seed,
+                     unsigned threads, std::size_t n_paths, const RBGreeks& out) {
+    if (!(m.H > 0.0 && m.H < 0.5 && m.eta >= 0.0 && std::fabs(m.rho) < 1.0))
+        throw std::invalid_argument("rough bergomi parameters out of range");
+    if (!(T > 0.0) || xi.empty()) throw std::invalid_argument("need T > 0 and at least one step");
+    if (!std::all_of(xi.begin(), xi.end(), [](double x) { return x > 0.0 && std::isfinite(x); }))
+        throw std::invalid_argument("greeks need a positive forward variance");
+    const std::size_t n = xi.size(), n_in = 3 + n, n_k = k.size(), cols = n_k * (1 + n_in);
+    if (out.price.size() != n_k || out.price_se.size() != n_k || out.grad.size() != n_k * n_in ||
+        out.grad_se.size() != n_k * n_in)
+        throw std::invalid_argument("output spans do not match the strikes and inputs");
+    const std::size_t paths = samples(n_paths, antithetic);
+    if (paths < 2) throw std::invalid_argument("need at least two samples");
+
+    using D = fwd::Dual<1>;
+    const int ni = static_cast<int>(n);
+    const double dt = T / ni;
+    const D H = D::seed(m.H, 0);
+    const auto g = kernel_of(H, dt, ni);
+    const auto var = variance_of(H, dt, ni);
+    const auto c = pair_cov(H, dt);
+    const D l00 = sqrt(c.c00), l10 = c.c01 / l00, l11 = sqrt(c.c11 - l10 * l10);
+    const D scale = sqrt(2.0 * H);
+    const double eta = m.eta, rho = m.rho, r2 = rho * rho, rb2 = 1.0 - r2;
+    const double inv_sqrt_2pi = std::numbers::inv_sqrtpi / std::numbers::sqrt2;
+
+    const std::size_t width = 2 * cols;
+    std::vector<double> sums((paths + kBlock - 1) / kBlock * width, 0.0);
+    const Ziggurat& normal = ziggurat();
+
+    for_blocks(paths, seed, threads, [&](Xoshiro256& gen, std::size_t begin, std::size_t end) {
+        double* acc = sums.data() + begin / kBlock * width;
+        std::vector<double> dW(n), w1(n), w1h(n), Y(n, 0.0), Yh(n, 0.0);
+        std::vector<double> res(cols), lg(n_in), qg(n_in);
+        const auto path = [&](double s, double weight) {
+            double q = 0.0, S1 = 0.0;
+            std::fill(lg.begin(), lg.end(), 0.0);
+            std::fill(qg.begin(), qg.end(), 0.0);
+            for (std::size_t t = 0; t < n; ++t) {
+                const double y = s * Y[t], dw = s * dW[t];
+                const double e = std::exp(eta * y - 0.5 * eta * eta * var[t].v);
+                const double V = xi[t] * e, sv = std::sqrt(V);
+                const double le = y - eta * var[t].v;
+                const double lh = eta * s * Yh[t] - 0.5 * eta * eta * var[t].d[0];
+                q += V;
+                S1 += sv * dw;
+                qg[0] += V * le;
+                qg[1] += V * lh;
+                lg[0] += 0.5 * sv * le * dw;
+                lg[1] += 0.5 * sv * lh * dw;
+                qg[3 + t] = e;
+                lg[3 + t] = 0.5 * dw * e / sv;
+            }
+            q *= dt;
+            for (std::size_t i = 0; i < n_in; ++i) {
+                qg[i] *= dt;
+                lg[i] = rho * lg[i] - 0.5 * r2 * qg[i];
+            }
+            lg[2] = S1 - rho * q;
+            const double ls1 = rho * S1 - 0.5 * r2 * q, f = std::exp(ls1);
+            const double w = rb2 * q, sd = std::sqrt(w);
+            for (std::size_t j = 0; j < n_k; ++j) {
+                const double kj = k[j], sg = kj < 0.0 ? -1.0 : 1.0;
+                const double d1 = (ls1 - kj) / sd + 0.5 * sd, n1 = ncdf(sg * d1);
+                const double pl = sg * f * n1;
+                const double pw = f * std::exp(-0.5 * d1 * d1) * inv_sqrt_2pi / (2.0 * sd);
+                double* o = res.data() + j * (1 + n_in);
+                o[0] += weight * sg * (f * n1 - std::exp(kj) * ncdf(sg * (d1 - sd)));
+                for (std::size_t i = 0; i < n_in; ++i)
+                    o[1 + i] += weight * (pl * lg[i] + pw * rb2 * qg[i]);
+                o[3] -= weight * pw * 2.0 * rho * q;
+            }
+        };
+        for (std::size_t i = begin; i < end; ++i) {
+            for (std::size_t j = 0; j < n; ++j) {
+                const double z0 = normal(gen), z1 = normal(gen);
+                dW[j] = l00.v * z0;
+                w1[j] = l10.v * z0 + l11.v * z1;
+                w1h[j] = l10.d[0] * z0 + l11.d[0] * z1;
+            }
+            for (std::size_t j = 0; j < n; ++j) normal(gen);
+            for (std::size_t t = 1; t < n; ++t) {
+                double a = 0.0, ah = 0.0;
+                for (std::size_t j = 0; j + 1 < t; ++j) {
+                    a += g[t - j].v * dW[j];
+                    ah += g[t - j].d[0] * dW[j];
+                }
+                Y[t] = scale.v * (w1[t - 1] + a);
+                Yh[t] = scale.d[0] * (w1[t - 1] + a) + scale.v * (w1h[t - 1] + ah);
+            }
+            std::fill(res.begin(), res.end(), 0.0);
+            path(1.0, antithetic ? 0.5 : 1.0);
+            if (antithetic) path(-1.0, 0.5);
+            for (std::size_t e = 0; e < cols; ++e) {
+                acc[2 * e] += res[e];
+                acc[2 * e + 1] += res[e] * res[e];
+            }
+        }
+    });
+
+    const double N = static_cast<double>(paths);
+    for (std::size_t e = 0; e < cols; ++e) {
+        double s = 0.0, s2 = 0.0;
+        for (std::size_t b = 0; b * width < sums.size(); ++b) {
+            s += sums[b * width + 2 * e];
+            s2 += sums[b * width + 2 * e + 1];
+        }
+        const double mean = s / N, se = std::sqrt(std::max(s2 / N - mean * mean, 0.0) / (N - 1.0));
+        const std::size_t j = e / (1 + n_in), i = e % (1 + n_in);
+        if (i == 0) {
+            out.price[j] = mean;
+            out.price_se[j] = se;
+        } else {
+            out.grad[j * n_in + i - 1] = mean;
+            out.grad_se[j * n_in + i - 1] = se;
+        }
+    }
 }
 
 constexpr double kControlZ = 5.0;

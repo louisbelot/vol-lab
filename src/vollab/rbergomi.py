@@ -195,6 +195,35 @@ def terminal(
     )
 
 
+class SmileGreeks(NamedTuple):
+    K: np.ndarray
+    price: np.ndarray
+    price_se: np.ndarray
+    grad: np.ndarray
+    grad_se: np.ndarray
+    dxi: np.ndarray
+    dxi_se: np.ndarray
+
+
+def greeks(
+    m: RoughBergomi,
+    K: ArrayLike,
+    T: float,
+    n_steps: int,
+    n_paths: int,
+    antithetic: bool = False,
+    seed: Seed = None,
+    threads: int = 0,
+) -> SmileGreeks:
+    K = np.atleast_1d(np.asarray(K, dtype=float))
+    xi = m.forward_variance(np.arange(n_steps) * (T / n_steps))
+    price, se, g, g_se = core.rbergomi_greeks(
+        m.eta, m.H, m.rho, T, xi, np.log(K), n_paths, antithetic, seed, threads
+    )
+    h_eta_rho = [1, 0, 2]
+    return SmileGreeks(K, price, se, g[:, h_eta_rho], g_se[:, h_eta_rho], g[:, 3:], g_se[:, 3:])
+
+
 def _pairs(x: np.ndarray, antithetic: bool) -> np.ndarray:
     return 0.5 * (x[: len(x) // 2] + x[len(x) // 2 :]) if antithetic else x
 

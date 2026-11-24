@@ -40,7 +40,7 @@ std::size_t count(int64_t n) {
 
 extern "C" {
 
-int vl_abi_version(void) { return 8; }
+int vl_abi_version(void) { return 9; }
 
 const char* vl_last_error(void) { return last_error.c_str(); }
 
@@ -129,6 +129,20 @@ int vl_rbergomi(double eta, double H, double rho, double T, const double* xi, in
         vl::rbergomi({eta, H, rho}, T, std::span(xi, static_cast<std::size_t>(n_steps)),
                      antithetic != 0, seed, threads_arg(threads),
                      {std::span(log_s, n), std::span(log_s1, n), std::span(qv, n)});
+    });
+}
+
+int vl_rbergomi_greeks(double eta, double H, double rho, double T, const double* xi,
+                       int n_steps, const double* k, int64_t n_k, int antithetic, uint64_t seed,
+                       int threads, int64_t n_paths, double* price, double* price_se,
+                       double* grad, double* grad_se) {
+    return guarded([&] {
+        if (n_steps < 1) throw std::invalid_argument("need at least one step");
+        const auto n = static_cast<std::size_t>(n_steps), nk = count(n_k), ng = nk * (3 + n);
+        vl::rbergomi_greeks({eta, H, rho}, T, std::span(xi, n), std::span(k, nk), antithetic != 0,
+                            seed, threads_arg(threads), count(n_paths),
+                            {std::span(price, nk), std::span(price_se, nk), std::span(grad, ng),
+                             std::span(grad_se, ng)});
     });
 }
 

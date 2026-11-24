@@ -48,6 +48,11 @@ VL_API int vl_rbergomi(double eta, double H, double rho, double T, const double*
                        int antithetic, uint64_t seed, int threads, int64_t n_out, double* log_s,
                        double* log_s1, double* qv);
 
+VL_API int vl_rbergomi_greeks(double eta, double H, double rho, double T, const double* xi,
+                              int n_steps, const double* k, int64_t n_k, int antithetic,
+                              uint64_t seed, int threads, int64_t n_paths, double* price,
+                              double* price_se, double* grad, double* grad_se);
+
 VL_API int vl_mixed_otm(const double* log_s1, const double* qv, int64_t n, double rho,
                         int antithetic, const double* k, int64_t n_k, int threads, double* price,
                         double* se);
