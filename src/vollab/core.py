@@ -13,7 +13,7 @@ from vollab.heston import Heston
 
 Backend = Literal["numpy", "cpp"]
 
-ABI = 7
+ABI = 8
 _LIBS = {"win32": "libvollab_core.dll", "darwin": "libvollab_core.dylib"}
 _F64 = np.ctypeslib.ndpointer(np.float64, flags="C_CONTIGUOUS")
 
@@ -132,7 +132,7 @@ def heston_qe(
     return S, v
 
 
-SENS = {"price": 0, "aad": 1, "forward": 2, "bump": 3, "preacc": 4}
+SENS = {"price": 0, "aad": 1, "forward": 2, "bump": 3, "preacc": 4, "lr": 5}
 
 
 def heston_qe_greeks(

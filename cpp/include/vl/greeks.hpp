@@ -13,7 +13,7 @@ struct HestonTerm {
     std::span<const double> theta;
 };
 
-enum class Sens { price, aad, forward, bump, preacc };
+enum class Sens { price, aad, forward, bump, preacc, lr };
 
 struct GreeksSpec {
     Sens mode = Sens::aad;

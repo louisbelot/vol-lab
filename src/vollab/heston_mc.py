@@ -14,7 +14,7 @@ from vollab.heston import Heston, HestonTerm
 from vollab.mc import MCResult, Seed, estimate
 
 Scheme = Literal["qe", "euler"]
-Method = Literal["preacc", "aad", "forward", "bump"]
+Method = Literal["preacc", "aad", "forward", "bump", "lr"]
 
 
 def variance_moments(h: Heston, v: np.ndarray, dt: float) -> tuple[np.ndarray, np.ndarray]:

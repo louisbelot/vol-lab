@@ -305,6 +305,152 @@ Hyper hyper(double x) {
 constexpr const char* kNoMartingale =
     "martingale correction undefined at this step size, use a smaller dt";
 
+class ScorePath {
+public:
+    ScorePath(std::span<const double> p, std::size_t row, double T, const QEOptions& opt)
+        : p_(p.begin(), p.end()),
+          row_(row),
+          sim_(p[2], p[3], p[4], T / opt.n_steps, opt.psi_c, opt.martingale),
+          step_(lift(2, 2), lift(3, 3), lift(4, 4), T / opt.n_steps, opt.psi_c, opt.martingale),
+          per_(static_cast<std::size_t>(opt.n_steps) / (p.size() - 5)) {}
+
+    [[gnu::flatten]] bool operator()(std::span<const double> u, double& a, double& b,
+                                     std::span<double> d) const {
+        std::fill(d.begin(), d.end(), 0.0);
+        a = b = 0.0;
+        double v = p_[1];
+        for (std::size_t k = 0; k < u.size(); ++k) {
+            const std::size_t j = 5 + k / per_;
+            double vn = v, dx = 0.0, w = 0.0;
+            if (!sim_.variance(vn, p_[j], u[k], dx, w)) return false;
+            Jet2 jv = k == 0 ? lift(0, 1) : Jet2(v), jdx, jw, lq;
+            if (!step_.scored(jv, lift(1, j), vn, jdx, jw, lq)) return false;
+            const std::array<std::size_t, 5> at{1, j, 2, 3, 4};
+            scatter(d, 0, at, jdx);
+            scatter(d, 1, at, jw);
+            scatter(d, 2, at, lq);
+            a += dx;
+            b += w;
+            v = vn;
+        }
+        return true;
+    }
+
+private:
+    Jet2 lift(std::size_t slot, std::size_t i) const {
+        Jet2 r(Jet::seed(p_[i], slot));
+        r.d[0] = row_ == i ? 1.0 : 0.0;
+        return r;
+    }
+
+    void scatter(std::span<double> d, std::size_t q, const std::array<std::size_t, 5>& at,
+                 const Jet2& y) const {
+        const std::size_t n = p_.size();
+        double* g = d.data() + q * n;
+        double* r = d.data() + (3 + q) * n;
+        for (std::size_t l = 0; l < 5; ++l) {
+            g[at[l]] += y.v.d[l];
+            r[at[l]] += y.d[0].d[l];
+        }
+    }
+
+    std::vector<double> p_;
+    std::size_t row_;
+    QEStep<double> sim_;
+    QEStep<Jet2> step_;
+    std::size_t per_;
+};
+
+void likelihood_ratio(std::span<const double> p, double T, const QEOptions& opt,
+                      std::span<const double> K, std::size_t row, std::uint64_t seed,
+                      unsigned threads, std::size_t n_paths, const GreeksOut& out) {
+    const std::size_t n_in = p.size(), n_k = K.size();
+    const std::size_t steps = static_cast<std::size_t>(opt.n_steps);
+    const bool second = !out.hess.empty();
+    const double F = p[0];
+    const ScorePath path(p, second ? row : n_in, T, opt);
+    const Ziggurat& normal = ziggurat();
+    std::atomic<bool> ok{true};
+
+    const auto sweep = [&](std::uint64_t s, std::size_t n, const std::vector<double>* base,
+                           std::size_t stride) {
+        const std::size_t w = stride * n_k;
+        std::vector<double> sums((n + kBlock - 1) / kBlock * w, 0.0);
+        for_blocks(n, s, threads, [&](Xoshiro256& g, std::size_t begin, std::size_t end) {
+            Sums acc{std::span<double>(sums).subspan(begin / kBlock * w, w), stride};
+            std::vector<double> u(steps), d(6 * n_in), gk(n_in), e(n_in), hk(n_in);
+            const double *da = d.data(), *db = da + n_in, *ds = db + n_in;
+            const double *ra = ds + n_in, *rb = ra + n_in, *rs = rb + n_in;
+            for (std::size_t i = begin; i < end; ++i) {
+                for (std::size_t k = 0; k < steps; ++k) {
+                    u[k] = g.uniform();
+                    normal(g);
+                }
+                double a = 0.0, b = 0.0;
+                if (!path(u, a, b, d)) {
+                    ok.store(false, std::memory_order_relaxed);
+                    return;
+                }
+                for (std::size_t j = 0; j < n_k; ++j) {
+                    const Payoff c = call(F, a, b, K[j], true);
+                    for (std::size_t q = 0; q < n_in; ++q) gk[q] = c.ca * da[q] + c.cb * db[q];
+                    gk[0] += c.cF;
+                    if (!base) {
+                        acc.add(j, c.c, gk, {});
+                        continue;
+                    }
+                    const double* gb = base->data() + j * (1 + n_in);
+                    const double dc = c.c - gb[0];
+                    for (std::size_t q = 0; q < n_in; ++q) e[q] = gk[q] + dc * ds[q];
+                    if (second) {
+                        const double aq = da[row], bq = db[row], sq = ds[row];
+                        const double gq = gk[row] - gb[1 + row];
+                        for (std::size_t q = 0; q < n_in; ++q)
+                            hk[q] = c.caa * da[q] * aq + c.cab * (da[q] * bq + aq * db[q]) +
+                                    c.cbb * db[q] * bq + c.ca * ra[q] + c.cb * rb[q] +
+                                    gq * ds[q] + (gk[q] - gb[1 + q]) * sq +
+                                    dc * (rs[q] + sq * ds[q]);
+                        if (row == 0) {
+                            for (std::size_t q = 0; q < n_in; ++q)
+                                hk[q] += (c.caa * da[q] + c.cab * db[q]) / F;
+                            hk[0] += c.cFF;
+                        } else {
+                            hk[0] += (c.caa * aq + c.cab * bq) / F;
+                        }
+                    }
+                    acc.add(j, c.c, e, std::span<const double>(hk).first(second ? n_in : 0));
+                }
+            }
+        });
+        if (!ok) throw std::domain_error(kNoMartingale);
+        return sums;
+    };
+
+    const std::size_t n_pilot = std::max<std::size_t>(n_paths / 16, 1024);
+    const std::size_t pilot_stride = 2 + 2 * n_in;
+    const auto pilot = sweep(seed ^ 0x6a09e667f3bcc909ULL, n_pilot, nullptr, pilot_stride);
+    std::vector<double> base(n_k * (1 + n_in));
+    for (std::size_t j = 0; j < n_k; ++j)
+        for (std::size_t q = 0; q <= n_in; ++q) {
+            double se = 0.0;
+            moments(pilot, pilot_stride * n_k, j * pilot_stride + 2 * q, n_pilot,
+                    base[j * (1 + n_in) + q], se);
+        }
+
+    const std::size_t stride = 2 + 2 * n_in * (second ? 2 : 1), w = stride * n_k;
+    const auto sums = sweep(seed, n_paths, &base, stride);
+    for (std::size_t j = 0; j < n_k; ++j) {
+        const std::size_t at = j * stride;
+        moments(sums, w, at, n_paths, out.price[j], out.price_se[j]);
+        for (std::size_t i = 0; i < n_in; ++i) {
+            const std::size_t o = j * n_in + i;
+            moments(sums, w, at + 2 + 2 * i, n_paths, out.grad[o], out.grad_se[o]);
+            if (second)
+                moments(sums, w, at + 2 + 2 * (n_in + i), n_paths, out.hess[o], out.hess_se[o]);
+        }
+    }
+}
+
 }
 
 void heston_qe_greeks(const HestonTerm& h, double F, double T, const QEOptions& opt,
@@ -322,12 +468,17 @@ void heston_qe_greeks(const HestonTerm& h, double F, double T, const QEOptions& 
     if (second && (!spec.mixed || spec.mode == Sens::price || spec.mode == Sens::bump))
         throw std::invalid_argument("a hessian row needs the mixed estimator and AD");
     if (second && row >= n_in) throw std::invalid_argument("hessian row out of range");
-    if (second && row > 0 && spec.mode != Sens::aad && spec.mode != Sens::preacc)
+    if (second && row > 0 && spec.mode != Sens::aad && spec.mode != Sens::preacc &&
+        spec.mode != Sens::lr)
         throw std::invalid_argument("hessian rows other than F need the aad tape");
+    if (spec.mode == Sens::lr && !spec.mixed)
+        throw std::invalid_argument("the likelihood ratio needs the mixed estimator");
 
     std::vector<double> p{F, h.v0, h.kappa, h.xi, h.rho};
     p.insert(p.end(), h.theta.begin(), h.theta.end());
     check(p);
+    if (spec.mode == Sens::lr)
+        return likelihood_ratio(p, T, opt, K, row, seed, threads, n_paths, out);
 
     std::vector<double> dh(n_in);
     std::vector<std::vector<double>> bumped;
@@ -396,6 +547,8 @@ void heston_qe_greeks(const HestonTerm& h, double F, double T, const QEOptions& 
         const auto fail = [&] { ok.store(false, std::memory_order_relaxed); };
 
         switch (spec.mode) {
+        case Sens::lr:
+            break;
         case Sens::price: {
             const Path<double> path(p, T, opt, mixed);
             for (std::size_t i = begin; i < end; ++i) {
