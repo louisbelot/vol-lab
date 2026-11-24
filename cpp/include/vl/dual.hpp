@@ -84,6 +84,11 @@ struct Dual {
         using std::log;
         return chain(log(x.v), x, 1.0 / x.v);
     }
+    friend Dual pow(const Dual& x, const Dual& y) noexcept { return exp(y * log(x)); }
+    friend Dual pow(double x, const Dual& y) noexcept {
+        using std::log;
+        return exp(y * log(x));
+    }
     friend Dual sqrt(const Dual& x) noexcept {
         using std::sqrt;
         const T s = sqrt(x.v);
