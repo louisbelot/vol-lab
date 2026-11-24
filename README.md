@@ -367,6 +367,8 @@ r = rbergomi.smile(
     estimator="mixed", antithetic=True, backend="cpp",
 )
 r.iv, r.iv_stderr  # [0.3074, 0.2069, 0.1472] +- [0.0007, 0.0004, 0.0005]
+g = rbergomi.greeks(m, np.exp([-0.2, 0.0, 0.2]), T=1.0, n_steps=64, n_paths=200_000, seed=1)
+g.grad, g.dxi  # dP/d(H, eta, rho) per strike, and dP/dxi for each of the 64 steps
 
 fv = varswap.ForwardVariance(T=[0.1, 0.5], W=[0.003, 0.019])  # variance swap total variances
 fv.xi  # array([0.03, 0.04]), piecewise-constant forward variance
@@ -2624,6 +2626,81 @@ step the path spends near zero. At 64 steps that is still far better than pathwi
 line. Making it step-independent would need a coarser score (a conditional expectation over a
 block of steps, or Daluiso's distributional pathwise second derivative), which is the next
 thing to try.
+
+### Pathwise Greeks for rough Bergomi
+
+The QE work needed a tape because the Heston step is a pile of nonlinear algebra. The rough
+Bergomi engine is simpler, and its whole adjoint fits in a page of hand-written code
+(`vl::rbergomi_greeks`, `rbergomi.greeks`). The mixed estimator only needs two numbers per path,
+the conditional log-forward ls1 = rho sum sqrt(V_t) dW_t - rho^2 q / 2 and the integrated
+variance q = sum V_t dt, with V_t = xi_t exp(eta Y_t - eta^2 Var(Y_t) / 2). Every input reaches
+them through V_t:
+
+    d log V_t / d eta = Y_t - eta Var(Y_t)
+    d log V_t / d H   = eta dY_t/dH - eta^2 dVar(Y_t)/dH / 2
+    d V_t / d xi_t    = V_t / xi_t
+
+and rho enters ls1 and the conditional variance (1 - rho^2) q directly. H is the only input
+that touches the Volterra process: it moves the hybrid kernel g(b*_k dt), the 2x2 covariance
+of the near-field pair (dW, w1) and so its Cholesky factor, the scale sqrt(2H) and the scheme
+variance. All of that runs once per call in `fwd::Dual<1>` (which now has `pow`), and the
+path carries dY/dH by a second convolution alongside Y. The derivative of the Black price in
+ls1 and in total variance closes the chain, so a path gives the price and its gradient in
+eta, H, rho and every forward variance step at once. Antithetic pairs are supported, and the
+prices are exactly the mixed estimator without its control variate (same draws as
+`vl_rbergomi`, equal to 1e-12).
+
+Checks: central differences of the same estimator on common random numbers agree with the
+pathwise gradient to 1e-6 relative in eta, H, rho and the xi buckets, which is the strongest
+test available because the per-path map is smooth. Against an independent implementation,
+the numpy hybrid scheme (FFT convolution, different draws) bumped in H, eta and rho, the
+gradient agrees within 4 combined standard errors at three strikes. With eta = 0 and rho = 0
+the price is Black-Scholes on the integrated forward variance and each xi gradient equals the
+total-variance vega times dt to 1e-13. The xi buckets sum to the slope under a parallel shift
+of a sloped curve to 1e-6.
+
+Cost, single thread, 100,000 antithetic paths, 11 strikes (`examples/rbergomi_greeks.py`), where
+the pricing is `vl_rbergomi` plus `vl_mixed_otm`:
+
+| steps | inputs | pricing | gradient | ratio | bumped pricings |
+|---|---|---|---|---|---|
+| 32 | 35 | 0.102 s | 0.115 s | 1.12 | 70 |
+| 64 | 67 | 0.139 s | 0.205 s | 1.47 | 134 |
+| 128 | 131 | 0.228 s | 0.454 s | 1.99 | 262 |
+| 256 | 259 | 0.460 s | 1.340 s | 2.91 | 518 |
+
+The ratio grows with the step count because the gradient engine runs the O(n^2) convolution
+twice (Y and dY/dH) and per path, where the pricer runs it once across eight lanes.
+
+At the BLP parameters (H = 0.07, eta = 1.9, rho = -0.9, xi = 0.235^2), T = 1, 64 steps,
+2,000,000 paths:
+
+| log K | price | d/dH | d/deta | d/drho |
+|---|---|---|---|---|
+| -0.30 | 0.01676 (0.00004) | 0.01700 (0.00024) | -0.00061 (0.00002) | -0.00461 (0.00006) |
+| -0.15 | 0.03532 (0.00006) | -0.01990 (0.00032) | -0.00512 (0.00002) | -0.00253 (0.00008) |
+| 0.00 | 0.07883 (0.00006) | -0.10970 (0.00046) | -0.01214 (0.00004) | 0.00864 (0.00010) |
+| 0.10 | 0.03174 (0.00004) | -0.16005 (0.00038) | -0.01120 (0.00003) | 0.02179 (0.00008) |
+
+The forward variance gradient is the more interesting output. Under Black-Scholes, or any
+model where variance is deterministic, every option is equally sensitive to every bucket of
+the curve. Under rough Bergomi it is not:
+
+![forward variance sensitivity by bucket](docs/rbergomi_xi_profile.png)
+
+The ATM option is 1.49 times as sensitive to the first 1/64 of a year as to the average
+bucket, the 10% OTM call 1.79 times, and the 30% OTM put only 0.85 times. Rerunning with
+rho = 0 keeps most of the tilt (ATM 1.49, OTM call 1.33, OTM put 0.80), and with eta = 0.3 it
+disappears (all within 1% of flat), so vol of vol drives it and correlation only skews it
+across strikes. A reading that fits these numbers: bumping xi_t multiplies V_t on every path
+by the same amount, so the gradient is the option's total-variance vega averaged with weights
+e_t = V_t / xi_t. Near the money the price is concave in total variance, so paths where e_t is
+high (high integrated variance) carry a smaller vega. Y is self-similar, so the window of the
+path that Y_t is correlated with scales with t, and an early bucket is close to independent of
+the integrated variance while a late one is not. Far out of the money the price is convex in
+total variance and the sign of that covariance flips. For hedging with variance swaps or VIX
+futures this says the hedge ratio on the front of the curve is not the one Black-Scholes vega
+suggests.
 
 ### Realized volatility from daily bars
 
