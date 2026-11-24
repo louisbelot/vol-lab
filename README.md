@@ -2520,7 +2520,7 @@ first step's density gets narrower), pathwise noise explodes once xi passes the 
 line, and they cross at about xi = 0.6. Past 0.6 the pathwise standard errors in the chart are
 sample values of an estimator without a finite variance, so they understate the problem. Rows
 in F and rho stay pathwise everywhere; rows in kappa, xi and theta still have the tangent
-problem below the half-Feller line.
+problem below the half-Feller line, which the per-step likelihood ratio further down removes.
 
 #### Preaccumulated Hessian rows
 
@@ -2547,6 +2547,83 @@ Rows match the tape to 1e-10 in every entry, with and without the kink term, and
 | 69 | 37.5 | 7.5 | 10.3 | 4.1 |
 
 Run-to-run noise on this machine is about 10%, which is why the kink column is not monotone.
+
+#### Every row by likelihood ratio
+
+The first-step trick generalizes. Hold the whole variance path fixed and write the price as
+an integral against the product of QE transition densities q(v_{k+1} | v_k). Conditional on
+that path, the mixed payoff c(a, b) is a smooth function of the inputs through the step
+constants (the martingale correction, K1, K2, K3), so
+
+    dP/dx_i = E[ c_i + c S_i ]
+    d2P/dx_i dx_q = E[ c_iq + c_i S_q + c_q S_i + c (S_iq + S_i S_q) ]
+
+where S is the sum over steps of log q, and c_i, c_iq are derivatives of the payoff with every
+v_k frozen. No derivative ever flows along the path, so the tangent blow-up below the
+half-Feller line cannot happen. `method="lr"` (with `mixed=True`) in `heston_mc.greeks` runs
+this. Each step is simulated in plain doubles, then rerun in the same `Dual<1, Dual<5>>` jet as
+the preaccumulated rows, pinned at the simulated v', and `QEStep::scored` returns the drift,
+the variance increment and the log-density from one evaluation of the step's law. The jet is
+seeded in v only on the first step (v0 is the only input that is not a constant of every
+step), and its five local entries scatter into the global gradient and row of a, b and S.
+
+The raw score terms are noisy, so every c and c_i multiplying a score gets a baseline: a pilot
+of n/16 paths on an independent seed estimates E[c] and E[c_i] per strike, and the main pass
+uses (c - E[c]) and (c_i - E[c_i]). Because the pilot is independent and E[S] = 0, the mean is
+unchanged. At 64 steps and 200,000 paths it cuts the standard errors of the xi gradient and the
+xi row by 1.8x at xi = 0.3 and 3.2x at xi = 0.9. Prices are bit-for-bit the price mode's, a
+row costs the same as a preaccumulated row (0.30 s for 200,000 paths of 64 steps), rows are
+symmetric to 1e-9, and bucket gradients sum to the flat theta gradient to 1e-9.
+
+On one QE step the gradient and the kappa, xi and theta rows match second differences of
+Simpson quadrature in all six inputs at three strikes, in both branches. Above the half-Feller
+line they agree with the preaccumulated pathwise rows within 4 combined standard errors at
+200,000 paths. Both estimators drop the same term: the QE law switches branch where psi
+crosses psi_c, and a bump in the inputs moves that boundary, so the derivative of the
+discretized price has a boundary piece neither path nor density sees. Moment matching keeps
+it small, and the comparisons with COS below are inside the noise.
+
+ATM, 64 steps, 400,000 paths (`examples/qe_lr.py`), kappa = 1.5, theta = v0 = 0.04:
+
+| xi | entry | COS | pathwise + kink | likelihood ratio |
+|---|---|---|---|---|
+| 0.3 | d2P/dkappa^2 | -0.11 | -0.11 (0.00) | -0.08 (0.04) |
+| 0.3 | d2P/dxi^2 | -4.41 | -4.41 (0.09) | 7.33 (18.15) |
+| 0.3 | d2P/dtheta^2 | -356.43 | -358.16 (1.31) | -282.19 (80.60) |
+| 0.5 | d2P/dkappa^2 | -0.25 | -0.25 (0.01) | -0.30 (0.04) |
+| 0.5 | d2P/dxi^2 | -0.39 | -0.47 (0.55) | 2.75 (5.34) |
+| 0.5 | d2P/dtheta^2 | -402.51 | -405.99 (15.59) | -450.52 (69.92) |
+| 0.9 | d2P/dkappa^2 | -0.35 | 10.67 (11.92) | -0.34 (0.01) |
+| 0.9 | d2P/dxi^2 | 1.50 | 2,534 (2,538) | 1.10 (0.81) |
+| 0.9 | d2P/dtheta^2 | -369.96 | 24,087 (23,583) | -358.61 (17.87) |
+
+![noise of pathwise and likelihood-ratio rows](docs/qe_lr.png)
+
+The picture from v0 repeats for all three rows, and the crossover sits at xi = 0.55 to 0.6,
+just past the half-Feller line at 0.49. The pathwise curves past 0.7 are sample standard
+deviations of estimators without a finite variance, which is why they jump around.
+
+The likelihood ratio is not free, though, and the price is paid in the step count. At xi = 0.9
+and 200,000 paths:
+
+| steps | d/dkappa | d2/dkappa2 | d/dxi | d2/dxi2 | d/dtheta | d2/dtheta2 |
+|---|---|---|---|---|---|---|
+| 16 | 0.0047 | 0.006 | 0.0310 | 0.327 | 0.166 | 7.55 |
+| 32 | 0.0057 | 0.010 | 0.0425 | 0.606 | 0.206 | 13.73 |
+| 64 | 0.0072 | 0.018 | 0.0592 | 1.132 | 0.266 | 25.22 |
+| 128 | 0.0094 | 0.034 | 0.0829 | 2.200 | 0.350 | 47.00 |
+| 256 | 0.0123 | 0.061 | 0.1163 | 4.320 | 0.458 | 85.29 |
+
+Gradient errors grow like n^0.35 to n^0.5 and Hessian errors like n^0.85 to n^0.93. For xi
+that is the usual story for a volatility parameter: each step's score is O(1), so S has
+variance of order n and S^2 of order n^2. kappa and theta look like drift parameters and
+should not behave this way in a diffusion, but QE's exponential branch near zero does not
+scale with dt: for v near 0, psi tends to xi^2 / (2 kappa theta) whatever the step, so the
+atom probability and the exponential rate carry an O(1) dependence on kappa and theta on every
+step the path spends near zero. At 64 steps that is still far better than pathwise below the
+line. Making it step-independent would need a coarser score (a conditional expectation over a
+block of steps, or Daluiso's distributional pathwise second derivative), which is the next
+thing to try.
 
 ### Realized volatility from daily bars
 
