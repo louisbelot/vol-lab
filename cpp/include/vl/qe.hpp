@@ -53,14 +53,14 @@ public:
     }
 
     R log_density(const R& v, const R& theta, double vn) const {
+        return density(law(v, theta), vn);
+    }
+
+    bool scored(R& v, const R& theta, double vn, R& dx, R& w, R& lq) const {
         const Law l = law(v, theta);
-        if (l.quadratic) {
-            const R r = sqrt(vn / l.a), c = sqrt(l.b2);
-            return log(1.0 + exp(-2.0 * r * c)) - 0.5 * (r - c) * (r - c) - 0.5 * log(l.a * vn) -
-                   kLogTwoSqrtTwoPi;
-        }
-        if (vn == 0.0) return log(l.p);
-        return log((1.0 - l.p) * l.beta) - l.beta * vn;
+        lq = density(l, vn);
+        const R pin(vn);
+        return advance(l, v, theta, 0.0, &pin, dx, w);
     }
 
     bool variance(R& v, const R& theta, double u, R& dx, R& w) const {
@@ -82,8 +82,22 @@ public:
 private:
     static constexpr double kLogTwoSqrtTwoPi = 1.6120857137646178;
 
+    R density(const Law& l, double vn) const {
+        if (l.quadratic) {
+            const R r = sqrt(vn / l.a), c = sqrt(l.b2);
+            return log(1.0 + exp(-2.0 * r * c)) - 0.5 * (r - c) * (r - c) - 0.5 * log(l.a * vn) -
+                   kLogTwoSqrtTwoPi;
+        }
+        if (vn == 0.0) return log(l.p);
+        return log((1.0 - l.p) * l.beta) - l.beta * vn;
+    }
+
     bool step(R& v, const R& theta, double u, const R* pin, R& dx, R& w) const {
-        const Law l = law(v, theta);
+        return advance(law(v, theta), v, theta, u, pin, dx, w);
+    }
+
+    bool advance(const Law& l, R& v, const R& theta, double u, const R* pin, R& dx,
+                 R& w) const {
         R vn = 0.0, log_mgf = 0.0;
         if (l.quadratic) {
             if (pin) {
