@@ -1,3 +1,5 @@
+from dataclasses import replace
+
 import numpy as np
 import pytest
 from backends import BACKENDS, needs_core
@@ -5,6 +7,7 @@ from scipy.integrate import quad
 
 from vollab import rbergomi as rb
 from vollab import surface, varswap
+from vollab.bs import black_otm
 
 BLP = rb.RoughBergomi(xi=0.235**2, eta=1.9, H=0.07, rho=-0.9)
 
@@ -228,3 +231,36 @@ def test_rejects_bad_input():
         rb.smile(BLP, [1.0], 0.1, 4, 100, estimator="turbo")
     with pytest.raises(ValueError, match="rho"):
         rb.mixed_otm(np.zeros(4), np.ones(4), 1.5, [0.0])
+
+
+def numpy_slope(m, name, k, T, n_steps, n_paths, h=1e-4):
+    out = []
+    for sign in (1.0, -1.0):
+        b = replace(m, **{name: getattr(m, name) + sign * h})
+        p = rb.terminal(b, T, n_steps, n_paths, seed=11)
+        out.append(black_otm(p.log_s1, k, (1 - b.rho**2) * p.qv))
+    d = (out[0] - out[1]) / (2 * h)
+    return d.mean(), d.std(ddof=1) / np.sqrt(d.size)
+
+
+@needs_core
+def test_pathwise_greeks_match_numpy_bumps():
+    m = rb.RoughBergomi(0.04, eta=1.5, H=0.1, rho=-0.7)
+    K = np.array([0.85, 1.0, 1.1])
+    g = rb.greeks(m, K, 0.5, 32, 100_000, antithetic=True, seed=3)
+    for i, name in enumerate(("H", "eta", "rho")):
+        for j, k in enumerate(np.log(K)):
+            ref, se = numpy_slope(m, name, k, 0.5, 32, 50_000)
+            assert abs(g.grad[j, i] - ref) < 4 * np.hypot(se, g.grad_se[j, i]), (name, j)
+
+
+@needs_core
+def test_forward_variance_buckets_sum_to_a_parallel_shift():
+    m = rb.RoughBergomi(lambda t: 0.03 + 0.02 * t, eta=1.9, H=0.07, rho=-0.9)
+    K = np.array([0.9, 1.0, 1.2])
+    g = rb.greeks(m, K, 1.0, 40, 20_000, seed=5)
+    h = 1e-5
+    up = rb.greeks(replace(m, xi=lambda t: 0.03 + h + 0.02 * t), K, 1.0, 40, 20_000, seed=5)
+    dn = rb.greeks(replace(m, xi=lambda t: 0.03 - h + 0.02 * t), K, 1.0, 40, 20_000, seed=5)
+    np.testing.assert_allclose(g.dxi.sum(axis=1), (up.price - dn.price) / (2 * h), rtol=1e-6)
+    assert g.dxi.shape == (3, 40) and np.all(g.dxi > 0)
