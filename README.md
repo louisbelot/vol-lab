@@ -373,6 +373,8 @@ g.grad, g.dxi  # dP/d(H, eta, rho) per strike, and dP/dxi for each of the 64 ste
 fv = varswap.ForwardVariance(T=[0.1, 0.5], W=[0.003, 0.019])  # variance swap total variances
 fv.xi  # array([0.03, 0.04]), piecewise-constant forward variance
 rbergomi.calibrate(smiles, xi=fv, backend="cpp")  # fits H, eta and rho with xi held fixed
+fit = rbergomi.calibrate_curve(smiles)  # H, eta, rho and one xi per expiry, exact Jacobian
+fit.model.xi.xi, fit.rmse  # fitted forward variance steps, weighted vol RMSE per expiry
 
 from vollab import bergomi
 
@@ -2664,13 +2666,27 @@ the pricing is `vl_rbergomi` plus `vl_mixed_otm`:
 
 | steps | inputs | pricing | gradient | ratio | bumped pricings |
 |---|---|---|---|---|---|
-| 32 | 35 | 0.102 s | 0.115 s | 1.12 | 70 |
-| 64 | 67 | 0.139 s | 0.205 s | 1.47 | 134 |
-| 128 | 131 | 0.228 s | 0.454 s | 1.99 | 262 |
-| 256 | 259 | 0.460 s | 1.340 s | 2.91 | 518 |
+| 32 | 35 | 0.109 s | 0.117 s | 1.07 | 70 |
+| 64 | 67 | 0.146 s | 0.194 s | 1.33 | 134 |
+| 128 | 131 | 0.280 s | 0.433 s | 1.55 | 262 |
+| 256 | 259 | 0.565 s | 0.847 s | 1.50 | 518 |
+| 512 | 515 | 1.204 s | 1.751 s | 1.45 | 1030 |
+| 1024 | 1027 | 2.559 s | 3.480 s | 1.36 | 2054 |
 
-The ratio grows with the step count because the gradient engine runs the O(n^2) convolution
-twice (Y and dY/dH) and per path, where the pricer runs it once across eight lanes.
+The first version of the gradient engine ran per path and did the O(n^2) Volterra sum twice
+(Y and dY/dH), and its ratio grew to 2.9 at 256 steps. Two changes fixed that. The gradient
+now runs eight paths at a time with the lane index innermost, like the pricer, which took 256
+steps from 1.45 s to 1.05 s with bit-identical output. Then both engines got an FFT
+convolution (`vl::LaneConvolution`): zero-pad to N = 2^ceil(log2 2n), one forward transform
+of the eight lanes of dW, a pointwise product, one inverse. The gradient needs Y and dY/dH
+from the same draws, so it packs the two kernels into one complex spectrum G + i dG/dH and
+reads Y off the real part of the inverse and dY/dH off the imaginary part: two transforms for
+both. The butterflies run across the eight lanes, so the twiddle factor is loaded once per
+eight paths and the inner loop vectorizes. A scalar radix-2 FFT done per pair of paths lost
+to the lane-vectorized direct sum at every size up to 1024. The lane FFT ties the direct sum
+near n K = 256 (K the number of kernels) and switches on at n K >= 512; at 1024
+steps it takes the pricer from 1.00 s to 0.55 s and the gradient from 1.70 s to 0.81 s
+(25,000 paths). The FFT and the direct sum agree to 3e-14 relative on prices and gradients.
 
 At the BLP parameters (H = 0.07, eta = 1.9, rho = -0.9, xi = 0.235^2), T = 1, 64 steps,
 2,000,000 paths:
@@ -2701,6 +2717,57 @@ the integrated variance while a late one is not. Far out of the money the price 
 total variance and the sign of that covariance flips. For hedging with variance swaps or VIX
 futures this says the hedge ratio on the front of the curve is not the one Black-Scholes vega
 suggests.
+
+#### Calibrating the forward variance curve with the exact Jacobian
+
+`rbergomi.calibrate` holds the forward variance curve at the variance swap strip and fits H,
+eta and rho by finite differences. The strip is model-free but noisy: on the 17 Nov 2026 SPY
+close it puts the forward vol between 31 and 44 days at 17.2% and the next interval at 31.1%,
+while the ATM vols of the seven expiries run smoothly from 23.0% down to 18.8%. Small errors
+in total variance become large ones in its differences over short intervals. `rbergomi.calibrate_curve` fits the curve instead, one flat forward variance per
+expiry interval, alongside H, eta and rho, so ten parameters for seven expiries.
+
+Finite differences would cost ten extra smile evaluations per Jacobian. The pathwise engine
+already gives dP/dH, dP/deta, dP/drho and dP/dxi for every simulation step, so the Jacobian is
+one gradient call per expiry: step buckets are summed into the piece of the curve they fall
+in, and price sensitivities become implied vol sensitivities through dIV = dP / vega. The
+residuals come from the cheaper pricer on the same seeds, and the two agree to 1e-15, so the
+optimizer sees one smooth objective and its exact derivative. Against central differences of
+that objective on common random numbers the Jacobian agrees to 1e-8 relative in all inputs.
+This is the adjoint Monte Carlo calibration of Kaebe, Maruhn and Sachs (2009), with a
+hand-written pathwise gradient in place of their adjoint equations.
+
+`examples/spy_rbergomi_curve.py` runs both fits on the last snapshot of each of the eight
+cached SPY sessions, seven expiries from about one week to three months, 5 to 95 delta, 128
+steps and 40,000 antithetic paths, then scores each model on 200,000 fresh paths:
+
+| session | strip xi: H | eta | rho | RMSE | fitted xi: H | eta | rho | RMSE |
+|---|---|---|---|---|---|---|---|---|
+| 2026-10-19 | 0.148 | 3.27 | -0.716 | 0.523 | 0.156 | 2.91 | -0.729 | 0.228 |
+| 2026-10-20 | 0.205 | 3.44 | -0.617 | 0.467 | 0.218 | 3.06 | -0.656 | 0.209 |
+| 2026-10-22 | 0.196 | 3.48 | -0.652 | 0.546 | 0.221 | 3.14 | -0.682 | 0.202 |
+| 2026-10-23 | 0.169 | 3.30 | -0.712 | 0.611 | 0.233 | 3.10 | -0.718 | 0.206 |
+| 2026-10-27 | 0.178 | 2.95 | -0.647 | 0.441 | 0.229 | 3.04 | -0.645 | 0.185 |
+| 2026-10-28 | 0.209 | 3.15 | -0.612 | 0.489 | 0.237 | 3.09 | -0.628 | 0.189 |
+| 2026-11-06 | 0.111 | 2.98 | -0.897 | 0.789 | 0.199 | 3.00 | -0.813 | 0.266 |
+| 2026-11-17 | 0.143 | 3.10 | -0.761 | 0.821 | 0.215 | 2.95 | -0.752 | 0.301 |
+
+RMSE is the vega-weighted (bid/ask) implied vol error in vol points, averaged over the
+expiries. The fitted curve has seven more parameters, so it fitting better is not the
+finding. The finding is where the parameters go: with the curve free, H lands at 0.16 to
+0.24 and eta at 2.9 to 3.1 on every session, while with the strip H wanders from 0.11 to
+0.21 and rho from -0.61 to -0.90 to absorb the strip's wiggles. On 6 Nov the strip fit hits
+rho = -0.90 and H = 0.11; the free fit gives -0.81 and 0.20.
+
+![rough Bergomi with a fitted forward variance curve](docs/spy_rbergomi_curve.png)
+
+On the 17 Nov session the exact-Jacobian fit takes 9.4 s and the same fit by finite
+differences (scipy's two-point scheme on the same objective) 66.0 s, and the two land on the
+same ten parameters to 1.5e-5.
+
+Both fits stop on the gradient tolerance after 7 evaluations, so the speedup is all in the
+cost of a Jacobian: one gradient call (about 1.5 to 2 pricings at 128 steps) against eleven
+pricings.
 
 ### Realized volatility from daily bars
 
