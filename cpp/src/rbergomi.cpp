@@ -1,11 +1,14 @@
 #include "vl/rbergomi.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <numbers>
+#include <optional>
 #include <stdexcept>
 
 #include "vl/dual.hpp"
+#include "vl/fft.hpp"
 #include "vl/parallel.hpp"
 #include "vl/paths.hpp"
 #include "vl/ziggurat.hpp"
@@ -64,6 +67,46 @@ double black_otm(double f, double log_f, double K, double k, double w, double s)
     return s * (f * ncdf(s * d1) - K * ncdf(s * (d1 - sd)));
 }
 
+constexpr std::size_t kFftFrom = 512;
+
+template <std::size_t K>
+class Volterra {
+public:
+    using Work = LaneConvolution<kLanes>::Work;
+
+    Volterra(const std::array<std::vector<double>, K>& g, std::size_t n) : n_(n) {
+        for (std::size_t k = 0; k < K; ++k) rev_[k].assign(g[k].rbegin(), g[k].rend());
+        if (n * K >= kFftFrom) fft_.emplace(n, std::span(g));
+    }
+
+    Work work() const { return fft_ ? fft_->work() : Work{}; }
+
+    void operator()(const std::vector<double>& dW, std::array<std::vector<double>, K>& out,
+                    Work& w) const {
+        if (fft_) {
+            fft_->apply(dW, out[0], K == 2 ? std::span<double>(out[K - 1]) : std::span<double>(),
+                        w);
+            return;
+        }
+        for (auto& o : out) std::fill_n(o.begin(), kLanes, 0.0);
+        for (std::size_t t = 1; t < n_; ++t) {
+            double acc[K][kLanes] = {};
+            for (std::size_t j = 0; j + 1 < t; ++j)
+                for (std::size_t k = 0; k < K; ++k) {
+                    const double gk = rev_[k][n_ - t + j];
+                    for (int p = 0; p < kLanes; ++p) acc[k][p] += gk * dW[j * kLanes + p];
+                }
+            for (std::size_t k = 0; k < K; ++k)
+                std::copy_n(acc[k], kLanes, out[k].data() + t * kLanes);
+        }
+    }
+
+private:
+    std::size_t n_;
+    std::array<std::vector<double>, K> rev_;
+    std::optional<LaneConvolution<kLanes>> fft_;
+};
+
 std::size_t samples(std::size_t n, bool antithetic) {
     if (antithetic && n % 2)
         throw std::invalid_argument("antithetic output needs an even number of paths");
@@ -93,10 +136,9 @@ void rbergomi(const RoughBergomi& m, double T, std::span<const double> xi, bool 
 
     const int n = static_cast<int>(xi.size());
     const double dt = T / n;
-    const auto g = hybrid_kernel(m.H, dt, n);
+    const Volterra<1> volterra({hybrid_kernel(m.H, dt, n)}, static_cast<std::size_t>(n));
     const auto var = hybrid_variance(m.H, dt, n);
-    std::vector<double> rev(n + 1), drift(n);
-    for (int i = 0; i <= n; ++i) rev[i] = g[n - i];
+    std::vector<double> drift(n);
     for (int i = 0; i < n; ++i) drift[i] = xi[i] * std::exp(-0.5 * m.eta * m.eta * var[i]);
 
     const auto c = pair_cov(m.H, dt);
@@ -110,6 +152,8 @@ void rbergomi(const RoughBergomi& m, double T, std::span<const double> xi, bool 
     for_blocks(paths, seed, threads, [&](Xoshiro256& gen, std::size_t begin, std::size_t end) {
         constexpr int L = kLanes;
         std::vector<double> dW(n * L), w1(n * L), dB(n * L), Y(n * L);
+        std::array<std::vector<double>, 1> conv{std::vector<double>(n * L)};
+        auto work = volterra.work();
         auto write = [&](int p, std::size_t idx, double s) {
             double ls = 0.0, ls1 = 0.0, q = 0.0;
             for (int t = 0; t < n; ++t) {
@@ -136,14 +180,11 @@ void rbergomi(const RoughBergomi& m, double T, std::span<const double> xi, bool 
                 }
                 for (int j = 0; j < n; ++j) dB[j * L + p] = sd_perp * normal(gen);
             }
+            volterra(dW, conv, work);
             std::fill_n(Y.begin(), L, 0.0);
-            for (int t = 1; t < n; ++t) {
-                double acc[L] = {};
-                const double* gt = rev.data() + (n - t);
-                for (int j = 0; j + 1 < t; ++j)
-                    for (int p = 0; p < L; ++p) acc[p] += gt[j] * dW[j * L + p];
-                for (int p = 0; p < L; ++p) Y[t * L + p] = scale * (w1[(t - 1) * L + p] + acc[p]);
-            }
+            for (int t = 1; t < n; ++t)
+                for (int p = 0; p < L; ++p)
+                    Y[t * L + p] = scale * (w1[(t - 1) * L + p] + conv[0][t * L + p]);
             for (int p = 0; p < lanes; ++p) {
                 write(p, i + p, 1.0);
                 if (antithetic) write(p, paths + i + p, -1.0);
@@ -183,20 +224,32 @@ void rbergomi_greeks(const RoughBergomi& m, double T, std::span<const double> xi
     std::vector<double> sums((paths + kBlock - 1) / kBlock * width, 0.0);
     const Ziggurat& normal = ziggurat();
 
+    std::array<std::vector<double>, 2> parts{std::vector<double>(n + 1),
+                                             std::vector<double>(n + 1)};
+    for (std::size_t i = 0; i <= n; ++i) {
+        parts[0][i] = g[i].v;
+        parts[1][i] = g[i].d[0];
+    }
+    const Volterra<2> volterra(parts, n);
+
     for_blocks(paths, seed, threads, [&](Xoshiro256& gen, std::size_t begin, std::size_t end) {
+        constexpr int L = kLanes;
         double* acc = sums.data() + begin / kBlock * width;
-        std::vector<double> dW(n), w1(n), w1h(n), Y(n, 0.0), Yh(n, 0.0);
+        std::vector<double> dW(n * L), w1(n * L), w1h(n * L), Y(n * L), Yh(n * L);
         std::vector<double> res(cols), lg(n_in), qg(n_in);
-        const auto path = [&](double s, double weight) {
+        std::array<std::vector<double>, 2> conv{std::vector<double>(n * L),
+                                                std::vector<double>(n * L)};
+        auto work = volterra.work();
+        const auto path = [&](int p, double s, double weight) {
             double q = 0.0, S1 = 0.0;
             std::fill(lg.begin(), lg.end(), 0.0);
             std::fill(qg.begin(), qg.end(), 0.0);
             for (std::size_t t = 0; t < n; ++t) {
-                const double y = s * Y[t], dw = s * dW[t];
+                const double y = s * Y[t * L + p], dw = s * dW[t * L + p];
                 const double e = std::exp(eta * y - 0.5 * eta * eta * var[t].v);
                 const double V = xi[t] * e, sv = std::sqrt(V);
                 const double le = y - eta * var[t].v;
-                const double lh = eta * s * Yh[t] - 0.5 * eta * eta * var[t].d[0];
+                const double lh = eta * s * Yh[t * L + p] - 0.5 * eta * eta * var[t].d[0];
                 q += V;
                 S1 += sv * dw;
                 qg[0] += V * le;
@@ -226,29 +279,38 @@ void rbergomi_greeks(const RoughBergomi& m, double T, std::span<const double> xi
                 o[3] -= weight * pw * 2.0 * rho * q;
             }
         };
-        for (std::size_t i = begin; i < end; ++i) {
-            for (std::size_t j = 0; j < n; ++j) {
-                const double z0 = normal(gen), z1 = normal(gen);
-                dW[j] = l00.v * z0;
-                w1[j] = l10.v * z0 + l11.v * z1;
-                w1h[j] = l10.d[0] * z0 + l11.d[0] * z1;
-            }
-            for (std::size_t j = 0; j < n; ++j) normal(gen);
-            for (std::size_t t = 1; t < n; ++t) {
-                double a = 0.0, ah = 0.0;
-                for (std::size_t j = 0; j + 1 < t; ++j) {
-                    a += g[t - j].v * dW[j];
-                    ah += g[t - j].d[0] * dW[j];
+        for (std::size_t i = begin; i < end; i += L) {
+            const int lanes = static_cast<int>(std::min<std::size_t>(L, end - i));
+            std::fill(dW.begin(), dW.end(), 0.0);
+            std::fill(w1.begin(), w1.end(), 0.0);
+            std::fill(w1h.begin(), w1h.end(), 0.0);
+            for (int p = 0; p < lanes; ++p) {
+                for (std::size_t j = 0; j < n; ++j) {
+                    const double z0 = normal(gen), z1 = normal(gen);
+                    dW[j * L + p] = l00.v * z0;
+                    w1[j * L + p] = l10.v * z0 + l11.v * z1;
+                    w1h[j * L + p] = l10.d[0] * z0 + l11.d[0] * z1;
                 }
-                Y[t] = scale.v * (w1[t - 1] + a);
-                Yh[t] = scale.d[0] * (w1[t - 1] + a) + scale.v * (w1h[t - 1] + ah);
+                for (std::size_t j = 0; j < n; ++j) normal(gen);
             }
-            std::fill(res.begin(), res.end(), 0.0);
-            path(1.0, antithetic ? 0.5 : 1.0);
-            if (antithetic) path(-1.0, 0.5);
-            for (std::size_t e = 0; e < cols; ++e) {
-                acc[2 * e] += res[e];
-                acc[2 * e + 1] += res[e] * res[e];
+            volterra(dW, conv, work);
+            std::fill_n(Y.begin(), L, 0.0);
+            std::fill_n(Yh.begin(), L, 0.0);
+            for (std::size_t t = 1; t < n; ++t)
+                for (int p = 0; p < L; ++p) {
+                    const std::size_t at = t * L + p;
+                    const double base = w1[at - L] + conv[0][at];
+                    Y[at] = scale.v * base;
+                    Yh[at] = scale.d[0] * base + scale.v * (w1h[at - L] + conv[1][at]);
+                }
+            for (int p = 0; p < lanes; ++p) {
+                std::fill(res.begin(), res.end(), 0.0);
+                path(p, 1.0, antithetic ? 0.5 : 1.0);
+                if (antithetic) path(p, -1.0, 0.5);
+                for (std::size_t e = 0; e < cols; ++e) {
+                    acc[2 * e] += res[e];
+                    acc[2 * e + 1] += res[e] * res[e];
+                }
             }
         }
     });

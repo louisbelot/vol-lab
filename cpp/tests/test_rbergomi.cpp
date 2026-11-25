@@ -5,6 +5,7 @@
 #include <numbers>
 #include <numeric>
 #include <stdexcept>
+#include <utility>
 #include <vector>
 
 #include "vl/rbergomi.hpp"
@@ -88,17 +89,23 @@ TEST(RoughBergomi, NoVolOfVolIsBlackScholes) {
     EXPECT_NEAR(variance(o.log_s), xi, 4 * xi * std::sqrt(2.0 / n));
 }
 
-TEST(RoughBergomi, PricesAndForwardVarianceAreKept) {
-    const std::size_t n = 200'000;
-    std::vector<double> xi(32, 0.02);
-    std::fill(xi.begin() + 16, xi.end(), 0.05);
+class KeptSteps : public ::testing::TestWithParam<std::pair<std::size_t, std::size_t>> {};
+
+TEST_P(KeptSteps, PricesAndForwardVarianceAreKept) {
+    const auto [steps, n] = GetParam();
+    std::vector<double> xi(steps, 0.02);
+    std::fill(xi.begin() + static_cast<std::ptrdiff_t>(steps / 2), xi.end(), 0.05);
     const auto o = simulate(kBLP, 0.5, xi, n, false, 5);
     const auto S = exp_of(o.log_s), S1 = exp_of(o.log_s1);
     EXPECT_LT(std::fabs(mean(S) - 1.0), 4 * stderr_of_mean(S));
     EXPECT_LT(std::fabs(mean(S1) - 1.0), 4 * stderr_of_mean(S1));
-    const double total = 0.5 / 32 * std::accumulate(xi.begin(), xi.end(), 0.0);
+    const double total = 0.5 / steps * std::accumulate(xi.begin(), xi.end(), 0.0);
     EXPECT_LT(std::fabs(mean(o.qv) - total), 4 * stderr_of_mean(o.qv));
 }
+
+INSTANTIATE_TEST_SUITE_P(DirectAndFft, KeptSteps,
+                         ::testing::Values(std::pair{std::size_t{32}, std::size_t{200'000}},
+                                           std::pair{std::size_t{640}, std::size_t{40'000}}));
 
 TEST(RoughBergomi, IntegratedVarianceHasTheSchemeCovariance) {
     const int n = 16;
@@ -264,8 +271,9 @@ const vl::RoughBergomi kSPX{1.5, 0.1, -0.7};
 }
 
 TEST(RoughBergomiGreeks, PricesAreTheMixedEstimatorsWithoutControl) {
-    const std::vector<double> xi(24, 0.04);
-    for (bool anti : {false, true}) {
+    for (const auto& [steps, anti] :
+         {std::pair{24, false}, {24, true}, {256, true}, {600, false}}) {
+        const std::vector<double> xi(steps, 0.04);
         const std::size_t n = 4000;
         const auto s = greeks(kSPX, 0.5, xi, kLogK, n, anti);
         Out o(n);
@@ -279,14 +287,16 @@ TEST(RoughBergomiGreeks, PricesAreTheMixedEstimatorsWithoutControl) {
                 if (anti) x = 0.5 * (x + otm(o.log_s1[m + i], (1.0 - r2) * o.qv[m + i], kLogK[j]));
                 sum += x;
             }
-            EXPECT_NEAR(s.price[j], sum / m, 1e-12 * sum / m) << anti << j;
+            EXPECT_NEAR(s.price[j], sum / m, 1e-12 * sum / m) << steps << anti << j;
         }
     }
 }
 
-TEST(RoughBergomiGreeks, MatchCommonRandomNumberBumps) {
-    std::vector<double> xi(16);
-    for (std::size_t t = 0; t < xi.size(); ++t) xi[t] = 0.03 + 0.002 * t;
+class GreeksSteps : public ::testing::TestWithParam<std::size_t> {};
+
+TEST_P(GreeksSteps, MatchCommonRandomNumberBumps) {
+    std::vector<double> xi(GetParam());
+    for (std::size_t t = 0; t < xi.size(); ++t) xi[t] = 0.03 + 0.032 * t / xi.size();
     const auto s = greeks(kSPX, 0.5, xi, kLogK, 4000, true);
     const std::size_t n_in = 3 + xi.size();
     const auto bumped = [&](std::size_t i, double h) {
@@ -298,7 +308,8 @@ TEST(RoughBergomiGreeks, MatchCommonRandomNumberBumps) {
         if (i >= 3) x[i - 3] += h;
         return greeks(m, 0.5, x, kLogK, 4000, true).price;
     };
-    for (std::size_t i : {0, 1, 2, 3, 4, 10, 18}) {
+    for (std::size_t i : {std::size_t{0}, std::size_t{1}, std::size_t{2}, std::size_t{3},
+                          std::size_t{4}, 3 + xi.size() / 2, n_in - 1}) {
         const double h = 1e-5;
         const auto up = bumped(i, h), dn = bumped(i, -h);
         for (std::size_t j = 0; j < kLogK.size(); ++j) {
@@ -307,6 +318,8 @@ TEST(RoughBergomiGreeks, MatchCommonRandomNumberBumps) {
         }
     }
 }
+
+INSTANTIATE_TEST_SUITE_P(DirectAndFft, GreeksSteps, ::testing::Values(16, 256));
 
 TEST(RoughBergomiGreeks, BlackScholesWithoutVolOfVolOrCorrelation) {
     const std::vector<double> xi{0.02, 0.03, 0.05, 0.04, 0.06, 0.03, 0.04, 0.05};
