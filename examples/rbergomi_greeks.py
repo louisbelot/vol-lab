@@ -35,7 +35,7 @@ K = np.exp(np.linspace(-0.3, 0.2, 11))
 n = 100_000
 print(f"single thread, {n:,} paths (antithetic), {K.size} strikes")
 print(f"{'steps':>5} {'inputs':>6} {'pricing':>9} {'gradient':>9} {'ratio':>6} {'bumping':>8}")
-for steps in (32, 64, 128, 256):
+for steps in (32, 64, 128, 256, 512, 1024):
     tp, tg = best_of(partial(price, steps)), best_of(partial(grad, steps))
     print(f"{steps:5d} {3 + steps:6d} {tp:8.3f}s {tg:8.3f}s {tg / tp:6.2f} {2 * (3 + steps):8d}")
 
