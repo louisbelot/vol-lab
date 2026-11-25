@@ -264,3 +264,68 @@ def test_forward_variance_buckets_sum_to_a_parallel_shift():
     dn = rb.greeks(replace(m, xi=lambda t: 0.03 - h + 0.02 * t), K, 1.0, 40, 20_000, seed=5)
     np.testing.assert_allclose(g.dxi.sum(axis=1), (up.price - dn.price) / (2 * h), rtol=1e-6)
     assert g.dxi.shape == (3, 40) and np.all(g.dxi > 0)
+
+
+KNOTS = np.array([0.05, 0.15, 0.4])
+TRUTH = np.array([0.1, 1.5, -0.7, 0.03, 0.045, 0.05])
+
+
+def curve_data(n_paths, backend="cpp", n_steps=32):
+    data = [(np.exp(np.linspace(-2.0, 1.5, 9) * 0.2 * np.sqrt(T)), T) for T in KNOTS]
+    zero = [(K, T, np.zeros(9), np.ones(9)) for K, T in data]
+    iv, _ = rb.curve_residuals(zero, KNOTS, TRUTH, n_steps, n_paths, backend=backend)
+    smiles = []
+    for (K, T), v in zip(data, iv.reshape(3, 9), strict=True):
+        smiles.append(
+            surface.Smile(
+                np.datetime64("2027-01-01"), T, 100.0, 1.0, 100 * K, v, v - 0.005, v + 0.005, K, K
+            )
+        )
+    return smiles
+
+
+@needs_core
+def test_curve_jacobian_matches_common_random_number_differences():
+    data = [(s.K / s.F, s.T, s.iv + 0.01, np.full(9, 1 / 3)) for s in curve_data(20_000)]
+    _, J = rb.curve_residuals(data, KNOTS, TRUTH, 32, 20_000, jacobian=True)
+    h = 1e-6
+    for i in range(len(TRUTH)):
+        e = h * np.eye(len(TRUTH))[i]
+        up, _ = rb.curve_residuals(data, KNOTS, TRUTH + e, 32, 20_000)
+        dn, _ = rb.curve_residuals(data, KNOTS, TRUTH - e, 32, 20_000)
+        fd = (up - dn) / (2 * h)
+        np.testing.assert_allclose(J[:, i], fd, atol=1e-6 * np.abs(fd).max())
+
+
+@needs_core
+def test_curve_fit_recovers_parameters_and_knots():
+    smiles = curve_data(20_000)
+    fit = rb.calibrate_curve(smiles, n_steps=32, n_paths=20_000)
+    m = fit.model
+    assert (m.H, m.eta, m.rho) == pytest.approx(TRUTH[:3], abs=1e-4)
+    np.testing.assert_allclose(m.xi.xi, TRUTH[3:], rtol=1e-4)
+    assert fit.rmse.shape == (3,) and fit.rmse.max() < 1e-3
+
+
+def test_curve_fit_by_differences_without_the_core():
+    smiles = curve_data(4_000, backend="numpy", n_steps=16)
+    fit = rb.calibrate_curve(smiles, n_steps=16, n_paths=4_000, jac="fd", backend="numpy")
+    m = fit.model
+    assert (m.H, m.eta, m.rho) == pytest.approx(TRUTH[:3], abs=1e-3)
+    np.testing.assert_allclose(m.xi.xi, TRUTH[3:], rtol=1e-3)
+
+
+def test_atm_forward_variance_bootstraps_flat_smiles():
+    smiles = [
+        surface.Smile(np.datetime64("2027-01-01"), T, 1.0, 1.0, K, iv, iv, iv, K, K)
+        for T, v in ((0.1, 0.2), (0.3, 0.3))
+        for K, iv in [(np.array([0.9, 1.0, 1.1]), np.full(3, v))]
+    ]
+    np.testing.assert_allclose(rb.atm_forward_variance(smiles), [0.04, (0.027 - 0.004) / 0.2])
+
+
+def test_curve_fit_rejects_bad_options():
+    with pytest.raises(ValueError, match="jac"):
+        rb.calibrate_curve([], jac="bfgs")
+    with pytest.raises(ValueError, match="core"):
+        rb.calibrate_curve([], backend="numpy")
