@@ -13,7 +13,8 @@ option(VL_WERROR "treat warnings as errors" OFF)
 
 find_package(Threads REQUIRED)
 
-add_library(vl STATIC cpp/src/mc.cpp cpp/src/pde.cpp cpp/src/rbergomi.cpp cpp/src/greeks.cpp)
+add_library(vl STATIC cpp/src/mc.cpp cpp/src/pde.cpp cpp/src/rbergomi.cpp cpp/src/greeks.cpp
+  cpp/src/fft.cpp)
 target_include_directories(vl PUBLIC cpp/include)
 target_compile_options(vl PUBLIC -Wall -Wextra -Wpedantic $<$<BOOL:${VL_WERROR}>:-Werror>)
 target_link_libraries(vl PUBLIC Threads::Threads)
@@ -43,7 +44,7 @@ if(VL_TESTS)
   enable_testing()
   add_executable(vl_tests cpp/tests/test_rng.cpp cpp/tests/test_ziggurat.cpp cpp/tests/test_mc.cpp
     cpp/tests/test_pde.cpp cpp/tests/test_rbergomi.cpp cpp/tests/test_aad.cpp
-    cpp/tests/test_greeks.cpp)
+    cpp/tests/test_greeks.cpp cpp/tests/test_fft.cpp)
   target_link_libraries(vl_tests PRIVATE vl GTest::gtest_main)
   if(MINGW)
     target_link_options(vl_tests PRIVATE -static)
