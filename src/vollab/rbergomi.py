@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from functools import partial
 from typing import Literal, NamedTuple
 
 import numpy as np
@@ -17,6 +18,7 @@ from vollab.core import Backend, use_cpp
 from vollab.iv import implied_vol
 from vollab.mc import Seed
 from vollab.surface import Smile, delta_band, vol_weights
+from vollab.varswap import ForwardVariance
 
 Scheme = Literal["hybrid", "exact"]
 Estimator = Literal["base", "mixed"]
@@ -297,13 +299,15 @@ def smile(
     return to_smile(K, T, price, stderr)
 
 
-def to_smile(K: np.ndarray, T: float, price: np.ndarray, stderr: np.ndarray) -> SmileMC:
-    k = np.log(K)
-    call = np.where(k < 0.0, price + 1.0 - K, price)
-    iv = implied_vol(call, 1.0, K, T, 0.0)
+def _vega(K: np.ndarray, T: float, iv: np.ndarray) -> np.ndarray:
     sd = iv * np.sqrt(T)
-    vega = norm_pdf(-k / sd + 0.5 * sd) * np.sqrt(T)
-    return SmileMC(K, price, stderr, iv, stderr / vega)
+    return norm_pdf(-np.log(K) / sd + 0.5 * sd) * np.sqrt(T)
+
+
+def to_smile(K: np.ndarray, T: float, price: np.ndarray, stderr: np.ndarray) -> SmileMC:
+    call = np.where(K < 1.0, price + 1.0 - K, price)
+    iv = implied_vol(call, 1.0, K, T, 0.0)
+    return SmileMC(K, price, stderr, iv, stderr / _vega(K, T, iv))
 
 
 def quotes(
@@ -353,3 +357,115 @@ def calibrate(
     res = least_squares(residuals, x0, bounds=BOUNDS, x_scale="jac", diff_step=1e-4)
     H, eta, rho = (float(v) for v in res.x)
     return RoughBergomi(xi, eta=eta, H=H, rho=rho)
+
+
+XI_BOUNDS = (1e-4, 1.0)
+Jacobian = Literal["pathwise", "fd"]
+
+
+class CurveFit(NamedTuple):
+    model: RoughBergomi
+    rmse: np.ndarray
+    nfev: int
+    njev: int
+
+
+def stepped(T: ArrayLike, xi: ArrayLike) -> ForwardVariance:
+    T, xi = np.asarray(T, dtype=float), np.asarray(xi, dtype=float)
+    return ForwardVariance(T, np.cumsum(xi * np.diff(T, prepend=0.0)))
+
+
+def atm_forward_variance(smiles: list[Smile]) -> np.ndarray:
+    T = np.array([s.T for s in smiles])
+    W = np.array([np.interp(0.0, s.k, s.iv) ** 2 * s.T for s in smiles])
+    return np.maximum(np.diff(W, prepend=0.0) / np.diff(T, prepend=0.0), XI_BOUNDS[0])
+
+
+def _conditional_otm(p: Terminal, rho: float, k: np.ndarray) -> np.ndarray:
+    w = (1.0 - rho**2) * p.qv
+    return np.array([_pairs(black_otm(p.log_s1, kj, w), True).mean() for kj in k])
+
+
+def curve_residuals(
+    data: list[tuple[np.ndarray, float, np.ndarray, np.ndarray]],
+    knots: np.ndarray,
+    x: ArrayLike,
+    n_steps: int,
+    n_paths: int,
+    seed: int = 0,
+    jacobian: bool = False,
+    backend: Backend = "cpp",
+    threads: int = 0,
+) -> tuple[np.ndarray, np.ndarray | None]:
+    x = np.asarray(x, dtype=float)
+    m = RoughBergomi(stepped(knots, x[3:]), eta=x[1], H=x[0], rho=x[2])
+    res, rows = [], []
+    for i, (K, T, iv, sc) in enumerate(data):
+        if jacobian:
+            g = greeks(m, K, T, n_steps, n_paths, antithetic=True, seed=seed + i, threads=threads)
+            price = g.price
+        else:
+            p = terminal(
+                m, T, n_steps, n_paths, True, seed=seed + i, backend=backend, threads=threads
+            )
+            price = _conditional_otm(p, m.rho, np.log(K))
+        model = to_smile(K, T, price, np.zeros_like(price)).iv
+        ok = np.isfinite(model)
+        res.append(sc * (np.where(ok, model, 0.0) - iv))
+        if jacobian:
+            t = np.arange(n_steps) * (T / n_steps)
+            piece = np.minimum(np.searchsorted(knots, t, side="right"), len(knots) - 1)
+            dxi = g.dxi @ (piece[:, None] == np.arange(len(knots)))
+            dP = np.column_stack([g.grad, dxi])
+            dP /= _vega(K, T, np.where(ok, model, 1.0))[:, None]
+            rows.append(np.where(ok[:, None], sc[:, None] * dP, 0.0))
+    return np.concatenate(res), np.vstack(rows) if jacobian else None
+
+
+def calibrate_curve(
+    smiles: list[Smile],
+    start: tuple[float, float, float] = (0.1, 1.5, -0.7),
+    xi0: ArrayLike | None = None,
+    delta: tuple[float, float] = (0.05, 0.95),
+    n_steps: int = 64,
+    n_paths: int = 20_000,
+    seed: int = 0,
+    jac: Jacobian = "pathwise",
+    backend: Backend = "cpp",
+    threads: int = 0,
+) -> CurveFit:
+    if jac not in ("pathwise", "fd"):
+        raise ValueError(f"jac must be 'pathwise' or 'fd', got {jac!r}")
+    if jac == "pathwise" and not use_cpp(backend):
+        raise ValueError("the pathwise Jacobian needs the C++ core")
+    smiles = sorted(smiles, key=lambda s: s.T)
+    data = quotes(smiles, delta)
+    knots = np.array([s.T for s in smiles])
+    xi0 = atm_forward_variance(smiles) if xi0 is None else np.asarray(xi0, dtype=float)
+    lo = [*BOUNDS[0], *np.full(len(knots), XI_BOUNDS[0])]
+    hi = [*BOUNDS[1], *np.full(len(knots), XI_BOUNDS[1])]
+    x0 = np.clip([*start, *xi0], lo, hi)
+    run = partial(
+        curve_residuals,
+        data,
+        knots,
+        n_steps=n_steps,
+        n_paths=n_paths,
+        seed=seed,
+        backend=backend,
+        threads=threads,
+    )
+    if jac == "pathwise":
+        kw = dict(jac=lambda x: run(x, jacobian=True)[1])
+    else:
+        kw = dict(diff_step=1e-4)
+    out = least_squares(lambda x: run(x)[0], x0, bounds=(lo, hi), x_scale="jac", **kw)
+    H, eta, rho, xi = out.x[0], out.x[1], out.x[2], out.x[3:]
+    split = np.split(out.fun, np.cumsum([len(d[0]) for d in data])[:-1])
+    rmse = np.array([100.0 * np.sqrt(r @ r) for r in split])
+    return CurveFit(
+        RoughBergomi(stepped(knots, xi), eta=float(eta), H=float(H), rho=float(rho)),
+        rmse,
+        out.nfev,
+        out.njev,
+    )
