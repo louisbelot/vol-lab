@@ -2475,3 +2475,70 @@ Next: an LR estimator whose noise does not grow with the step count (a score on 
 steps, or Daluiso's distributional second-order pathwise method as the cross-check the kink
 term still lacks), lane-vectorizing the rough Bergomi gradient, and using it as the Jacobian
 in `rbergomi.calibrate` with the forward variance curve free per expiry.
+
+## 2026-11-25: A lane FFT for rough Bergomi, and the forward variance curve fitted with the exact Jacobian
+
+Built:
+
+- The rough Bergomi gradient engine runs eight paths per block with the lane index innermost,
+  like the pricer. Same draws in the same order, so the output is bit-identical to the
+  per-path version; 256 steps went from 1.45 s to 1.05 s (100,000 antithetic paths, one
+  thread).
+- `vl::Fft` (iterative radix-2) and `vl::LaneConvolution<L>`: a causal convolution of L
+  interleaved real sequences with one or two fixed kernels. The kernels are packed into one
+  complex spectrum G0 + i G1, so a forward transform of the lanes, a pointwise product and
+  one inverse give both convolutions (real and imaginary parts). Butterflies run across the
+  lanes. A `Volterra<K>` wrapper in `rbergomi.cpp` picks the direct lane sum or the FFT and is
+  shared by the pricer (K = 1, Y) and the gradient (K = 2, Y and dY/dH).
+- `rbergomi.calibrate_curve`: H, eta, rho and one flat forward variance per expiry interval
+  (`rbergomi.stepped` builds the `ForwardVariance`), started from the ATM total variance
+  bootstrap (`atm_forward_variance`). `curve_residuals` returns weighted implied vol residuals
+  from the pricer and, on request, the Jacobian from `rbergomi.greeks`: per-step xi gradients
+  summed into curve pieces, then divided by Black vega. `jac="fd"` runs the same objective
+  through scipy's differences and works with the numpy backend.
+- `examples/spy_rbergomi_curve.py` with `docs/spy_rbergomi_curve.png`; `rbergomi_greeks.py`
+  times 512 and 1024 steps too.
+
+Checks:
+
+- FFT against the DFT definition (1e-12) and inverse(forward(x)) = x; the lane convolution
+  against the direct sum on every lane for one and two kernels at n = 1, 2, 37, 64, 300.
+- Pricer at 640 steps (FFT) keeps E[S] = 1 and E[QV] equal to the integrated curve within 4
+  standard errors; gradient prices equal the mixed estimator without control at 24, 256 and
+  600 steps to 1e-12; CRN bumps match the gradient at 16 (direct) and 256 (FFT) steps to 1e-6.
+  FFT and direct agree to 2.7e-14 relative on a saved snapshot.
+- Curve Jacobian against central differences of the residuals on common random numbers:
+  1e-8 relative. On synthetic smiles from a stepped curve the fit recovers H, eta, rho to 1e-4
+  and the three xi knots to 1e-4 relative (pathwise), 1e-3 by differences on numpy.
+- 114 C++ tests, the full Python suite, ruff clean.
+
+Results:
+
+- Single thread, 25,000 antithetic paths at 1024 steps: pricer 1.00 s direct vs 0.55 s FFT,
+  gradient 1.70 s vs 0.81 s. A scalar FFT per pair of paths lost to the direct lane sum at
+  every size up to 1024 (17 cycles a butterfly through std::complex). Crossover of the lane
+  FFT is near n K = 256; it switches on at n K >= 512. Gradient over pricing at 100,000 paths:
+  1.07 at 32 steps, 1.55 at 128, 1.36 at 1024 (was 2.91 at 256).
+- Eight SPY sessions, seven expiries from about 8 to 94 days, 128 steps, 40,000 paths: mean
+  weighted RMSE on 200,000 fresh paths 0.44 to 0.82 vol pts with xi at the variance swap strip,
+  0.19 to 0.30 with xi fitted. Free curve: H 0.16 to 0.24, eta 2.9 to 3.1, rho -0.63 to -0.81.
+  Strip curve: H 0.11 to 0.21, rho -0.61 to -0.90.
+- 17 Nov, ten parameters: 9.4 s with the pathwise Jacobian, 66.0 s by finite differences, same
+  parameters to 1.5e-5, 7 evaluations each.
+
+Notes:
+
+- The residuals come from the pricer and the Jacobian from the gradient engine. That is only
+  sound because the two produce the same conditional estimator from the same draws (1e-15),
+  so least squares sees one function and its derivative. The control variate of the mixed
+  estimator is left out of the objective because its coefficient is estimated from the
+  sample and would add a non-smooth term.
+- The strip's forward variance on 17 Nov jumps from 17.2% to 31.1% vol across 44 days while
+  ATM vols fall smoothly from 23.0% to 18.8%; differencing noisy total variances over short
+  intervals does that. With the strip held fixed, H and rho move to absorb it.
+- The free curve has seven more parameters than the strip fit, so the RMSE gap says little on
+  its own. The steadier H and eta across sessions are the more useful result.
+
+Next: a smoothness penalty or a few-knot curve shared across sessions to see whether the fitted
+xi is still identified from the smile alone at 8 days, the joint fit with VIX futures pinning
+the curve, and the remaining QE work (block-score likelihood ratio, Daluiso's cross-check).
