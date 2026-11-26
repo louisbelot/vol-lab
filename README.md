@@ -2769,6 +2769,67 @@ Both fits stop on the gradient tolerance after 7 evaluations, so the speedup is 
 cost of a Jacobian: one gradient call (about 1.5 to 2 pricings at 128 steps) against eleven
 pricings.
 
+#### VX futures in the fit, a smoothness penalty, and parameters shared across sessions
+
+A curve fitted to SPY smiles alone has to be checked against something that sees the curve
+directly. VX futures do: the future expiring at T settles on VIX_T, the square root of the
+average forward variance over [T, T + 30 days] seen at T, so its price depends on the curve
+under that window and on how much the curve moves before T. Under rough Bergomi
+(Jacquier, Martini and Muguruza 2018, On VIX futures in the rough Bergomi model) the forward
+variance at T is xi_0(u) exp(eta Y_u - eta^2 Var(Y_u) / 2), with Y_u = sqrt(2H) int_0^T
+(u - s)^(H - 1/2) dW_s a Gaussian vector over the window. `vixmodel.rough_future` puts
+Gauss-Legendre nodes on the window (split at the curve's knots), factors the covariance of Y
+over those nodes by Cholesky, and averages sqrt(VIX^2) over 16,384 antithetic Sobol points.
+The same points give the gradient: dF/deta and dF/dxi_j in closed form per point, and dF/dH by
+central differences on the same points (the Cholesky factor moves smoothly with H, an
+eigendecomposition would not, because eigenvector signs and the truncation rank jump). Against
+bumps all three agree to 1e-7, and the price agrees with the eigen-truncated law in
+`vixmodel.law` to 2e-5 relative.
+
+`rbcurve.calibrate` takes a list of sessions, each with its smiles, its VX futures and
+optionally its own knots, and fits H, eta and rho shared by all sessions with one stepped
+curve per session. The residuals are the vega-weighted smile errors, one row per future
+(weight times model minus settlement, in vol units, so a weight of 1 makes one future count
+like one expiry's RMSE), and, with `smooth = lam`, rows lam (sqrt(xi_j+1) - sqrt(xi_j)) on
+neighbouring knots. The Jacobian is assembled block by block: the smile and futures rows of a
+session touch only the three shared columns and that session's knots. With one session and no
+extras it reproduces `rbergomi.calibrate_curve` to 1e-12. On synthetic data from two sessions
+sharing H, eta, rho it recovers all three and both curves to 1e-4, and a knot that no smile
+expiry reaches is pinned by the futures whose windows cover it, while without them its column
+is zero and it stays where it started.
+
+`examples/spy_rbergomi_joint.py` fits the eight SPY sessions four ways (128 steps, 40,000
+paths, scored on 200,000 fresh paths), with the monthly VX settlements of the same day whose
+window ends before the last fitted expiry (two or three per session, the front one sometimes
+a day from expiry):
+
+| fit | mean smile RMSE (vol pts) | mean abs futures miss (VIX pts) |
+|---|---|---|
+| smiles only | 0.223 | 2.38 |
+| smiles + VX | 0.501 | 0.43 |
+| smiles + VX, smooth = 0.25 | 0.585 | 0.47 |
+| joint: H, eta, rho shared, smooth = 0.25 | 0.668 | 0.59 |
+
+![rough Bergomi with VX futures in the fit](docs/spy_rbergomi_joint.png)
+
+The smile-only curve prices every VX future too low, by 0.3 to 3.9 VIX points, and on every
+session the miss grows with expiry. That is the SPX/VIX problem showing up in its cheapest form: the eta of 2.9
+to 3.1 the SPY skew needs makes VIX_T so dispersed that E[sqrt(VIX_T^2)] sits far below
+sqrt(E[VIX_T^2]). With the futures in the fit the optimizer lowers eta to 2.6 to 2.9 (6 Nov is
+the exception at 3.19) and raises the curve under the windows, and the misses fall to 0.2 to
+0.6, all still negative. On 19 and 20 Oct it gets there by pushing rho to the -0.999 bound
+and H to 0.05 or 0.06, and with the penalty on 27 and 28 Oct too, which says the model is out of room
+rather than that the market is that rough.
+The smile error more than doubles. Part of the gap is the underlying: VX settles on SPX
+options and these are SPY smiles, but a 2.4 point miss is far too large to be that alone.
+
+The smoothness penalty costs 0.08 vol pts of smile error and moves the misses by at most
+0.3, so at this weight the smiles and the futures pin the curve and the penalty mostly
+trims the 8-to-14-day dip. Sharing H, eta and rho across all eight sessions (59 parameters,
+12 Jacobians, 150 s) lands on H 0.124, eta 2.64, rho -0.775 and costs another 0.08 vol pts
+against per-session parameters with the same penalty. Holding the three fixed over four weeks
+costs less than a third of what adding the futures did.
+
 ### Realized volatility from daily bars
 
 `realized.py` holds five estimators of daily variance over a rolling window. Close to close
