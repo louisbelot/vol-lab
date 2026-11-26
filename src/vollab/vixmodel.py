@@ -6,6 +6,7 @@ from typing import NamedTuple
 import numpy as np
 from numpy.typing import ArrayLike
 from scipy.integrate import quad_vec
+from scipy.linalg import cholesky
 from scipy.special import ndtri, roots_hermitenorm
 from scipy.stats import ncx2, qmc
 
@@ -130,6 +131,55 @@ def rough_kernel(eta: float, H: float) -> Callable[[np.ndarray], np.ndarray]:
         return eta * np.sqrt(2.0 * H) * np.asarray(t) ** (H - 0.5)
 
     return K
+
+
+class FutureGrad(NamedTuple):
+    price: float
+    dH: float
+    deta: float
+    dxi: np.ndarray
+
+
+def _unit_factor(
+    H: float, T: float, lag: np.ndarray, jitter: float
+) -> tuple[np.ndarray, np.ndarray]:
+    C = volterra_cov(rough_kernel(1.0, H), T, lag)
+    c = np.diag(C).copy()
+    C[np.diag_indices_from(C)] += jitter * c.mean()
+    return cholesky(C, lower=True), c
+
+
+def rough_future(
+    m: RoughBergomi,
+    T: float,
+    window: float = WINDOW,
+    n: int = 8,
+    n_qmc: int = 2**13,
+    seed: int = 0,
+    h: float = 1e-5,
+    jitter: float = 1e-10,
+) -> FutureGrad:
+    if not isinstance(m.xi, ForwardVariance):
+        raise TypeError("rough_future needs a stepped ForwardVariance curve")
+    knots = m.xi.T
+    u, wu = window_nodes(T, window, n, knots)
+    piece = np.minimum(np.searchsorted(knots, u, side="right"), len(knots) - 1)
+    a = wu * m.xi(u) / window
+    z = ndtri(qmc.Sobol(len(u), scramble=True, seed=seed).random(n_qmc))
+    Z = np.concatenate([z, -z])
+
+    def vix(H):
+        L, c = _unit_factor(H, T, u - T, jitter)
+        G = Z @ L.T
+        E = np.exp(m.eta * G - 0.5 * m.eta**2 * c)
+        return np.sqrt(E @ a), G, E, c
+
+    v, G, E, c = vix(m.H)
+    half = 0.5 / (v * len(v))
+    deta = half @ (E * (G - m.eta * c)) @ a
+    dxi = np.bincount(piece, weights=(half @ E) * wu / window, minlength=len(knots))
+    dH = (vix(m.H + h)[0].mean() - vix(m.H - h)[0].mean()) / (2.0 * h)
+    return FutureGrad(float(v.mean()), float(dH), float(deta), dxi)
 
 
 def quintic(m: Quintic, T: float, window: float = WINDOW, n: int = 16, n_gh: int = 400) -> Law:
