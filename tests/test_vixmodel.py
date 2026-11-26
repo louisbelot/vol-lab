@@ -1,4 +1,5 @@
 import math
+from dataclasses import replace
 
 import numpy as np
 import pytest
@@ -191,3 +192,45 @@ def test_rough_dispatch_uses_the_rough_kernel():
 def test_rejects_unknown_models():
     with pytest.raises(TypeError):
         vm.law(object(), 0.1)
+
+
+RB = rb.RoughBergomi(rb.stepped([0.05, 0.12, 0.3], [0.03, 0.045, 0.05]), eta=1.8, H=0.1, rho=-0.7)
+
+
+@pytest.mark.parametrize("T", [0.01, 0.06, 0.15])
+def test_rough_future_matches_the_gaussian_law(T):
+    ref = vm.law(RB, T, n=16, n_qmc=2**16).future
+    assert vm.rough_future(RB, T, n_qmc=2**15).price == pytest.approx(ref, rel=5e-5)
+
+
+@pytest.mark.parametrize("T", [0.01, 0.06])
+def test_rough_future_gradient_matches_bumps(T):
+    g = vm.rough_future(RB, T)
+    h = 1e-6
+
+    def bump(**kw):
+        return vm.rough_future(replace(RB, **kw), T).price
+
+    assert g.deta == pytest.approx((bump(eta=1.8 + h) - bump(eta=1.8 - h)) / (2 * h), rel=1e-7)
+    assert g.dH == pytest.approx((bump(H=0.1 + 1e-4) - bump(H=0.1 - 1e-4)) / 2e-4, rel=1e-5)
+    for j, e in enumerate(np.eye(3) * h):
+        up = bump(xi=rb.stepped(RB.xi.T, RB.xi.xi + e))
+        dn = bump(xi=rb.stepped(RB.xi.T, RB.xi.xi - e))
+        assert g.dxi[j] == pytest.approx((up - dn) / (2 * h), rel=1e-7, abs=1e-12)
+
+
+def test_rough_future_loads_only_the_knots_under_its_window():
+    assert np.flatnonzero(vm.rough_future(RB, 0.06).dxi).tolist() == [1, 2]
+    assert np.flatnonzero(vm.rough_future(RB, 0.2).dxi).tolist() == [2]
+
+
+def test_rough_future_without_vol_of_vol_is_the_window_average():
+    flat = replace(RB, eta=1e-8)
+    g = vm.rough_future(flat, 0.03)
+    u, w = vm.window_nodes(0.03, breaks=RB.xi.T)
+    assert g.price == pytest.approx(np.sqrt(w @ RB.xi(u) / vm.WINDOW), rel=1e-12)
+
+
+def test_rough_future_needs_a_stepped_curve():
+    with pytest.raises(TypeError, match="stepped"):
+        vm.rough_future(replace(RB, xi=0.04), 0.1)
