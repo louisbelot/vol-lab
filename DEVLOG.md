@@ -2542,3 +2542,58 @@ Notes:
 Next: a smoothness penalty or a few-knot curve shared across sessions to see whether the fitted
 xi is still identified from the smile alone at 8 days, the joint fit with VIX futures pinning
 the curve, and the remaining QE work (block-score likelihood ratio, Daluiso's cross-check).
+
+## 2026-11-26: VX futures in the rough Bergomi curve fit, and H, eta, rho shared across sessions
+
+Built:
+
+- `vixmodel.rough_future`: the VX future under rough Bergomi on a stepped forward variance
+  curve, with its gradient in H, eta and every knot. Gauss-Legendre nodes on [T, T + 30d]
+  split at the knots, Cholesky of the covariance of the Volterra process over the nodes, and
+  2^13 scrambled Sobol points plus their mirror images. dF/deta and dF/dxi_j are closed form
+  per point; dF/dH is a central difference on the same points.
+- `rbcurve`: sessions (smiles, futures, optional knots), a joint residual vector with smile
+  rows, one row per future and optional smoothness rows lam diff(sqrt(xi)), and its Jacobian
+  assembled per session from the pathwise smile Jacobian, the futures gradient and the
+  penalty's derivative. `rbcurve.calibrate` fits shared H, eta, rho with one curve per session.
+- `examples/spy_rbergomi_joint.py`: eight SPY sessions fitted on smiles only, smiles plus same-day
+  VX settlements, the same with smooth = 0.25, and all eight jointly.
+
+Checks:
+
+- Futures price against the eigen-truncated Gaussian law at 16 nodes and 2^16 points: 5e-5
+  relative at 0.01, 0.06 and 0.15 years. Gradient against bumps: 1e-7 (eta, knots), 1e-5 (H,
+  a difference against a difference). Only knots under the window load, and with eta near zero
+  the price is the square root of the window average to 1e-12.
+- Joint Jacobian with two sessions, futures and the penalty against central differences on
+  common random numbers: 1e-5 of the column scale, with the off-session blocks exactly zero.
+- One session and no extras gives `rbergomi.calibrate_curve` to 1e-12. Two synthetic sessions
+  sharing H, eta, rho: all three and both curves back to 1e-4. A knot past the last expiry is
+  recovered to 0.2% from three futures and stays at its starting value without them.
+
+Results (fresh 200,000-path scoring, mean over sessions):
+
+- Smiles only: smile RMSE 0.223, VX futures 0.3 to 3.9 points too low, mean 2.38, larger with
+  expiry on every session.
+- With futures: 0.501 and 0.43. Smoothed: 0.585 and 0.47. Joint (59 parameters, 150 s,
+  12 Jacobians): H 0.124, eta 2.64, rho -0.775, 0.668 and 0.59.
+- Per-session fits with futures lean on the bounds: rho -0.999 and H 0.05 to 0.06 on 19 and 20
+  Oct, and on 27 and 28 Oct as well once smoothed.
+
+Notes:
+
+- The futures gradient uses Cholesky, not the eigendecomposition `vixmodel.gaussian` uses,
+  because the residuals have to be a smooth function of H on fixed points. Eigenvector signs
+  and the truncation rank can flip between neighbouring H; the lower-triangular factor of a
+  positive definite matrix cannot. A 1e-10 relative jitter on the diagonal keeps the nearly
+  singular covariance factorable, and the price moves by less than the QMC error.
+- The futures stay underpriced after the fit is free to raise the curve under their windows.
+  E[VIX_T] = E[sqrt(VIX_T^2)] falls below the forward by the dispersion of VIX_T, and the eta
+  the SPY skew needs makes that dispersion too large. That is the single-factor rough Bergomi
+  limit Jacquier, Muguruza and Pannier describe for SPX and VIX, seen through futures only.
+- VX settles on SPX and these smiles are SPY; the futures were taken at the 4 pm settlement
+  and the smiles from the last snapshot of the session, up to a few hours later.
+
+Next: the second factor of a two-factor rough Bergomi so the VIX dispersion and the SPX skew
+stop sharing one eta, VIX options next to the futures in the same least squares, and the
+remaining QE work (block-score likelihood ratio, Daluiso's cross-check).
