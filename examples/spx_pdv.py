@@ -55,7 +55,8 @@ sigma0 = float(pdv.vol(P, R0[:, None])[0])
 print(f"\nfactors at {day[-1]}: " + ", ".join(f"{v:.4f}" for v in R0))
 print(f"model vol {100 * sigma0:.2f}, VIX close {100 * y[-1]:.2f}")
 
-payload = json.loads(chains.snapshots("_SPX")[-1].read_text())
+spx_path, vix_path = chains.close_pairs("_SPX", "_VIX")[-1]
+payload = json.loads(spx_path.read_text())
 close = datetime.fromisoformat(payload["data"]["last_trade_time"])
 close = close.replace(second=0, tzinfo=NEW_YORK)
 chain = replace(chains.parse_cboe(payload), time=close)
@@ -97,7 +98,7 @@ for i, s in enumerate(spx_s):
         + " ".join(f"{v:7.2f}" for v in atm)
     )
 
-vxo = vix.strips(json.loads(chains.snapshots("_VIX")[-1].read_text()))
+vxo = vix.strips(json.loads(vix_path.read_text()))
 vix_s = []
 for e in sorted((e for e in vxo if e.root == "VIX"), key=lambda e: e.settle)[:3]:
     rate = float(curve(e.minutes(close) / vix.MINUTES_PER_YEAR))

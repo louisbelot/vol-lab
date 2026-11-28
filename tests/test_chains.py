@@ -76,3 +76,18 @@ def test_fetch_writes_and_reuses_cache(tmp_path):
     assert len(chains.fetch_cboe("SPY", cache_dir=tmp_path, get=offline)) == 32
     chains.fetch_cboe("SPY", cache_dir=tmp_path, max_age=0, get=fake_get)
     assert len(calls) == 2
+
+
+def test_close_pairs_match_sessions_and_skip_intraday(tmp_path):
+    def snap(name, t):
+        (tmp_path / f"{name}.json").write_text(json.dumps({"data": {"last_trade_time": t}}))
+
+    snap("_SPX_a", "2026-11-06T16:14:59")
+    snap("_SPX_b", "2026-11-13T13:58:33")
+    snap("_SPX_c", "2026-11-13T16:14:59")
+    snap("_SPX_d", "2026-11-17T16:14:59")
+    snap("_VIX_a", "2026-11-06T16:15:01")
+    snap("_VIX_b", "2026-11-13T16:15:01")
+    pairs = chains.close_pairs("_SPX", "_VIX", tmp_path)
+    assert [(a.stem, b.stem) for a, b in pairs] == [("_SPX_a", "_VIX_a"), ("_SPX_c", "_VIX_b")]
+    assert chains.last_trade(pairs[1][0]).tzinfo is chains.NEW_YORK

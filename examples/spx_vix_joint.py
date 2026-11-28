@@ -26,7 +26,8 @@ BAND_VIX = (0.8, 2.5)
 MC = dict(n_steps=128, n_paths=40_000, seed=0)
 PRICE = dict(n_steps=128, n_paths=200_000, seed=1)
 
-payload = json.loads(chains.snapshots("_SPX")[-1].read_text())
+spx_path, vix_path = chains.close_pairs("_SPX", "_VIX")[0]
+payload = json.loads(spx_path.read_text())
 close = datetime.fromisoformat(payload["data"]["last_trade_time"])
 close = close.replace(second=0, tzinfo=NEW_YORK)
 chain = replace(chains.parse_cboe(payload), time=close)
@@ -36,7 +37,7 @@ fv = varswap.ForwardVariance(np.asarray(minutes) / vix.MINUTES_PER_YEAR, np.asar
 
 smiles = surface.surface(chain, rate=curve)
 spx = [min(smiles, key=lambda s: abs(s.T * 365 - d)) for d in (14, 42, 70, 105)]
-vxo = vix.strips(json.loads(chains.snapshots("_VIX")[-1].read_text()))
+vxo = vix.strips(json.loads(vix_path.read_text()))
 vixs = []
 for e in sorted((e for e in vxo if e.root == "VIX"), key=lambda e: e.settle)[:3]:
     r = float(curve(e.minutes(close) / vix.MINUTES_PER_YEAR))

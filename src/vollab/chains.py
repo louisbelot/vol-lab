@@ -110,6 +110,25 @@ def snapshots(symbol: str, cache_dir: str | Path = "data/cboe") -> list[Path]:
     return sorted(Path(cache_dir).glob(f"{symbol.upper()}_*.json"))
 
 
+def last_trade(path: Path) -> datetime:
+    t = datetime.fromisoformat(json.loads(path.read_text())["data"]["last_trade_time"])
+    return t.replace(second=0, tzinfo=NEW_YORK)
+
+
+def close_pairs(a: str, b: str, cache_dir: str | Path = "data/cboe") -> list[tuple[Path, Path]]:
+    closes = {}
+    for p in snapshots(a, cache_dir):
+        t = last_trade(p)
+        if t.hour >= 16:
+            closes[t.date()] = p
+    out = []
+    for q in snapshots(b, cache_dir):
+        t = last_trade(q)
+        if t.hour >= 16 and t.date() in closes:
+            out.append((closes[t.date()], q))
+    return out
+
+
 def fetch_cboe(
     symbol: str,
     cache_dir: str | Path = "data/cboe",
