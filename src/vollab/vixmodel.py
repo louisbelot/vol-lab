@@ -7,10 +7,11 @@ import numpy as np
 from numpy.typing import ArrayLike
 from scipy.integrate import quad_vec
 from scipy.linalg import cholesky
-from scipy.special import ndtri, roots_hermitenorm
+from scipy.special import ndtr, ndtri, roots_hermitenorm
 from scipy.stats import ncx2, qmc
 
 from vollab.bergomi import Bergomi
+from vollab.bs import norm_pdf
 from vollab.heston import Heston
 from vollab.iv import implied_vol
 from vollab.quintic import Quintic
@@ -150,18 +151,27 @@ def _unit_factor(
     return cholesky(C, lower=True), c
 
 
-def rough_future(
+class CallGrad(NamedTuple):
+    price: np.ndarray
+    dH: np.ndarray
+    deta: np.ndarray
+    dxi: np.ndarray
+
+
+def rough_calls(
     m: RoughBergomi,
     T: float,
+    K: ArrayLike,
     window: float = WINDOW,
     n: int = 8,
     n_qmc: int = 2**13,
     seed: int = 0,
     h: float = 1e-5,
     jitter: float = 1e-10,
-) -> FutureGrad:
+) -> CallGrad:
     if not isinstance(m.xi, ForwardVariance):
-        raise TypeError("rough_future needs a stepped ForwardVariance curve")
+        raise TypeError("rough_calls needs a stepped ForwardVariance curve")
+    K = np.atleast_1d(np.asarray(K, dtype=float))
     knots = m.xi.T
     u, wu = window_nodes(T, window, n, knots)
     piece = np.minimum(np.searchsorted(knots, u, side="right"), len(knots) - 1)
@@ -175,12 +185,56 @@ def rough_future(
         E = np.exp(m.eta * G - 0.5 * m.eta**2 * c)
         return np.sqrt(E @ a), G, E, c
 
+    def calls(v):
+        return np.maximum(v[:, None] - K, 0.0).mean(axis=0)
+
     v, G, E, c = vix(m.H)
-    half = 0.5 / (v * len(v))
-    deta = half @ (E * (G - m.eta * c)) @ a
-    dxi = np.bincount(piece, weights=(half @ E) * wu / window, minlength=len(knots))
-    dH = (vix(m.H + h)[0].mean() - vix(m.H - h)[0].mean()) / (2.0 * h)
-    return FutureGrad(float(v.mean()), float(dH), float(deta), dxi)
+    itm = (v[:, None] > K) * (0.5 / (v * len(v)))[:, None]
+    deta = itm.T @ ((E * (G - m.eta * c)) @ a)
+    dnode = (itm.T @ E) * wu / window
+    dxi = dnode @ (piece[:, None] == np.arange(len(knots)))
+    dH = (calls(vix(m.H + h)[0]) - calls(vix(m.H - h)[0])) / (2.0 * h)
+    return CallGrad(calls(v), dH, deta, dxi)
+
+
+def rough_future(
+    m: RoughBergomi,
+    T: float,
+    window: float = WINDOW,
+    n: int = 8,
+    n_qmc: int = 2**13,
+    seed: int = 0,
+    h: float = 1e-5,
+    jitter: float = 1e-10,
+) -> FutureGrad:
+    g = rough_calls(m, T, 0.0, window, n, n_qmc, seed, h, jitter)
+    return FutureGrad(float(g.price[0]), float(g.dH[0]), float(g.deta[0]), g.dxi[0])
+
+
+class SmileGrad(NamedTuple):
+    F: float
+    iv: np.ndarray
+    jac: np.ndarray
+
+
+def rough_smile(m: RoughBergomi, T: float, K: ArrayLike, **kw) -> SmileGrad:
+    K = np.atleast_1d(np.asarray(K, dtype=float))
+    g = rough_calls(m, T, np.r_[0.0, K], **kw)
+    F = float(g.price[0])
+    put = K < F
+    otm = np.where(put, g.price[1:] - F + K, g.price[1:])
+    iv = np.where(
+        put,
+        implied_vol(otm, F, K, T, 0.0, 0.0, "put"),
+        implied_vol(otm, F, K, T, 0.0, 0.0, "call"),
+    )
+    sd = iv * np.sqrt(T)
+    d1 = np.log(F / K) / sd + 0.5 * sd
+    full = np.column_stack([g.dH, g.deta, g.dxi])
+    dF = full[0]
+    dotm = full[1:] - put[:, None] * dF
+    jac = (dotm - (ndtr(d1) - put)[:, None] * dF) / (F * norm_pdf(d1) * np.sqrt(T))[:, None]
+    return SmileGrad(F, iv, jac)
 
 
 def rough_two_factor(

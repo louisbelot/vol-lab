@@ -271,3 +271,29 @@ def test_two_factor_vix_smile_slopes_up_where_rough_is_flat():
         slope.append(iv[1] - iv[0])
     assert abs(slope[0]) < 0.03
     assert slope[1] > 0.3
+
+
+def test_rough_smile_matches_the_gaussian_law():
+    T = 0.06
+    law = vm.law(RB, T, n=16, n_qmc=2**16)
+    K = law.future * np.array([0.9, 1.0, 1.2, 1.6])
+    g = vm.rough_smile(RB, T, K, n_qmc=2**15)
+    assert g.F == pytest.approx(law.future, rel=5e-5)
+    assert g.iv == pytest.approx(law.smile(K, T), abs=2e-3)
+
+
+def test_rough_smile_jacobian_matches_bumps():
+    T = 0.06
+    K = vm.rough_future(RB, T).price * np.array([0.9, 1.1, 1.5])
+    g = vm.rough_smile(RB, T, K)
+
+    def iv(**kw):
+        return vm.rough_smile(replace(RB, **kw), T, K).iv
+
+    h = 1e-6
+    assert g.jac[:, 1] == pytest.approx((iv(eta=1.8 + h) - iv(eta=1.8 - h)) / (2 * h), rel=1e-5)
+    assert g.jac[:, 0] == pytest.approx((iv(H=0.1 + 1e-4) - iv(H=0.1 - 1e-4)) / 2e-4, rel=1e-3)
+    for j, e in enumerate(np.eye(3) * h):
+        up = iv(xi=rb.stepped(RB.xi.T, RB.xi.xi + e))
+        dn = iv(xi=rb.stepped(RB.xi.T, RB.xi.xi - e))
+        assert g.jac[:, 2 + j] == pytest.approx((up - dn) / (2 * h), rel=1e-5, abs=1e-8)
