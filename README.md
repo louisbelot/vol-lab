@@ -482,7 +482,11 @@ draws `docs/aad_greeks.png` in a few minutes.
 (`chains.fetch_cboe("_SPX")`), downloads the five index closes and the day's VX
 settlements, prints the tables below and draws `docs/vix_term.png`.
 `python examples/spx_vix_joint.py` uses the same cached snapshots, fits four models and
-draws `docs/spx_vix_joint.png` in about 4.5 minutes with the C++ core. The SPY
+draws `docs/spx_vix_joint.png` in about 4.5 minutes with the C++ core.
+`python examples/spx_vix_rough2.py` fits rough Bergomi and the two-factor rough Bergomi to
+SPX and VIX on every close where both chains are cached and draws `docs/spx_vix_rough2.png`
+in about 35 minutes. `python examples/spy_rbergomi_vix.py` adds the VIX smiles to the SPY
+curve fit on 6 November and draws `docs/spy_rbergomi_vix.png` in about 2 minutes. The SPY
 ones take 50 to 80 seconds each, most of it de-Americanizing 5,000 strikes three times
 (bid, mid, ask).
 
@@ -2829,6 +2833,109 @@ trims the 8-to-14-day dip. Sharing H, eta and rho across all eight sessions (59 
 12 Jacobians, 150 s) lands on H 0.124, eta 2.64, rho -0.775 and costs another 0.08 vol pts
 against per-session parameters with the same penalty. Holding the three fixed over four weeks
 costs less than a third of what adding the futures did.
+
+VIX options go into the same least squares. `vixmodel.rough_calls` prices VIX calls on the
+Cholesky QMC points the futures use, with pathwise gradients: dC/dtheta is the mean of
+1{VIX > K} dVIX/dtheta, and the future is the call struck at zero. `rough_smile` turns that
+into Black implied vols with the model future as forward, and their Jacobian is
+(dO - dO/dF dF) / vega, where O is the out-of-the-money price and dO/dF is N(d1) for a call
+and N(d1) - 1 for a put. Implied vols match the eigen-truncated Gaussian law to 2e-3 and the
+Jacobian matches bumps of 1e-7. Larger bumps disagree by up to 2% in the knot columns,
+because a bump of 1e-5 moves some of the 16,384 points across a strike and the bumped price
+picks up those kinks while the pathwise derivative does not. A `Session` takes `vix=` smiles,
+weighted inside the 0.8 to 2.5 forward band by inverse bid-ask spread like the quintic fit.
+On synthetic data the VIX options pin a forward variance knot that no SPY expiry reaches to
+0.2%.
+
+`examples/spy_rbergomi_vix.py` fits the 6 November SPY session (seven expiries out to 83
+days) with the two VX futures, then again with the 18 November and 16 December VIX smiles
+(the January one ends past the last SPY expiry):
+
+| fit | H | eta | rho | SPY RMSE | VX miss | VIX RMSE, 12 / 40 days |
+|---|---|---|---|---|---|---|
+| smiles + VX | 0.218 | 3.19 | -0.810 | 0.40 | -0.40 / -0.37 | 65.8 / 86.2 |
+| smiles + VX + VIX options | 0.021 | 3.72 | -0.999 | 3.67 | -1.29 / +0.04 | 36.3 / 25.7 |
+
+![rough Bergomi with VIX options in the fit](docs/spy_rbergomi_vix.png)
+
+The one-factor model has no way to fit both. Without the VIX smiles it prices VIX options
+at 210% to 250% vol against 100% to 160% at the money, flat across strikes. Asked to fit
+them, it drives H to 0.02 and rho to its bound, raises eta, and carves the forward variance
+curve into a sawtooth with two knots at the floor, which buys a slope in the VIX smile and
+lowers its level at a cost of 3.3 vol points on SPY. The VIX smile still rises far less
+than the market's, and the 40-day level sits 25 points high. Fitting the rough Bergomi with
+the same data on SPX (next section) lands in the same corner.
+
+### Two-factor rough Bergomi on SPX and VIX
+
+`rbergomi2.py` is the two-factor rough Bergomi of Jacquier, Muguruza and Pannier (Rough
+multifactor volatility for SPX and VIX options, 2021), on a forward variance curve:
+
+v_t = xi_0(t) [chi E(nu W^1_t) + (1 - chi) E(eta (rho W^1_t + sqrt(1 - rho^2) W^2_t))]
+
+with E the Wick exponential, W^i_t = sqrt(2H) int_0^t (t - s)^{H - 1/2} dW^i_s two
+independent Volterra processes sharing one H, and dB = rho1 dW^1 + rho2 dW^2 + rho3 dW^3 for
+the spot. The sqrt(2H) is this repo's convention, so nu and eta read like the one-factor eta.
+The variance is a mixture of two lognormals, which is what gives VIX an upward smile: the
+nu factor can explode while the eta factor stays calm. chi = 1 is rough Bergomi with eta = nu
+and rho = rho1, and a test checks that path by path against `rbergomi` on the same seed.
+
+SPX goes through the hybrid scheme twice and the mixed estimator: given W^1 and W^2, log S_T is
+Gaussian with variance (1 - rho1^2 - rho2^2) int v, and int sqrt(v) (rho1 dW^1 + rho2 dW^2) is a
+martingale with quadratic variation (rho1^2 + rho2^2) int v, so the one-factor estimator and its
+control variate carry over with rho = sqrt(rho1^2 + rho2^2). The calibration uses the plain
+conditional price without the control variate. The control variate coefficient is a regression
+on the paths and has an on/off switch, so the price it gives is not a smooth function of the
+parameters, and least squares stalled on it. VIX_T needs both Gaussian vectors on the window
+nodes. They are independent with the same covariance, so one Cholesky factor serves both.
+
+Checks: E[v_t] = xi_0(t) on 100,000 paths, mixed against plain Monte Carlo within 4 standard
+errors with under 0.6x the error bars, E[VIX_T^2] equal to the window average of the curve to 1e-3,
+and the short-time ATM VIX vol of the paper's Proposition 4.5,
+D^{H - 1/2} / (2H + 1) sqrt(2H) sqrt((chi nu + (1 - chi) eta rho)^2 + (1 - chi)^2 eta^2 (1 - rho^2)),
+matched to 0.5% at T = 1e-6. That last check turned up a quadrature limit. With 8
+Gauss-Legendre nodes the window integral of (u - s)^{H - 1/2} misses by 2.5% as T goes to 0,
+because the integrand is singular at the start of the window. The error falls like n^{-1.2}
+(1.2% at 16, 0.5% at 32, 0.2% at 64). At T = 1e-3 and beyond, 8 and 64 nodes agree to 0.3% in
+vol and 1e-6 in the future, so the default stays at 8.
+
+`joint.fit_rough2` fits it to SPX smiles, VIX smiles and VIX futures the same way as
+`fit_quintic`: the four SPX monthlies inside 5 to 95 delta (every fourth strike, 20,000 paths,
+96 steps), the first three VIX expiries between 0.8 and 2.5 times the forward, the futures
+from put-call parity, and a factor on each strip forward variance knot under the VIX windows.
+rho2 is written as b sqrt(1 - rho1^2) so a box on b keeps rho1^2 + rho2^2 below 1. Any
+parameter can be held, so the one-factor model is the same fit with chi = 1, rho = 1 and b = 0
+held. On synthetic data both recover the generating parameters to 2e-3.
+`examples/spx_vix_rough2.py` runs both on the two closes where SPX and VIX options were cached
+together (about 35 minutes), scored on 200,000 fresh paths:
+
+| | rough Bergomi, 6 Nov | two-factor, 6 Nov | rough Bergomi, 13 Nov | two-factor, 13 Nov |
+|---|---|---|---|---|
+| H | 0.016 | 0.073 | 0.014 | 0.060 |
+| nu / eta | 4.18 | 6.00 / 1.47 | 3.71 | 6.00 / 1.78 |
+| chi, rho | | 0.55, -0.60 | | 0.41, -0.85 |
+| rho1, rho2 | -0.999 | +0.470, -0.882 | -0.999 | +0.861, -0.507 |
+| SPX vol RMSE (mean of four) | 4.18 | 2.96 | 2.27 | 1.62 |
+| VIX smile RMSE, three expiries | 40.9 / 26.2 / 21.0 | 3.5 / 3.3 / 2.5 | 67.2 / 32.2 / 25.6 | 9.7 / 4.5 / 6.9 |
+| VIX futures miss | -1.25 / +0.02 / +0.03 | -0.25 / +0.31 / -0.05 | +0.71 / -0.10 / -0.03 | +1.18 / -0.05 / -0.37 |
+
+![rough Bergomi and two-factor rough Bergomi on SPX and VIX](docs/spx_vix_rough2.png)
+
+The one-factor model, fitted to both markets, goes where the SPY fit with VIX options went:
+H to 0.015, rho to its bound, the front knot raised 2.0 times on 13 Nov and to the bound of
+e = 2.72 on 6 Nov, and a VIX smile that is
+still flat and 20 to 70 points off. The second factor fixes the VIX side. On 6 Nov its three
+VIX smiles are within 2.5 to 3.5 vol points, better than the quintic OU on the same day
+(8.1 / 3.9 / 4.8), and SPX costs 3 vol points against 2.7 for the quintic. The fit sorts the
+factors by job. The spot's correlation with the eta factor's driver, rho rho1 +
+sqrt(1 - rho^2) rho2, is -0.99 on 6 Nov and -1.00 on 13 Nov, so that factor makes the SPX
+skew. The nu factor has a positive spot correlation (+0.47 and +0.86) and nu sits at its
+upper bound of 6, so it makes the VIX upside without steepening SPX. That is the decoupling
+the paper argues for. Two things say the model is still short of room. nu is at its bound on
+both days, and rho1^2 + rho2^2 is 0.999, so the spot has almost no noise of its own. And the
+SPX smiles come out too flat: from 41 days on the put wing sits 2 to 4 points under the
+market, and on every expiry the call wing sits above it. The 13 Nov front VIX expiry is
+five days out, where the fit gives up 1.2 points on the future to get the smile.
 
 ### Realized volatility from daily bars
 
