@@ -2597,3 +2597,76 @@ Notes:
 Next: the second factor of a two-factor rough Bergomi so the VIX dispersion and the SPX skew
 stop sharing one eta, VIX options next to the futures in the same least squares, and the
 remaining QE work (block-score likelihood ratio, Daluiso's cross-check).
+
+## 2026-11-27: Two-factor rough Bergomi on SPX and VIX, and VIX options in the curve fit
+
+Built:
+
+- `rbergomi2.RoughTwoFactor`: the two-factor rough Bergomi of Jacquier, Muguruza and Pannier
+  (2021, eq. 11) on a forward variance curve. Variance is xi_0(t) times a chi mixture of two
+  Wick exponentials, one on W^1 with nu and one on rho W^1 + sqrt(1 - rho^2) W^2 with eta, both
+  Volterra processes sharing H. The spot loads rho1 on W^1, rho2 on W^2 and the rest on an
+  independent W^3. SPX by the hybrid scheme twice plus the mixed estimator with
+  rho = sqrt(rho1^2 + rho2^2); `smooth_iv` prices without the control variate for calibration.
+- `vixmodel.rough_two_factor`: the VIX law with one Cholesky factor of the window covariance
+  shared by both independent Gaussian vectors, and a `law()` dispatch so `joint.vix_fit` works.
+- `joint.fit_rough2`: SPX smiles, VIX smiles and VIX futures in one least squares, with any
+  subset of (H, nu, eta, rho, chi, rho1, b) held. rho2 = b sqrt(1 - rho1^2) keeps the spot
+  loadings inside the unit disc with box bounds. `vix_quotes` and `vix_residuals` now serve
+  both this and `fit_quintic`.
+- `vixmodel.rough_calls` and `rough_smile`: VIX calls on the Cholesky QMC points with pathwise
+  gradients in eta and every knot (H by a central difference on the same points), and Black
+  implied vols with their Jacobian. `rough_future` is the call struck at zero.
+- `rbcurve.Session(vix=...)`: VIX smile rows with that Jacobian in the block-sparse fit, and
+  `SessionsFit.vix_err`.
+- `chains.close_pairs`: SPX and VIX snapshots matched by closing session. `spx_vix_joint.py`
+  and `spx_pdv.py` had been pairing the newest SPX file (17 Nov) with the newest VIX file
+  (13 Nov); they now take a matched pair (6 Nov and 13 Nov, the dates their README results
+  came from).
+- `examples/spx_vix_rough2.py` and `examples/spy_rbergomi_vix.py` with their charts.
+
+Checks:
+
+- chi = 1 reproduces `rbergomi.terminal` path by path (1e-16), rho = 1 with nu = eta collapses
+  for any chi, and noise on W^2 does not move the smile when chi = 1. E[v_t] = xi_0(t) on
+  100,000 paths. Mixed against plain MC within 4 sigma at under 0.6x the error bars.
+- VIX law: E[VIX^2] to 1e-3 at 2^16 points (2^14 left 6e-4 at T = 0.25, which converged with
+  more points, so QMC error and not bias), chi = 1 against the eigen-truncated one-factor law
+  to 2e-4, and the Proposition 4.5 short-time ATM vol to 0.5% at T = 1e-6 with 64 nodes. The
+  mixture slopes the VIX smile up by 0.41 between 0.9F and 1.6F, while the one-factor smile
+  moves by 0.015.
+- `rough_smile` against the Gaussian law to 2e-3 in vol and its Jacobian against 1e-7 bumps.
+  The `rbcurve` VIX rows match common-random-number differences at h = 1e-7 to 1e-4 of the
+  column scale.
+- Synthetic recovery: four free two-factor parameters to 2e-3 at zero cost, and the nested
+  one-factor fit the same. VIX options alone pin a knot past the last SPY expiry to 0.2%.
+
+Results:
+
+- SPX + VIX on 6 Nov: one-factor SPX 4.18, VIX 40.9 / 26.2 / 21.0; two-factor SPX 2.96,
+  VIX 3.5 / 3.3 / 2.5, futures within 0.31. On 13 Nov: 2.27 and 67.2 / 32.2 / 25.6 against
+  1.62 and 9.7 / 4.5 / 6.9. Fits took 2 to 7 minutes (one-factor) and 10 to 16 minutes
+  (two-factor) with finite-difference Jacobians in numpy.
+- The eta factor's spot correlation comes out at -0.99 and -1.00, and the nu factor's at +0.47
+  and +0.86, with nu at its upper bound of 6 on both days and rho1^2 + rho2^2 at 0.999.
+- SPY with VIX options on 6 Nov: VIX 65.8 / 86.2 -> 36.3 / 25.7, SPY 0.40 -> 3.67, H 0.218 ->
+  0.021, rho -> -0.999, and the curve turns into a sawtooth with two knots at the floor.
+
+Notes:
+
+- The first calibration of the synthetic two-factor test stalled at cost 1e-6. Two causes,
+  found in order: the VIX QMC seed in the market and in the fit differed, and the mixed
+  estimator's control variate switches on and off with the parameters, which makes the
+  objective non-smooth. `rbcurve` had already avoided the second by pricing without the
+  control variate, and the fit now does the same. A third false lead was the test itself:
+  holding b fixed while moving rho1 makes the truth unreachable from a start with a
+  different rho2, so the start is now built from the true b.
+- Bumps of 1e-5 in a knot moved some QMC points across a VIX strike, and the bumped call price
+  disagreed with the pathwise derivative by 2%. At 1e-7 they agree. The pathwise derivative is
+  the derivative of the smoothed price, which is what least squares should see.
+- Gauss-Legendre on the window misses the (u - s)^{H - 1/2} singularity as T -> 0. It only
+  matters below about a day; Gauss-Jacobi nodes would fix it if a test ever needs short T.
+
+Next: raise the nu bound and floor rho3, a pathwise Jacobian for the two-factor fit so it
+stops taking a quarter of an hour, a second H for the second factor, and the curve fit on
+SPX smiles with the same-day VX futures and VIX options.
