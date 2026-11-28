@@ -381,7 +381,7 @@ def atm_forward_variance(smiles: list[Smile]) -> np.ndarray:
     return np.maximum(np.diff(W, prepend=0.0) / np.diff(T, prepend=0.0), XI_BOUNDS[0])
 
 
-def _conditional_otm(p: Terminal, rho: float, k: np.ndarray) -> np.ndarray:
+def conditional_otm(p: Terminal, rho: float, k: np.ndarray) -> np.ndarray:
     w = (1.0 - rho**2) * p.qv
     return np.array([_pairs(black_otm(p.log_s1, kj, w), True).mean() for kj in k])
 
@@ -408,7 +408,7 @@ def curve_residuals(
             p = terminal(
                 m, T, n_steps, n_paths, True, seed=seed + i, backend=backend, threads=threads
             )
-            price = _conditional_otm(p, m.rho, np.log(K))
+            price = conditional_otm(p, m.rho, np.log(K))
         model = to_smile(K, T, price, np.zeros_like(price)).iv
         ok = np.isfinite(model)
         res.append(sc * (np.where(ok, model, 0.0) - iv))
