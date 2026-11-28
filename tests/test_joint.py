@@ -5,11 +5,14 @@ import pytest
 
 from vollab import joint, surface, varswap, vixopt
 from vollab import quintic as qn
+from vollab import rbergomi2 as r2
 from vollab import vixmodel as vm
 
 CURVE = varswap.ForwardVariance(np.array([0.05, 0.12, 0.3]), np.array([0.003, 0.0072, 0.0162]))
 TRUE = qn.Quintic(CURVE, -0.75, 0.08, (0.8, 1.0, 0.1, 0.3))
 MC = dict(n_paths=4_000, steps_per_year=500.0, seed=7)
+TRUE2 = r2.RoughTwoFactor(CURVE, nu=3.0, eta=1.0, rho=0.2, chi=0.4, H=0.12, rho1=-0.75, rho2=-0.3)
+MC2 = dict(n_steps=32, n_paths=4_000, seed=7)
 
 
 def market(m, T_spx=(0.08,), T_vix=(0.05,)):
@@ -75,3 +78,57 @@ def test_eps_only_matters_through_the_decay():
     assert vm.quintic(b, 0.05).vix == pytest.approx(vm.quintic(a, 0.05).vix, rel=1e-12)
     (pa,), (pb,) = (qn.terminals(m, [0.08], 2_000, seed=3) for m in (a, b))
     assert pb.qv == pytest.approx(pa.qv, rel=1e-10)
+
+
+def market2(m, T_spx=(0.04, 0.1), T_vix=(0.03,)):
+    x = np.linspace(0.9, 1.06, 9)
+    day = np.datetime64("2027-01-01")
+    spx = []
+    for i, T in enumerate(T_spx):
+        iv = r2.smooth_iv(m, x, T, MC2["n_steps"], MC2["n_paths"], seed=MC2["seed"] + i)
+        spx.append(surface.Smile(day, T, 100.0, 1.0, 100 * x, iv, iv - 0.005, iv + 0.005, x, x))
+    vix = []
+    for T in T_vix:
+        law = vm.rough_two_factor(m, T, seed=MC2["seed"])
+        F = 100 * law.future
+        K = F * np.linspace(0.85, 2.0, 12)
+        iv = law.smile(K / 100, T)
+        vix.append(vixopt.Smile(None, T, 0.04, F, K, K < F, iv - 0.05, iv, iv + 0.05))
+    return spx, vix
+
+
+def test_rough2_fit_recovers_the_vix_side_on_common_random_numbers():
+    spx, vix = market2(TRUE2)
+    p = joint.rough2_params(TRUE2) | dict(nu=2.0, eta=1.6, chi=0.6, rho1=-0.5)
+    start = joint.rough2_model(p, CURVE)
+    fixed = ("H", "rho", "b")
+    fit = joint.fit_rough2(spx, vix, CURVE, start, fixed, False, band=(0.0, 3.0), **MC2)
+    m = fit.model
+    assert fit.cost < 1e-10
+    for name in ("nu", "eta", "chi", "rho1"):
+        assert getattr(m, name) == pytest.approx(getattr(TRUE2, name), abs=2e-3)
+    assert joint.rough2_params(m)["b"] == pytest.approx(p["b"], rel=1e-12)
+
+
+def test_rough2_nests_rough_bergomi():
+    one = replace(TRUE2, eta=TRUE2.nu, rho=1.0, chi=1.0, rho2=0.0)
+    spx, vix = market2(one)
+    start = replace(one, nu=2.0, H=0.2, rho1=-0.5)
+    fixed = ("eta", "rho", "chi", "b")
+    fit = joint.fit_rough2(spx, vix, CURVE, start, fixed, False, band=(0.0, 3.0), **MC2)
+    assert fit.cost < 1e-10
+    assert (fit.model.nu, fit.model.H, fit.model.rho1) == pytest.approx(
+        (one.nu, one.H, one.rho1), abs=2e-3
+    )
+    assert (fit.model.chi, fit.model.rho2) == (1.0, 0.0)
+
+
+def test_rough2_params_round_trip():
+    p = joint.rough2_params(TRUE2)
+    assert joint.rough2_model(p, CURVE) == TRUE2
+
+
+def test_rough2_rejects_unknown_names():
+    spx, vix = market2(TRUE2)
+    with pytest.raises(ValueError, match="unknown"):
+        joint.fit_rough2(spx, vix, CURVE, TRUE2, fixed=("kappa",))
