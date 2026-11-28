@@ -11,10 +11,12 @@ from vollab import bergomi as bg
 from vollab import heston, varswap
 from vollab import quintic as qn
 from vollab import rbergomi as rb
+from vollab import rbergomi2 as r2
 from vollab import vixmodel as vm
 
 H0 = heston.Heston(v0=0.04, kappa=3.0, theta=0.05, xi=1.2, rho=-0.7)
 CURVE = varswap.ForwardVariance(np.array([0.05, 0.12, 0.3]), np.array([0.003, 0.0072, 0.0162]))
+R2 = r2.RoughTwoFactor(CURVE, nu=2.5, eta=1.2, rho=0.3, chi=0.5, H=0.1, rho1=-0.7)
 Q0 = qn.Quintic(CURVE, -0.68, -0.036, (0.59, 1.0, 0.29, 0.055))
 
 
@@ -234,3 +236,38 @@ def test_rough_future_without_vol_of_vol_is_the_window_average():
 def test_rough_future_needs_a_stepped_curve():
     with pytest.raises(TypeError, match="stepped"):
         vm.rough_future(replace(RB, xi=0.04), 0.1)
+
+
+@pytest.mark.parametrize("T", [0.02, 0.1, 0.25])
+def test_two_factor_second_moment_is_the_forward_variance(T):
+    u, w = vm.window_nodes(T, breaks=CURVE.T)
+    target = CURVE(u) @ w / vm.WINDOW
+    assert vm.law(R2, T, n_qmc=2**16).second_moment == pytest.approx(target, rel=1e-3)
+
+
+@pytest.mark.parametrize("H", [0.1, 0.3])
+def test_two_factor_short_time_atm_vol_matches_the_limit(H):
+    m = replace(R2, xi=0.04, H=H)
+    s = np.sqrt(2 * H)
+    psi = np.hypot(m.chi * m.nu + (1 - m.chi) * m.eta * m.rho, (1 - m.chi) * m.eta * m.rhobar)
+    limit = vm.WINDOW ** (H - 0.5) / (2 * H + 1) * s * psi
+    law = vm.law(m, 1e-6, n=64)
+    assert law.smile(law.future, 1e-6)[0] == pytest.approx(limit, rel=5e-3)
+
+
+def test_two_factor_with_chi_one_is_the_rough_law():
+    m = replace(R2, chi=1.0, eta=0.4)
+    a = vm.law(rb.RoughBergomi(CURVE, eta=m.nu, H=m.H, rho=-0.7), 0.1).future
+    assert vm.law(m, 0.1).future == pytest.approx(a, rel=1e-3)
+
+
+def test_two_factor_vix_smile_slopes_up_where_rough_is_flat():
+    flat = replace(R2, xi=0.04, nu=1.5, eta=1.5, rho=1.0, chi=1.0)
+    mixed = replace(R2, xi=0.04, nu=4.0, eta=0.8, rho=0.0, chi=0.3)
+    slope = []
+    for m in (flat, mixed):
+        law = vm.law(m, 0.1)
+        iv = law.smile(law.future * np.array([0.9, 1.6]), 0.1)
+        slope.append(iv[1] - iv[0])
+    assert abs(slope[0]) < 0.03
+    assert slope[1] > 0.3

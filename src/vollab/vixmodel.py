@@ -15,6 +15,7 @@ from vollab.heston import Heston
 from vollab.iv import implied_vol
 from vollab.quintic import Quintic
 from vollab.rbergomi import RoughBergomi
+from vollab.rbergomi2 import RoughTwoFactor
 from vollab.varswap import ForwardVariance
 
 WINDOW = 30 / 365
@@ -182,6 +183,24 @@ def rough_future(
     return FutureGrad(float(v.mean()), float(dH), float(deta), dxi)
 
 
+def rough_two_factor(
+    m: RoughTwoFactor,
+    T: float,
+    window: float = WINDOW,
+    n: int = 8,
+    n_qmc: int = 2**13,
+    seed: int = 0,
+    jitter: float = 1e-10,
+) -> Law:
+    u, wu = window_nodes(T, window, n, _breaks(m.xi))
+    L, c = _unit_factor(m.H, T, u - T, jitter)
+    z = ndtri(qmc.Sobol(2 * len(u), scramble=True, seed=seed).random(n_qmc))
+    z = np.concatenate([z, -z])
+    Y1, Y2 = z[:, : len(u)] @ L.T, z[:, len(u) :] @ L.T
+    vix2 = m.variance(u, Y1, Y2, c) @ wu / window
+    return Law(np.sqrt(vix2), np.full(len(z), 1.0 / len(z)))
+
+
 def quintic(m: Quintic, T: float, window: float = WINDOW, n: int = 16, n_gh: int = 400) -> Law:
     u, wu = window_nodes(T, window, n, _breaks(m.xi))
     x, wx = roots_hermitenorm(n_gh)
@@ -194,12 +213,14 @@ def quintic(m: Quintic, T: float, window: float = WINDOW, n: int = 16, n_gh: int
     return Law(np.sqrt(vix2), wx / wx.sum())
 
 
-def law(m: Heston | RoughBergomi | Bergomi | Quintic, T: float, **kw) -> Law:
+def law(m: Heston | RoughBergomi | RoughTwoFactor | Bergomi | Quintic, T: float, **kw) -> Law:
     match m:
         case Heston():
             return heston(m, T, **kw)
         case RoughBergomi():
             return volterra(m.xi, rough_kernel(m.eta, m.H), T, **kw)
+        case RoughTwoFactor():
+            return rough_two_factor(m, T, **kw)
         case Bergomi():
             return volterra(m.xi, m.kernel, T, **kw)
         case Quintic():
