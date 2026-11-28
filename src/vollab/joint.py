@@ -52,6 +52,25 @@ def free_knots(xi: ForwardVariance, horizon: float) -> int:
     return min(int(np.searchsorted(xi.T, horizon)) + 1, len(xi.T))
 
 
+def vix_quotes(
+    vix: list[VixSmile], band: tuple[float, float]
+) -> list[tuple[VixSmile, np.ndarray, np.ndarray]]:
+    out = []
+    for s in vix:
+        ok = vix_band(s, band)
+        wt = 1.0 / (s.ask[ok] - s.bid[ok])
+        out.append((s, ok, np.sqrt(wt / wt.sum())))
+    return out
+
+
+def vix_residuals(
+    law: vm.Law, q: tuple[VixSmile, np.ndarray, np.ndarray], future_weight: float
+) -> np.ndarray:
+    s, ok, sc = q
+    iv = np.nan_to_num(law.smile(s.K[ok] / 100.0, s.T))
+    return np.r_[sc * (iv - s.mid[ok]), future_weight * (100.0 * law.future / s.F - 1.0)]
+
+
 def fit_quintic(
     spx: list[Smile],
     vix: list[VixSmile],
@@ -68,11 +87,7 @@ def fit_quintic(
 ) -> JointFit:
     data = sorted(quotes(spx, delta), key=lambda d: d[1])
     T = [d[1] for d in data]
-    picked = []
-    for s in vix:
-        ok = vix_band(s, band)
-        wt = 1.0 / (s.ask[ok] - s.bid[ok])
-        picked.append((s, ok, np.sqrt(wt / wt.sum())))
+    picked = vix_quotes(vix, band)
     n_free = free_knots(xi, max(s.T for s in vix) + vm.WINDOW) if free_curve else 0
 
     def model(x):
@@ -84,11 +99,7 @@ def fit_quintic(
         K = [d[0] for d in data]
         sim = qn.smiles(m, K, T, n_paths, steps_per_year, seed, backend=backend)
         out = [sc * (np.nan_to_num(r.iv) - iv) for r, (_, _, iv, sc) in zip(sim, data, strict=True)]
-        for s, ok, sc in picked:
-            law = vm.quintic(m, s.T)
-            iv = np.nan_to_num(law.smile(s.K[ok] / 100.0, s.T))
-            out.append(sc * (iv - s.mid[ok]))
-            out.append([future_weight * (100.0 * law.future / s.F - 1.0)])
+        out += [vix_residuals(vm.quintic(m, q[0].T), q, future_weight) for q in picked]
         return np.concatenate(out)
 
     a0, a1, a3, a5 = start.alpha
