@@ -2670,3 +2670,70 @@ Notes:
 Next: raise the nu bound and floor rho3, a pathwise Jacobian for the two-factor fit so it
 stops taking a quarter of an hour, a second H for the second factor, and the curve fit on
 SPX smiles with the same-day VX futures and VIX options.
+
+## 2026-12-01: A pathwise Jacobian for the two-factor rough Bergomi fit, and a second H
+
+Built:
+
+- `rbergomi2.smooth_grad`: price and gradient of the conditional SPX estimator in H, H2, nu,
+  eta, rho, chi, rho1, rho2 and the forward variance on every step, from one simulation. The
+  price is an average of Black(x, k, w) with x the conditional log forward and w the leftover
+  variance, so each parameter goes through dx and dw: dv/dtheta along the path, then
+  int dv dM / (2 sqrt v) and int dv. The curve enters as v_t proportional to xi_0(t), so a
+  step's log-curve sensitivity is v_t itself.
+- dW/dH in the hybrid scheme: the Volterra path is sqrt(2H) times a linear map of the normals
+  whose coefficients (2x2 near-field Cholesky, far-field kernel, scheme variance) are analytic
+  in H. `_hybrid_coeffs` evaluates them at H + 1e-30 i and the imaginary part is the exact
+  derivative (complex step). One extra FFT convolution per factor gives dY/dH.
+- `vixmodel.two_factor_smile`: VIX future and smile with their Jacobian on the same Sobol
+  points as `rough_two_factor`. Window Cholesky factors are differentiated in H by a central
+  difference of the matrices, so no QMC point crosses a strike between bumps. `rough_smile`
+  and this share `_smile_grad`, and `SmileGrad` now carries dF.
+- `RoughTwoFactor(H2=...)`: the second Volterra process gets its own H, with the eta factor's
+  Wick term rho^2 Var(W^1) + (1 - rho^2) Var(W^2). Unset means tied, path for path the old model.
+- `joint.fit_rough2(jac="pathwise")` is the default: residuals and Jacobian from one pass,
+  memoized on x so least squares does not simulate twice. `rough2_chain` maps the raw
+  gradient to the fit's coordinates (tied H gets both H columns, b and rho1 through
+  rho2 = b sqrt(1 - rho3_min^2 - rho1^2)). `rho3_min` keeps the spot's own noise above a
+  floor with box bounds only. nu and eta bounds went from 6 to 10, rho to +-0.999.
+- `rbergomi._vega` is public as `vega`.
+- `examples/spx_vix_rough2.py` adds a third fit (H2 free, rho3 >= 0.1).
+
+Checks:
+
+- SPX gradient against CRN central differences at h = 1e-6, all eight parameters and each
+  curve piece, to 1e-5 relative (1e-7 to 2e-7 in a scratch run). Gradient prices equal
+  `smooth_iv` to 3e-16. Black-Scholes limit: curve sensitivities sum to sigma / 2.
+- VIX future and smile Jacobians against bumps to 1e-5, curve columns too; tied H2 leaves the
+  law unchanged to 1e-14.
+- Split-H variance is still a martingale on 100,000 paths.
+- Synthetic: all eight parameters plus two knots from a far start, H2 = 0.3 against H = 0.12,
+  to 1e-6 (1e-9 in practice) in 6 s; the same fit by differences took 28 s to reach 1e-6.
+- Full suite, ruff clean.
+
+Results:
+
+- 6 Nov two-factor fit, same machine, same code: 75 s and 33 evaluations pathwise against
+  328 s and 36 by differences; cost 0.0024689243 both ways, parameters within 1e-4.
+- With nu free to 10 it settles at 6.87 (6 Nov) and 6.35 (13 Nov). SPX RMSE 2.96 -> 2.82 and
+  1.62 -> 1.53; VIX on 6 Nov 3.5 / 3.3 / 2.5 -> 2.2 / 3.2 / 2.8, 13 Nov 9.7 / 4.5 / 6.9 ->
+  9.2 / 4.7 / 7.0.
+- rho3 comes out at 0.05 and about 0. With a floor of 0.1 and H2 free: SPX 2.83 and 1.63.
+- Free H2: 0.050 vs H 0.052 on 6 Nov, 0.029 vs 0.054 on 13 Nov. No gain in fit.
+
+Notes:
+
+- The first idea for dY/dH was hand derivatives of b*(k, H - 1/2) and the Cholesky entries.
+  The complex step needs none of that and gives machine-precision coefficients, as long as
+  the 2x2 Cholesky is written out by hand (scipy's complex Cholesky is Hermitian, not
+  analytic).
+- At rho = +-1 the derivative of sqrt(1 - rho^2) is infinite, which is why rho's box is now
+  +-0.999. The nested one-factor fit holds rho = 1, and the rho column is zeroed there.
+- Pathwise derivatives degrade as rho3 -> 0: w goes to zero and Black(x, k, w) turns into a
+  kinked payoff on each path. The fits did not hit that, but the floor is there for it.
+- Romer (2022) found classical two-factor models largely solve the joint problem. Here a free
+  H2 makes the second factor rougher, not smoother, but this model's eta factor shares W^1;
+  a test of that finding needs a Markovian second factor with its own driver.
+
+Next: the two-factor curve fit in `rbcurve` with same-day VX futures and VIX options, a
+non-rough second factor with independent drivers, and the gradient in the C++ core.
