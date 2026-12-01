@@ -2903,39 +2903,95 @@ vol and 1e-6 in the future, so the default stays at 8.
 `fit_quintic`: the four SPX monthlies inside 5 to 95 delta (every fourth strike, 20,000 paths,
 96 steps), the first three VIX expiries between 0.8 and 2.5 times the forward, the futures
 from put-call parity, and a factor on each strip forward variance knot under the VIX windows.
-rho2 is written as b sqrt(1 - rho1^2) so a box on b keeps rho1^2 + rho2^2 below 1. Any
-parameter can be held, so the one-factor model is the same fit with chi = 1, rho = 1 and b = 0
-held. On synthetic data both recover the generating parameters to 2e-3.
-`examples/spx_vix_rough2.py` runs both on the two closes where SPX and VIX options were cached
-together (about 35 minutes), scored on 200,000 fresh paths:
+Any parameter can be held, so the one-factor model is the same fit with chi = 1, rho = 1 and
+b = 0 held.
+
+The spot loadings are written as rho1 and rho2 = b sqrt(1 - rho3_min^2 - rho1^2), so a box on
+b keeps the spot's own noise rho3 = sqrt(1 - rho1^2 - rho2^2) above a floor `rho3_min`
+(0 by default). The second factor can have its own roughness: `RoughTwoFactor(H2=...)`
+simulates W^2 with H2 instead of H, and the Wick correction of the eta factor becomes
+rho^2 Var(W^1_t) + (1 - rho^2) Var(W^2_t). Leaving H2 unset ties it to H.
+
+#### The Jacobian
+
+The fit used to take its Jacobian from finite differences, one full SPX and VIX pricing per
+parameter and per knot. It now comes from the same paths as the prices.
+
+On the SPX side the conditional price is an average of Black(x, k, w) over paths, with
+x = int sqrt(v) dM - rho_s^2 / 2 int v and w = (1 - rho_s^2) int v, where dM = rho1 dW^1 +
+rho2 dW^2 and rho_s^2 = rho1^2 + rho2^2. Every parameter except rho1 and rho2 moves the price
+only through the variance path, so
+
+dP/dtheta = E[ Black_x (int dv/dtheta dM / (2 sqrt v) - rho_s^2 / 2 int dv/dtheta)
+             + Black_w (1 - rho_s^2) int dv/dtheta ],
+
+and dv/dtheta is explicit for nu, eta, rho and chi. The forward variance curve enters as
+v_t proportional to xi_0(t), so each step's log curve derivative is v_t itself, and the knot
+columns are sums over the steps in each piece. rho1 and rho2 enter x and w directly.
+
+H needs dW^i_t/dH. In the hybrid scheme the Volterra path is sqrt(2H) (L10 z0 + L11 z1 +
+sum_j g_j(H) dW_{t-j}), linear in the normals with coefficients that depend on H through
+the 2x2 near-field Cholesky factor, the far-field kernel g and the scheme variance. Those
+coefficients are differentiated by the complex step, f'(H) = Im f(H + ih) / h with h = 1e-30,
+which is exact to machine precision because the coefficient formulas are analytic in H. One
+more FFT convolution per factor then gives the path derivative. The VIX side does the same
+on the Gaussian window vectors: dVIX^2/dtheta from the two Wick exponentials, with the window
+Cholesky factor differentiated in H by a central difference (it comes from a numerical
+quadrature, but it is a deterministic matrix, so no path crosses a strike).
+
+Checks: SPX gradients against central differences on common random numbers to 1e-5 relative
+in H, H2, nu, eta, rho, chi, rho1, rho2 and each curve piece; the gradient prices equal
+`smooth_iv` to 1e-13; with nu = 0 and no spot loading it reduces to Black-Scholes, where the
+curve sensitivities sum to sigma / 2. VIX: future and smile Jacobians against bumps to 1e-5.
+The chain from (rho1, b) to (rho1, rho2) is checked against differences. On synthetic data the
+fit recovers all eight parameters and two curve knots, with H2 = 0.3 against H = 0.12, to 1e-9
+in 6 seconds, where the same fit by differences reaches 1e-6 in 28 seconds.
+
+On the 6 Nov close the two-factor fit took 75 seconds with the pathwise Jacobian and 328
+seconds by differences (33 and 36 evaluations, the same cost to eight digits and parameters
+within 1e-4). The one-factor fits take about a minute.
+
+`examples/spx_vix_rough2.py` runs three versions on the two closes where SPX and VIX options
+were cached together (about 8 minutes), scored on 200,000 fresh paths: rough Bergomi, the
+two-factor model with one H, and the two-factor model with H2 free and rho3 >= 0.1.
 
 | | rough Bergomi, 6 Nov | two-factor, 6 Nov | rough Bergomi, 13 Nov | two-factor, 13 Nov |
 |---|---|---|---|---|
-| H | 0.016 | 0.073 | 0.014 | 0.060 |
-| nu / eta | 4.18 | 6.00 / 1.47 | 3.71 | 6.00 / 1.78 |
-| chi, rho | | 0.55, -0.60 | | 0.41, -0.85 |
-| rho1, rho2 | -0.999 | +0.470, -0.882 | -0.999 | +0.861, -0.507 |
-| SPX vol RMSE (mean of four) | 4.18 | 2.96 | 2.27 | 1.62 |
-| VIX smile RMSE, three expiries | 40.9 / 26.2 / 21.0 | 3.5 / 3.3 / 2.5 | 67.2 / 32.2 / 25.6 | 9.7 / 4.5 / 6.9 |
-| VIX futures miss | -1.25 / +0.02 / +0.03 | -0.25 / +0.31 / -0.05 | +0.71 / -0.10 / -0.03 | +1.18 / -0.05 / -0.37 |
+| H | 0.016 | 0.052 | 0.014 | 0.051 |
+| nu / eta | 4.18 | 6.87 / 1.70 | 3.72 | 6.35 / 1.89 |
+| chi, rho | | 0.54, -0.61 | | 0.41, -0.85 |
+| rho1, rho2 | -0.999 | +0.611, -0.790 | -0.999 | +0.845, -0.535 |
+| SPX vol RMSE (mean of four) | 4.18 | 2.82 | 2.27 | 1.53 |
+| VIX smile RMSE, three expiries | 40.9 / 26.2 / 21.0 | 2.2 / 3.2 / 2.8 | 67.2 / 32.2 / 25.6 | 9.2 / 4.7 / 7.0 |
+| VIX futures miss | -1.25 / +0.02 / +0.03 | -0.14 / +0.27 / -0.09 | +0.71 / -0.10 / -0.03 | +1.20 / -0.06 / -0.39 |
 
 ![rough Bergomi and two-factor rough Bergomi on SPX and VIX](docs/spx_vix_rough2.png)
 
 The one-factor model, fitted to both markets, goes where the SPY fit with VIX options went:
 H to 0.015, rho to its bound, the front knot raised 2.0 times on 13 Nov and to the bound of
-e = 2.72 on 6 Nov, and a VIX smile that is
-still flat and 20 to 70 points off. The second factor fixes the VIX side. On 6 Nov its three
-VIX smiles are within 2.5 to 3.5 vol points, better than the quintic OU on the same day
-(8.1 / 3.9 / 4.8), and SPX costs 3 vol points against 2.7 for the quintic. The fit sorts the
-factors by job. The spot's correlation with the eta factor's driver, rho rho1 +
-sqrt(1 - rho^2) rho2, is -0.99 on 6 Nov and -1.00 on 13 Nov, so that factor makes the SPX
-skew. The nu factor has a positive spot correlation (+0.47 and +0.86) and nu sits at its
-upper bound of 6, so it makes the VIX upside without steepening SPX. That is the decoupling
-the paper argues for. Two things say the model is still short of room. nu is at its bound on
-both days, and rho1^2 + rho2^2 is 0.999, so the spot has almost no noise of its own. And the
-SPX smiles come out too flat: from 41 days on the put wing sits 2 to 4 points under the
-market, and on every expiry the call wing sits above it. The 13 Nov front VIX expiry is
-five days out, where the fit gives up 1.2 points on the future to get the smile.
+e = 2.72 on 6 Nov, and a VIX smile that is still flat and 20 to 70 points off. The second
+factor fixes the VIX side, with all three 6 Nov VIX smiles within 2.2 to 3.2 vol points,
+better than the quintic OU on the same day (8.1 / 3.9 / 4.8), at an SPX cost of 2.8 vol
+points against 2.7 for the quintic. The fit sorts the factors by job. The spot's
+correlation with the eta factor's driver, rho rho1 + sqrt(1 - rho^2) rho2, is -1.00 on both
+days, so that factor makes the SPX skew. The nu factor has a positive spot correlation
+(+0.61 and +0.85), so it makes the VIX upside without steepening SPX. That is the
+decoupling the paper argues for.
+
+The earlier version of this fit had nu at its bound of 6 on both days. With the bound at 10,
+nu settles at 6.9 and 6.4, and the errors drop a little (SPX 2.96 to 2.82 and 1.62 to 1.53,
+VIX on 6 Nov from 3.5 / 3.3 / 2.5 to 2.2 / 3.2 / 2.8). The spot still has almost no noise of
+its own: rho3 is 0.05 on 6 Nov and under 0.01 on 13 Nov. The third model holds rho3 at 0.1
+or more and frees H2, and it ends at or near the floor both days with SPX errors of 2.83 and 1.63
+against 2.82 and 1.53. One more parameter does not buy back the floor, so the 0.1 points on
+13 Nov is roughly what keeping some spot noise costs.
+
+A separate H for the second factor does not help either. It lands at 0.050 against 0.052 on
+6 Nov and at 0.029 against 0.054 on 13 Nov, so the second factor gets rougher, not smoother.
+Romer (2022) found classical, non-rough two-factor models largely solve the joint SPX and
+VIX problem; in this parametrization the data push both factors rough. The SPX smiles are still too flat from
+41 days on (the put wing 2 to 4 points under the market, the call wing above it), and the
+13 Nov front VIX expiry, five days out, gives up 1.2 points on the future to get the smile.
 
 ### Realized volatility from daily bars
 
