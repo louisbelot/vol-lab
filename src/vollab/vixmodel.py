@@ -247,11 +247,12 @@ def rough_two_factor(
     jitter: float = 1e-10,
 ) -> Law:
     u, wu = window_nodes(T, window, n, _breaks(m.xi))
-    L, c = _unit_factor(m.H, T, u - T, jitter)
+    L1, c1 = _unit_factor(m.H, T, u - T, jitter)
+    L2, c2 = (L1, c1) if m.H2 is None else _unit_factor(m.H2, T, u - T, jitter)
     z = ndtri(qmc.Sobol(2 * len(u), scramble=True, seed=seed).random(n_qmc))
     z = np.concatenate([z, -z])
-    Y1, Y2 = z[:, : len(u)] @ L.T, z[:, len(u) :] @ L.T
-    vix2 = m.variance(u, Y1, Y2, c) @ wu / window
+    Y1, Y2 = z[:, : len(u)] @ L1.T, z[:, len(u) :] @ L2.T
+    vix2 = m.variance(u, Y1, Y2, c1, c2) @ wu / window
     return Law(np.sqrt(vix2), np.full(len(z), 1.0 / len(z)))
 
 

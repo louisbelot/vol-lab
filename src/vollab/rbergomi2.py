@@ -22,10 +22,13 @@ class RoughTwoFactor:
     H: float
     rho1: float
     rho2: float = 0.0
+    H2: float | None = None
 
     def __post_init__(self):
         if not 0.0 < self.H < 0.5:
             raise ValueError(f"H must lie in (0, 1/2), got {self.H}")
+        if self.H2 is not None and not 0.0 < self.H2 < 0.5:
+            raise ValueError(f"H2 must lie in (0, 1/2), got {self.H2}")
         if not 0.0 <= self.chi <= 1.0:
             raise ValueError(f"chi must lie in [0, 1], got {self.chi}")
         if abs(self.rho) > 1.0:
@@ -38,6 +41,10 @@ class RoughTwoFactor:
         return float(np.sqrt(1.0 - self.rho**2))
 
     @property
+    def h2(self) -> float:
+        return self.H if self.H2 is None else self.H2
+
+    @property
     def spot_corr(self) -> float:
         return float(np.hypot(self.rho1, self.rho2))
 
@@ -47,11 +54,23 @@ class RoughTwoFactor:
             np.asarray(self.xi(t), dtype=float) if callable(self.xi) else np.full_like(t, self.xi)
         )
 
-    def variance(self, t: ArrayLike, Y1: np.ndarray, Y2: np.ndarray, var: ArrayLike) -> np.ndarray:
-        var = np.asarray(var, dtype=float)
-        e1 = np.exp(self.nu * Y1 - 0.5 * self.nu**2 * var)
-        e2 = np.exp(self.eta * (self.rho * Y1 + self.rhobar * Y2) - 0.5 * self.eta**2 * var)
+    def variance(
+        self,
+        t: ArrayLike,
+        Y1: np.ndarray,
+        Y2: np.ndarray,
+        var1: ArrayLike,
+        var2: ArrayLike | None = None,
+    ) -> np.ndarray:
+        e1, e2 = self.exponentials(Y1, Y2, var1, var1 if var2 is None else var2)
         return self.forward_variance(t) * (self.chi * e1 + (1.0 - self.chi) * e2)
+
+    def exponentials(self, Y1, Y2, var1, var2) -> tuple[np.ndarray, np.ndarray]:
+        var1, var2 = np.asarray(var1, dtype=float), np.asarray(var2, dtype=float)
+        w2 = self.rho**2 * var1 + self.rhobar**2 * var2
+        e1 = np.exp(self.nu * Y1 - 0.5 * self.nu**2 * var1)
+        e2 = np.exp(self.eta * (self.rho * Y1 + self.rhobar * Y2) - 0.5 * self.eta**2 * w2)
+        return e1, e2
 
 
 def one_factor(m: rb.RoughBergomi) -> RoughTwoFactor:
@@ -60,14 +79,14 @@ def one_factor(m: rb.RoughBergomi) -> RoughTwoFactor:
 
 def _terminal(m, T, n_steps, n_paths, antithetic, scheme, rng):
     dt = T / n_steps
-    Y1, dW1, var = rb.volterra(m.H, T, n_steps, n_paths, scheme, rng)
-    Y2, dW2, _ = rb.volterra(m.H, T, n_steps, n_paths, scheme, rng)
+    Y1, dW1, var1 = rb.volterra(m.H, T, n_steps, n_paths, scheme, rng)
+    Y2, dW2, var2 = rb.volterra(m.h2, T, n_steps, n_paths, scheme, rng)
     dB = np.sqrt((1.0 - m.spot_corr**2) * dt) * rng.standard_normal(dW1.shape)
     t = np.arange(n_steps) * dt
     dM = m.rho1 * dW1 + m.rho2 * dW2
     out = []
     for sign in (1.0, -1.0) if antithetic else (1.0,):
-        V = m.variance(t, sign * Y1[:, :-1], sign * Y2[:, :-1], var[:-1])
+        V = m.variance(t, sign * Y1[:, :-1], sign * Y2[:, :-1], var1[:-1], var2[:-1])
         sv = sign * np.sqrt(V)
         qv = V.sum(axis=1) * dt
         log_s1 = (sv * dM).sum(axis=1) - 0.5 * m.spot_corr**2 * qv

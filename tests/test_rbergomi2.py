@@ -78,3 +78,22 @@ def test_rejects_bad_parameters(kw):
 def test_rejects_unknown_estimator():
     with pytest.raises(ValueError, match="estimator"):
         r2.smile(TWO, [1.0], 0.1, 8, 100, estimator="lsm")
+
+
+def test_explicit_equal_h2_is_the_tied_model():
+    a = r2.terminal(TWO, 0.1, 32, 2_000, antithetic=True, seed=3)
+    b = r2.terminal(replace(TWO, H2=TWO.H), 0.1, 32, 2_000, antithetic=True, seed=3)
+    assert b.log_s1 == pytest.approx(a.log_s1, abs=1e-14)
+
+
+def test_split_variance_is_a_martingale():
+    Y1, _, v1 = rb.volterra(0.08, 0.2, 32, 100_000, seed=11)
+    Y2, _, v2 = rb.volterra(0.35, 0.2, 32, 100_000, seed=12)
+    V = replace(TWO, H=0.08, H2=0.35).variance(np.linspace(0.0, 0.2, 33), Y1, Y2, v1, v2)
+    se = V.std(axis=0)[1:] / np.sqrt(len(V))
+    assert np.all(np.abs(V.mean(axis=0)[1:] - 0.04) < 4.0 * se)
+
+
+def test_rejects_h2_outside_the_rough_range():
+    with pytest.raises(ValueError, match="H2"):
+        replace(TWO, H2=0.6)

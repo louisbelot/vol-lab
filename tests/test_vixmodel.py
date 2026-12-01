@@ -297,3 +297,9 @@ def test_rough_smile_jacobian_matches_bumps():
         up = iv(xi=rb.stepped(RB.xi.T, RB.xi.xi + e))
         dn = iv(xi=rb.stepped(RB.xi.T, RB.xi.xi - e))
         assert g.jac[:, 2 + j] == pytest.approx((up - dn) / (2 * h), rel=1e-5, abs=1e-8)
+
+
+def test_tied_h2_law_is_unchanged():
+    a = vm.law(R2, 0.1)
+    b = vm.law(replace(R2, H2=R2.H), 0.1)
+    assert b.vix == pytest.approx(a.vix, rel=1e-14)
