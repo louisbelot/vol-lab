@@ -132,3 +132,65 @@ def test_rough2_rejects_unknown_names():
     spx, vix = market2(TRUE2)
     with pytest.raises(ValueError, match="unknown"):
         joint.fit_rough2(spx, vix, CURVE, TRUE2, fixed=("kappa",))
+
+
+def test_rough2_pathwise_fit_recovers_everything_with_a_split_h():
+    true = replace(TRUE2, H2=0.3)
+    spx, vix = market2(true)
+    p = joint.rough2_params(true) | dict(
+        H=0.2, H2=0.2, nu=2.0, eta=1.6, rho=0.0, chi=0.6, rho1=-0.5, b=-0.1
+    )
+    start = joint.rough2_model(p, CURVE)
+    fit = joint.fit_rough2(spx, vix, CURVE, start, (), True, band=(0.0, 3.0), **MC2)
+    assert fit.cost < 1e-16
+    for name in ("H", "H2", "nu", "eta", "rho", "chi", "rho1", "rho2"):
+        assert getattr(fit.model, name) == pytest.approx(getattr(true, name), abs=1e-6)
+    assert fit.factors == pytest.approx(1.0, abs=1e-6)
+
+
+@pytest.mark.parametrize("tied", [True, False])
+def test_rough2_chain_matches_differences(tied):
+    m = TRUE2 if tied else replace(TRUE2, H2=0.3)
+    p = joint.rough2_params(m, rho3_min=0.2)
+    free = [n for n in joint.ROUGH2 if not (tied and n == "H2")]
+    C = joint.rough2_chain(p, free, 0.2)
+
+    def raw(q):
+        mm = joint.rough2_model(q, CURVE, 0.2)
+        return np.array([getattr(mm, n) if n != "H2" else mm.h2 for n in r2.PARAMS])
+
+    h = 1e-7
+    for j, n in enumerate(free):
+        fd = (raw(p | {n: p[n] + h}) - raw(p | {n: p[n] - h})) / (2 * h)
+        assert C[:, j] == pytest.approx(fd, abs=1e-7)
+
+
+def test_rough2_fit_keeps_the_spot_floor():
+    m = replace(TRUE2, rho1=-0.9, rho2=-0.43)
+    spx, vix = market2(m)
+    fit = joint.fit_rough2(
+        spx,
+        vix,
+        CURVE,
+        m,
+        ("H", "nu", "eta", "rho", "chi"),
+        False,
+        band=(0.0, 3.0),
+        rho3_min=0.5,
+        **MC2,
+    )
+    assert fit.model.spot_corr <= np.sqrt(0.75) + 1e-12
+    assert fit.model.spot_corr == pytest.approx(np.sqrt(0.75), abs=1e-3)
+
+
+def test_rough2_params_round_trip_under_a_floor():
+    m = replace(TRUE2, H2=0.3)
+    back = joint.rough2_model(joint.rough2_params(m, 0.3), CURVE, 0.3)
+    names = ("H", "H2", "nu", "eta", "rho", "chi", "rho1", "rho2")
+    assert [getattr(back, n) for n in names] == pytest.approx([getattr(m, n) for n in names])
+
+
+def test_rough2_rejects_unknown_jacobians():
+    spx, vix = market2(TRUE2)
+    with pytest.raises(ValueError, match="jac"):
+        joint.fit_rough2(spx, vix, CURVE, TRUE2, jac="adjoint")

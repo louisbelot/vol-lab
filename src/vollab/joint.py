@@ -9,7 +9,7 @@ from vollab import quintic as qn
 from vollab import rbergomi2 as r2
 from vollab import vixmodel as vm
 from vollab.core import Backend
-from vollab.rbergomi import quotes
+from vollab.rbergomi import Jacobian, quotes
 from vollab.surface import Smile
 from vollab.varswap import ForwardVariance
 from vollab.vixopt import Smile as VixSmile
@@ -17,9 +17,9 @@ from vollab.vixopt import Smile as VixSmile
 LO = [-0.999, -1.5, 1e-3, 0.0, 0.0]
 HI = [0.0, 0.45, 5.0, 5.0, 5.0]
 CURVE = 1.0
-ROUGH2 = ("H", "nu", "eta", "rho", "chi", "rho1", "b")
-LO2 = dict(H=0.01, nu=0.05, eta=0.05, rho=-1.0, chi=0.0, rho1=-0.999, b=-0.999)
-HI2 = dict(H=0.49, nu=6.0, eta=6.0, rho=1.0, chi=1.0, rho1=0.999, b=0.999)
+ROUGH2 = ("H", "H2", "nu", "eta", "rho", "chi", "rho1", "b")
+LO2 = dict(H=0.01, H2=0.01, nu=0.05, eta=0.05, rho=-0.999, chi=0.0, rho1=-0.999, b=-0.999)
+HI2 = dict(H=0.49, H2=0.49, nu=10.0, eta=10.0, rho=0.999, chi=1.0, rho1=0.999, b=0.999)
 
 
 class Rough2Fit(NamedTuple):
@@ -120,15 +120,37 @@ def fit_quintic(
     return JointFit(model(res.x), np.exp(res.x[5:]), float(res.cost), int(res.nfev))
 
 
-def rough2_params(m: r2.RoughTwoFactor) -> dict[str, float]:
-    b = m.rho2 / np.sqrt(1.0 - m.rho1**2)
-    return dict(H=m.H, nu=m.nu, eta=m.eta, rho=m.rho, chi=m.chi, rho1=m.rho1, b=b)
+def rough2_params(m: r2.RoughTwoFactor, rho3_min: float = 0.0) -> dict[str, float | None]:
+    room = np.sqrt(max(1.0 - rho3_min**2 - m.rho1**2, 0.0))
+    b = float(np.clip(m.rho2 / room, -1.0, 1.0)) if room > 0.0 else 0.0
+    return dict(H=m.H, H2=m.H2, nu=m.nu, eta=m.eta, rho=m.rho, chi=m.chi, rho1=m.rho1, b=b)
 
 
-def rough2_model(p: dict[str, float], xi: ForwardVariance) -> r2.RoughTwoFactor:
-    rho2 = p["b"] * np.sqrt(1.0 - p["rho1"] ** 2)
+def rough2_model(
+    p: dict[str, float | None], xi: ForwardVariance, rho3_min: float = 0.0
+) -> r2.RoughTwoFactor:
+    rho2 = p["b"] * np.sqrt(max(1.0 - rho3_min**2 - p["rho1"] ** 2, 0.0))
     names = ("nu", "eta", "rho", "chi", "H", "rho1")
-    return r2.RoughTwoFactor(xi, **{n: float(p[n]) for n in names}, rho2=float(rho2))
+    return r2.RoughTwoFactor(
+        xi, **{n: float(p[n]) for n in names}, rho2=float(rho2), H2=p.get("H2")
+    )
+
+
+def rough2_chain(p: dict[str, float | None], free: list[str], rho3_min: float) -> np.ndarray:
+    room = np.sqrt(max(1.0 - rho3_min**2 - p["rho1"] ** 2, 0.0))
+    col = {n: i for i, n in enumerate(r2.PARAMS)}
+    C = np.zeros((len(r2.PARAMS), len(free)))
+    for j, n in enumerate(free):
+        if n == "rho1":
+            C[col["rho1"], j] = 1.0
+            C[col["rho2"], j] = -p["b"] * p["rho1"] / room if room > 0.0 else 0.0
+        elif n == "b":
+            C[col["rho2"], j] = room
+        else:
+            C[col[n], j] = 1.0
+            if n == "H" and p["H2"] is None:
+                C[col["H2"], j] = 1.0
+    return C
 
 
 def fit_rough2(
@@ -145,19 +167,26 @@ def fit_rough2(
     n_paths: int = 20_000,
     n_qmc: int = 2**13,
     seed: int = 0,
+    rho3_min: float = 0.0,
+    jac: Jacobian = "pathwise",
 ) -> Rough2Fit:
     unknown = set(fixed) - set(ROUGH2)
     if unknown:
         raise ValueError(f"unknown parameters {sorted(unknown)}, expected some of {ROUGH2}")
-    free = [n for n in ROUGH2 if n not in fixed]
+    if jac not in ("pathwise", "fd"):
+        raise ValueError(f"jac must be 'pathwise' or 'fd', got {jac!r}")
+    p0 = rough2_params(start, rho3_min)
+    free = [n for n in ROUGH2 if n not in fixed and not (n == "H2" and p0["H2"] is None)]
     data = sorted(quotes(spx, delta), key=lambda d: d[1])
     picked = vix_quotes(vix, band)
     n_free = free_knots(xi, max(s.T for s in vix) + vm.WINDOW) if free_curve else 0
-    p0 = rough2_params(start)
+    nf = len(free)
+
+    def params(x):
+        return p0 | {n: float(v) for n, v in zip(free, x[:nf], strict=True)}
 
     def model(x):
-        p = p0 | {n: float(v) for n, v in zip(free, x[: len(free)], strict=True)}
-        return rough2_model(p, xi.scaled(np.exp(x[len(free) :])))
+        return rough2_model(params(x), xi.scaled(np.exp(x[nf:])), rho3_min)
 
     def residuals(x):
         m = model(x)
@@ -170,8 +199,57 @@ def fit_rough2(
             out.append(vix_residuals(law, q, future_weight))
         return np.concatenate(out)
 
-    lo = np.r_[[LO2[n] for n in free], [-CURVE] * n_free]
-    hi = np.r_[[HI2[n] for n in free], [CURVE] * n_free]
+    def with_jacobian(x):
+        m = model(x)
+        C = rough2_chain(params(x), free, rho3_min)
+        knots = m.xi.T
+        out, rows = [], []
+        for i, (K, T, iv, sc) in enumerate(data):
+            g = r2.smooth_grad(m, K, T, n_steps, n_paths, seed=seed + i)
+            ok = np.isfinite(g.iv)
+            t = np.arange(n_steps) * (T / n_steps)
+            piece = np.minimum(np.searchsorted(knots, t, side="right"), len(knots) - 1)
+            dk = g.dlogxi @ (piece[:, None] == np.arange(n_free))
+            J = np.column_stack([g.dparams @ C, dk])
+            out.append(sc * (np.where(ok, g.iv, 0.0) - iv))
+            rows.append(np.where(ok[:, None], sc[:, None] * J, 0.0))
+        for s, ok, sc in picked:
+            g = vm.two_factor_smile(m, s.T, s.K[ok] / 100.0, n_qmc=n_qmc, seed=seed)
+            fine = np.isfinite(g.iv)
+            P = len(r2.PARAMS)
+            J = np.column_stack([g.jac[:, :P] @ C, g.jac[:, P : P + n_free]])
+            dF = np.r_[g.dF[:P] @ C, g.dF[P : P + n_free]]
+            out.append(
+                np.r_[
+                    sc * (np.where(fine, g.iv, 0.0) - s.mid[ok]),
+                    future_weight * (100.0 * g.F / s.F - 1.0),
+                ]
+            )
+            J = np.where(fine[:, None], sc[:, None] * J, 0.0)
+            rows.append(np.vstack([J, future_weight * 100.0 * dF / s.F]))
+        return np.concatenate(out), np.vstack(rows)
+
+    edge = min(HI2["rho1"], np.sqrt(1.0 - rho3_min**2))
+    lo = np.r_[[max(LO2[n], -edge) if n == "rho1" else LO2[n] for n in free], [-CURVE] * n_free]
+    hi = np.r_[[min(HI2[n], edge) if n == "rho1" else HI2[n] for n in free], [CURVE] * n_free]
     x0 = np.clip(np.r_[[p0[n] for n in free], np.zeros(n_free)], lo, hi)
-    res = least_squares(residuals, x0, bounds=(lo, hi), x_scale="jac", diff_step=1e-4)
-    return Rough2Fit(model(res.x), np.exp(res.x[len(free) :]), float(res.cost), int(res.nfev))
+    if jac == "pathwise":
+        memo = {}
+
+        def evaluate(x):
+            key = x.tobytes()
+            if key not in memo:
+                memo.clear()
+                memo[key] = with_jacobian(x)
+            return memo[key]
+
+        res = least_squares(
+            lambda x: evaluate(x)[0],
+            x0,
+            jac=lambda x: evaluate(x)[1],
+            bounds=(lo, hi),
+            x_scale="jac",
+        )
+    else:
+        res = least_squares(residuals, x0, bounds=(lo, hi), x_scale="jac", diff_step=1e-4)
+    return Rough2Fit(model(res.x), np.exp(res.x[nf:]), float(res.cost), int(res.nfev))
