@@ -2,11 +2,16 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import NamedTuple
 
 import numpy as np
 from numpy.typing import ArrayLike
+from scipy.linalg import cholesky
+from scipy.signal import fftconvolve
+from scipy.special import ndtr
 
 from vollab import rbergomi as rb
+from vollab.bs import norm_pdf
 from vollab.core import Backend
 from vollab.mc import Seed
 from vollab.rbergomi import Estimator, Scheme, SmileMC, Terminal
@@ -149,3 +154,131 @@ def smooth_iv(
     p = terminal(m, T, n_steps, n_paths, antithetic=True, seed=seed)
     price = rb.conditional_otm(p, m.spot_corr, np.log(K))
     return rb.to_smile(K, T, price, np.zeros_like(price)).iv
+
+
+PARAMS = ("H", "H2", "nu", "eta", "rho", "chi", "rho1", "rho2")
+
+
+class SmileGrad(NamedTuple):
+    iv: np.ndarray
+    dparams: np.ndarray
+    dlogxi: np.ndarray
+
+
+def _hybrid_coeffs(H, dt: float, n: int):
+    a = H - 0.5
+    c = dt ** (a + 1) / (a + 1)
+    L10 = c / np.sqrt(dt)
+    L11 = np.sqrt(dt ** (2 * a + 1) / (2 * a + 1) - L10**2)
+    g = np.zeros(n + 1, dtype=np.result_type(H, float))
+    k = np.arange(2, n + 1, dtype=float)
+    g[2:] = (((k ** (a + 1) - (k - 1) ** (a + 1)) / (a + 1)) ** (1 / a) * dt) ** a
+    var = np.zeros(n + 1, dtype=g.dtype)
+    var[1:] = 2 * H * (dt ** (2 * a + 1) / (2 * a + 1) + dt * np.cumsum(g[1:] ** 2))
+    return np.sqrt(2 * H), L10, L11, g, var
+
+
+def _volterra_dH(H: float, T: float, n: int, n_paths: int, rng: np.random.Generator):
+    dt = T / n
+    L = cholesky(rb.pair_cov(H, dt), lower=True)
+    g = rb.hybrid_kernel(H, dt, n)
+    z = rng.standard_normal((2, n_paths, n))
+    dW = L[0, 0] * z[0]
+    conv = fftconvolve(dW, g[None, :], axes=1)[:, 1 : n + 1]
+    s = np.sqrt(2 * H)
+    Y = np.zeros((n_paths, n + 1))
+    Y[:, 1:] = s * (L[1, 0] * z[0] + L[1, 1] * z[1] + conv)
+    h = 1e-30
+    ds, dL10, dL11, dg, dvar = (x.imag / h for x in _hybrid_coeffs(H + 1j * h, dt, n))
+    dconv = fftconvolve(dW, dg[None, :], axes=1)[:, 1 : n + 1]
+    dY = np.zeros_like(Y)
+    dY[:, 1:] = ds / s * Y[:, 1:] + s * (dL10 * z[0] + dL11 * z[1] + dconv)
+    return Y, dY, dW, rb.hybrid_variance(H, dt, n), dvar
+
+
+def _black_otm_sens(x: np.ndarray, k: float, w: np.ndarray):
+    s = -1.0 if k < 0.0 else 1.0
+    sd = np.sqrt(w)
+    d1 = (x - k) / sd + 0.5 * sd
+    f = np.exp(x)
+    price = s * (f * ndtr(s * d1) - np.exp(k) * ndtr(s * (d1 - sd)))
+    return price, s * f * ndtr(s * d1), f * norm_pdf(d1) / (2.0 * sd)
+
+
+def _grad_batch(m: RoughTwoFactor, k: np.ndarray, T: float, n: int, n_paths: int, rng):
+    dt = T / n
+    Y1, dY1, dW1, v1, dv1 = _volterra_dH(m.H, T, n, n_paths, rng)
+    Y2, dY2, dW2, v2, dv2 = _volterra_dH(m.h2, T, n, n_paths, rng)
+    rng.standard_normal(dW1.shape)
+    t = np.arange(n) * dt
+    xi = m.forward_variance(t)
+    dM = m.rho1 * dW1 + m.rho2 * dW2
+    r2 = m.spot_corr**2
+    rb_, drb = m.rhobar, (-m.rho / m.rhobar if m.rhobar > 0.0 else 0.0)
+    v1, v2, dv1, dv2 = v1[:-1], v2[:-1], dv1[:-1], dv2[:-1]
+    price = np.zeros(len(k))
+    dP = np.zeros((len(k), len(PARAMS)))
+    dX = np.zeros((len(k), n))
+    for sign in (1.0, -1.0):
+        y1, y2 = sign * Y1[:, :-1], sign * Y2[:, :-1]
+        e1, e2 = m.exponentials(y1, y2, v1, v2)
+        a1, a2 = xi * m.chi * e1, xi * (1.0 - m.chi) * e2
+        V = a1 + a2
+        z2 = m.rho * y1 + rb_ * y2
+        dV = [
+            a1 * (m.nu * sign * dY1[:, :-1] - 0.5 * m.nu**2 * dv1)
+            + a2 * (m.eta * m.rho * sign * dY1[:, :-1] - 0.5 * (m.eta * m.rho) ** 2 * dv1),
+            a2 * (m.eta * rb_ * sign * dY2[:, :-1] - 0.5 * (m.eta * rb_) ** 2 * dv2),
+            a1 * (y1 - m.nu * v1),
+            a2 * (z2 - m.eta * (m.rho**2 * v1 + rb_**2 * v2)),
+            a2 * m.eta * (y1 + drb * y2 - m.eta * m.rho * (v1 - v2)),
+            xi * (e1 - e2),
+        ]
+        sv = np.sqrt(V)
+        q = sign * dM / (2.0 * sv)
+        qv = V.sum(axis=1) * dt
+        x = sign * (sv * dM).sum(axis=1) - 0.5 * r2 * qv
+        w = (1.0 - r2) * qv
+        A = np.column_stack([(d * q).sum(axis=1) for d in dV])
+        B = np.column_stack([d.sum(axis=1) * dt for d in dV])
+        dx = np.column_stack(
+            [
+                A - 0.5 * r2 * B,
+                sign * (sv * dW1).sum(axis=1) - m.rho1 * qv,
+                sign * (sv * dW2).sum(axis=1) - m.rho2 * qv,
+            ]
+        )
+        dw = np.column_stack([(1.0 - r2) * B, -2.0 * m.rho1 * qv, -2.0 * m.rho2 * qv])
+        Xx = V * q - 0.5 * r2 * V * dt
+        Xw = (1.0 - r2) * V * dt
+        for j, kj in enumerate(k):
+            p, Dx, Dw = _black_otm_sens(x, kj, w)
+            price[j] += p.sum()
+            dP[j] += Dx @ dx + Dw @ dw
+            dX[j] += Dx @ Xx + Dw @ Xw
+    return price, dP, dX
+
+
+def smooth_grad(
+    m: RoughTwoFactor,
+    K: ArrayLike,
+    T: float,
+    n_steps: int,
+    n_paths: int,
+    seed: Seed = None,
+    batch: int = 50_000,
+) -> SmileGrad:
+    K = np.atleast_1d(np.asarray(K, dtype=float))
+    k = np.log(K)
+    rng = np.random.default_rng(seed)
+    n = n_paths // 2
+    price = np.zeros(len(k))
+    dP = np.zeros((len(k), len(PARAMS)))
+    dX = np.zeros((len(k), n_steps))
+    for start in range(0, n, batch):
+        p, a, b = _grad_batch(m, k, T, n_steps, min(batch, n - start), rng)
+        price, dP, dX = price + p, dP + a, dX + b
+    price, dP, dX = price / (2 * n), dP / (2 * n), dX / (2 * n)
+    iv = rb.to_smile(K, T, price, np.zeros_like(price)).iv
+    vega = rb.vega(K, T, iv)[:, None]
+    return SmileGrad(iv, dP / vega, dX / vega)

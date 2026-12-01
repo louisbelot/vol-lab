@@ -5,6 +5,7 @@ import pytest
 
 from vollab import rbergomi as rb
 from vollab import rbergomi2 as r2
+from vollab import varswap
 
 ONE = rb.RoughBergomi(0.04, eta=1.9, H=0.1, rho=-0.8)
 TWO = r2.RoughTwoFactor(0.04, nu=2.5, eta=1.2, rho=0.3, chi=0.5, H=0.1, rho1=-0.7, rho2=-0.4)
@@ -80,6 +81,11 @@ def test_rejects_unknown_estimator():
         r2.smile(TWO, [1.0], 0.1, 8, 100, estimator="lsm")
 
 
+CURVE = varswap.ForwardVariance(np.array([0.05, 0.1, 0.2]), np.array([0.0015, 0.0035, 0.0085]))
+SPLIT = replace(TWO, xi=CURVE, H2=0.2)
+KS = np.exp(np.linspace(-0.12, 0.06, 5))
+
+
 def test_explicit_equal_h2_is_the_tied_model():
     a = r2.terminal(TWO, 0.1, 32, 2_000, antithetic=True, seed=3)
     b = r2.terminal(replace(TWO, H2=TWO.H), 0.1, 32, 2_000, antithetic=True, seed=3)
@@ -97,3 +103,45 @@ def test_split_variance_is_a_martingale():
 def test_rejects_h2_outside_the_rough_range():
     with pytest.raises(ValueError, match="H2"):
         replace(TWO, H2=0.6)
+
+
+def test_gradient_prices_are_the_smooth_prices():
+    g = r2.smooth_grad(SPLIT, KS, 0.15, 32, 6_000, seed=4)
+    iv = r2.smooth_iv(SPLIT, KS, 0.15, 32, 6_000, seed=4)
+    assert g.iv == pytest.approx(iv, abs=1e-13)
+
+
+@pytest.mark.parametrize("name", r2.PARAMS)
+def test_gradient_matches_common_random_number_differences(name):
+    g = r2.smooth_grad(SPLIT, KS, 0.15, 32, 6_000, seed=4)
+    h = 1e-6
+
+    def iv(x):
+        return r2.smooth_iv(replace(SPLIT, **{name: x}), KS, 0.15, 32, 6_000, seed=4)
+
+    x = getattr(SPLIT, name)
+    fd = (iv(x + h) - iv(x - h)) / (2 * h)
+    assert g.dparams[:, r2.PARAMS.index(name)] == pytest.approx(fd, rel=1e-5, abs=1e-8)
+
+
+def test_curve_gradient_matches_bumped_pieces():
+    T, n = 0.15, 30
+    g = r2.smooth_grad(SPLIT, KS, T, n, 6_000, seed=4)
+    t = np.arange(n) * (T / n)
+    piece = np.minimum(np.searchsorted(CURVE.T, t, side="right"), 2)
+    h = 1e-6
+    for j in range(3):
+        f = np.ones(3)
+        f[j] = np.exp(h)
+        up = r2.smooth_iv(replace(SPLIT, xi=CURVE.scaled(f)), KS, T, n, 6_000, seed=4)
+        f[j] = np.exp(-h)
+        dn = r2.smooth_iv(replace(SPLIT, xi=CURVE.scaled(f)), KS, T, n, 6_000, seed=4)
+        exact = g.dlogxi[:, piece == j].sum(axis=1)
+        assert exact == pytest.approx((up - dn) / (2 * h), rel=1e-5, abs=1e-8)
+
+
+def test_flat_model_gradient_is_black_scholes():
+    m = replace(TWO, chi=1.0, nu=1e-9, rho1=0.0, rho2=0.0)
+    g = r2.smooth_grad(m, KS, 0.15, 16, 2_000, seed=1)
+    assert g.iv == pytest.approx(0.2, abs=1e-8)
+    assert g.dlogxi.sum(axis=1) == pytest.approx(0.1, rel=1e-6)
