@@ -299,7 +299,51 @@ def test_rough_smile_jacobian_matches_bumps():
         assert g.jac[:, 2 + j] == pytest.approx((up - dn) / (2 * h), rel=1e-5, abs=1e-8)
 
 
+SPLIT2 = replace(R2, H2=0.25, rho2=-0.3)
+KV = np.array([0.16, 0.2, 0.26, 0.32])
+
+
+def test_two_factor_smile_prices_are_the_law():
+    g = vm.two_factor_smile(SPLIT2, 0.1, KV)
+    law = vm.law(SPLIT2, 0.1)
+    assert g.F == pytest.approx(law.future, rel=1e-14)
+    assert g.iv == pytest.approx(law.smile(KV, 0.1), abs=1e-12)
+
+
 def test_tied_h2_law_is_unchanged():
     a = vm.law(R2, 0.1)
     b = vm.law(replace(R2, H2=R2.H), 0.1)
     assert b.vix == pytest.approx(a.vix, rel=1e-14)
+
+
+@pytest.mark.parametrize("name", ["H", "H2", "nu", "eta", "rho", "chi"])
+def test_two_factor_smile_jacobian_matches_bumps(name):
+    g = vm.two_factor_smile(SPLIT2, 0.1, KV)
+    h = 1e-6
+    x = getattr(SPLIT2, name)
+
+    def f(v):
+        law = vm.law(replace(SPLIT2, **{name: v}), 0.1)
+        return np.r_[law.future, law.smile(KV, 0.1)]
+
+    fd = (f(x + h) - f(x - h)) / (2 * h)
+    j = r2.PARAMS.index(name)
+    assert g.dF[j] == pytest.approx(fd[0], rel=1e-5)
+    assert g.jac[:, j] == pytest.approx(fd[1:], rel=1e-5, abs=1e-8)
+
+
+def test_two_factor_smile_curve_jacobian_matches_bumps():
+    T = 0.1
+    g = vm.two_factor_smile(SPLIT2, T, KV)
+    h = 1e-6
+    for j in range(3):
+        f = np.ones(3)
+        f[j] = np.exp(h)
+        up = vm.law(replace(SPLIT2, xi=CURVE.scaled(f)), T)
+        f[j] = np.exp(-h)
+        dn = vm.law(replace(SPLIT2, xi=CURVE.scaled(f)), T)
+        col = len(r2.PARAMS) + j
+        assert g.dF[col] == pytest.approx((up.future - dn.future) / (2 * h), rel=1e-6, abs=1e-9)
+        fd = (up.smile(KV, T) - dn.smile(KV, T)) / (2 * h)
+        assert g.jac[:, col] == pytest.approx(fd, rel=1e-5, abs=1e-8)
+    assert np.all(g.jac[:, len(r2.PARAMS) - 2 : len(r2.PARAMS)] == 0.0)

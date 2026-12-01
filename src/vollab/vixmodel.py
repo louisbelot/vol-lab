@@ -215,14 +215,13 @@ class SmileGrad(NamedTuple):
     F: float
     iv: np.ndarray
     jac: np.ndarray
+    dF: np.ndarray
 
 
-def rough_smile(m: RoughBergomi, T: float, K: ArrayLike, **kw) -> SmileGrad:
-    K = np.atleast_1d(np.asarray(K, dtype=float))
-    g = rough_calls(m, T, np.r_[0.0, K], **kw)
-    F = float(g.price[0])
+def _smile_grad(T: float, K: np.ndarray, price: np.ndarray, full: np.ndarray) -> SmileGrad:
+    F = float(price[0])
     put = K < F
-    otm = np.where(put, g.price[1:] - F + K, g.price[1:])
+    otm = np.where(put, price[1:] - F + K, price[1:])
     iv = np.where(
         put,
         implied_vol(otm, F, K, T, 0.0, 0.0, "put"),
@@ -230,11 +229,33 @@ def rough_smile(m: RoughBergomi, T: float, K: ArrayLike, **kw) -> SmileGrad:
     )
     sd = iv * np.sqrt(T)
     d1 = np.log(F / K) / sd + 0.5 * sd
-    full = np.column_stack([g.dH, g.deta, g.dxi])
     dF = full[0]
     dotm = full[1:] - put[:, None] * dF
     jac = (dotm - (ndtr(d1) - put)[:, None] * dF) / (F * norm_pdf(d1) * np.sqrt(T))[:, None]
-    return SmileGrad(F, iv, jac)
+    return SmileGrad(F, iv, jac, dF)
+
+
+def rough_smile(m: RoughBergomi, T: float, K: ArrayLike, **kw) -> SmileGrad:
+    K = np.atleast_1d(np.asarray(K, dtype=float))
+    g = rough_calls(m, T, np.r_[0.0, K], **kw)
+    return _smile_grad(T, K, g.price, np.column_stack([g.dH, g.deta, g.dxi]))
+
+
+def _two_factor_points(m: RoughTwoFactor, T, window, n, n_qmc, seed, jitter, h=0.0):
+    u, wu = window_nodes(T, window, n, _breaks(m.xi))
+    z = ndtri(qmc.Sobol(2 * len(u), scramble=True, seed=seed).random(n_qmc))
+    z = np.concatenate([z, -z])
+    Z1, Z2 = z[:, : len(u)], z[:, len(u) :]
+    factors = []
+    for H in (m.H, m.h2):
+        L, c = _unit_factor(H, T, u - T, jitter)
+        if h > 0.0:
+            Lu, cu = _unit_factor(H + h, T, u - T, jitter)
+            Ld, cd = _unit_factor(H - h, T, u - T, jitter)
+            factors.append((L, c, (Lu - Ld) / (2 * h), (cu - cd) / (2 * h)))
+        else:
+            factors.append((L, c))
+    return u, wu, Z1, Z2, factors
 
 
 def rough_two_factor(
@@ -246,14 +267,56 @@ def rough_two_factor(
     seed: int = 0,
     jitter: float = 1e-10,
 ) -> Law:
-    u, wu = window_nodes(T, window, n, _breaks(m.xi))
-    L1, c1 = _unit_factor(m.H, T, u - T, jitter)
-    L2, c2 = (L1, c1) if m.H2 is None else _unit_factor(m.H2, T, u - T, jitter)
-    z = ndtri(qmc.Sobol(2 * len(u), scramble=True, seed=seed).random(n_qmc))
-    z = np.concatenate([z, -z])
-    Y1, Y2 = z[:, : len(u)] @ L1.T, z[:, len(u) :] @ L2.T
-    vix2 = m.variance(u, Y1, Y2, c1, c2) @ wu / window
-    return Law(np.sqrt(vix2), np.full(len(z), 1.0 / len(z)))
+    u, wu, Z1, Z2, ((L1, c1), (L2, c2)) = _two_factor_points(m, T, window, n, n_qmc, seed, jitter)
+    vix2 = m.variance(u, Z1 @ L1.T, Z2 @ L2.T, c1, c2) @ wu / window
+    return Law(np.sqrt(vix2), np.full(len(Z1), 1.0 / len(Z1)))
+
+
+def two_factor_smile(
+    m: RoughTwoFactor,
+    T: float,
+    K: ArrayLike,
+    window: float = WINDOW,
+    n: int = 8,
+    n_qmc: int = 2**13,
+    seed: int = 0,
+    h: float = 1e-5,
+    jitter: float = 1e-10,
+) -> SmileGrad:
+    if not isinstance(m.xi, ForwardVariance):
+        raise TypeError("two_factor_smile needs a stepped ForwardVariance curve")
+    K = np.atleast_1d(np.asarray(K, dtype=float))
+    u, wu, Z1, Z2, ((L1, c1, dL1, dc1), (L2, c2, dL2, dc2)) = _two_factor_points(
+        m, T, window, n, n_qmc, seed, jitter, h
+    )
+    G1, G2 = Z1 @ L1.T, Z2 @ L2.T
+    dG1, dG2 = Z1 @ dL1.T, Z2 @ dL2.T
+    e1, e2 = m.exponentials(G1, G2, c1, c2)
+    a = wu * m.xi(u) / window
+    rb_ = m.rhobar
+    drb = -m.rho / rb_ if rb_ > 0.0 else 0.0
+    b1, b2 = m.chi * e1, (1.0 - m.chi) * e2
+    rows = [
+        b1 * (m.nu * dG1 - 0.5 * m.nu**2 * dc1)
+        + b2 * (m.eta * m.rho * dG1 - 0.5 * (m.eta * m.rho) ** 2 * dc1),
+        b2 * (m.eta * rb_ * dG2 - 0.5 * (m.eta * rb_) ** 2 * dc2),
+        b1 * (G1 - m.nu * c1),
+        b2 * (m.rho * G1 + rb_ * G2 - m.eta * (m.rho**2 * c1 + rb_**2 * c2)),
+        b2 * m.eta * (G1 + drb * G2 - m.eta * m.rho * (c1 - c2)),
+        e1 - e2,
+    ]
+    E = b1 + b2
+    v = np.sqrt(E @ a)
+    knots = m.xi.T
+    piece = np.minimum(np.searchsorted(knots, u, side="right"), len(knots) - 1)
+    dv = np.column_stack(
+        [r @ a for r in rows]
+        + [np.zeros((len(v), 2)), (E * a) @ (piece[:, None] == np.arange(len(knots)))]
+    ) / (2.0 * v[:, None])
+    strikes = np.r_[0.0, K]
+    itm = (v[:, None] > strikes) / len(v)
+    price = np.maximum(v[:, None] - strikes, 0.0).mean(axis=0)
+    return _smile_grad(T, K, price, itm.T @ dv)
 
 
 def quintic(m: Quintic, T: float, window: float = WINDOW, n: int = 16, n_gh: int = 400) -> Law:
