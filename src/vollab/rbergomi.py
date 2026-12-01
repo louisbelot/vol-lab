@@ -299,7 +299,7 @@ def smile(
     return to_smile(K, T, price, stderr)
 
 
-def _vega(K: np.ndarray, T: float, iv: np.ndarray) -> np.ndarray:
+def vega(K: np.ndarray, T: float, iv: np.ndarray) -> np.ndarray:
     sd = iv * np.sqrt(T)
     return norm_pdf(-np.log(K) / sd + 0.5 * sd) * np.sqrt(T)
 
@@ -307,7 +307,7 @@ def _vega(K: np.ndarray, T: float, iv: np.ndarray) -> np.ndarray:
 def to_smile(K: np.ndarray, T: float, price: np.ndarray, stderr: np.ndarray) -> SmileMC:
     call = np.where(K < 1.0, price + 1.0 - K, price)
     iv = implied_vol(call, 1.0, K, T, 0.0)
-    return SmileMC(K, price, stderr, iv, stderr / _vega(K, T, iv))
+    return SmileMC(K, price, stderr, iv, stderr / vega(K, T, iv))
 
 
 def quotes(
@@ -417,7 +417,7 @@ def curve_residuals(
             piece = np.minimum(np.searchsorted(knots, t, side="right"), len(knots) - 1)
             dxi = g.dxi @ (piece[:, None] == np.arange(len(knots)))
             dP = np.column_stack([g.grad, dxi])
-            dP /= _vega(K, T, np.where(ok, model, 1.0))[:, None]
+            dP /= vega(K, T, np.where(ok, model, 1.0))[:, None]
             rows.append(np.where(ok[:, None], sc[:, None] * dP, 0.0))
     return np.concatenate(res), np.vstack(rows) if jacobian else None
 
