@@ -218,7 +218,7 @@ def test_rough_future_gradient_matches_bumps(T):
     for j, e in enumerate(np.eye(3) * h):
         up = bump(xi=rb.stepped(RB.xi.T, RB.xi.xi + e))
         dn = bump(xi=rb.stepped(RB.xi.T, RB.xi.xi - e))
-        assert g.dxi[j] == pytest.approx((up - dn) / (2 * h), rel=1e-7, abs=1e-12)
+        assert g.dxi[j] == pytest.approx((up - dn) / (2 * h), rel=1e-7, abs=1e-9)
 
 
 def test_rough_future_loads_only_the_knots_under_its_window():

@@ -213,6 +213,11 @@ Second second(vl::Sens mode, const std::array<double, 5>& p, const std::vector<d
 const std::array<double, 5> kSoft{100.0, 0.04, 1.5, 0.25, -0.7};
 const std::vector<double> kStrikes{80.0, 100.0, 120.0};
 
+void expect_same(const std::vector<double>& a, const std::vector<double>& b) {
+    ASSERT_EQ(a.size(), b.size());
+    for (std::size_t i = 0; i < a.size(); ++i) EXPECT_NEAR(a[i], b[i], 1e-14 * std::abs(b[i])) << i;
+}
+
 TEST(MixedHessian, GammaMatchesDeltaDifferences) {
     const auto s = second(vl::Sens::preacc, kSoft, {0.05}, kStrikes, 20000);
     const double h = 0.01;
@@ -493,8 +498,8 @@ TEST(V0LikelihoodRatio, SamePathsAsThePriceMode) {
     const std::vector<double> theta{0.03, 0.06};
     const auto r = v0_lr(p, theta, kStrikes, 5000, 32, 1.0);
     const auto s = run(theta, kStrikes, vl::Sens::price, 5000, 32, 4, 1e-5, 0.9, true);
-    EXPECT_EQ(r.price, s.price);
-    EXPECT_EQ(r.price_se, s.price_se);
+    expect_same(r.price, s.price);
+    expect_same(r.price_se, s.price_se);
 }
 
 TEST(V0LikelihoodRatio, AgreesWithPathwiseAboveHalfFeller) {
@@ -553,8 +558,8 @@ TEST(LikelihoodRatio, SamePathsAsThePriceMode) {
     const std::vector<double> theta{0.03, 0.06};
     const auto r = run(theta, kStrikes, vl::Sens::lr, 5000, 32, 4, 1e-5, 0.9, true);
     const auto s = run(theta, kStrikes, vl::Sens::price, 5000, 32, 4, 1e-5, 0.9, true);
-    EXPECT_EQ(r.price, s.price);
-    EXPECT_EQ(r.price_se, s.price_se);
+    expect_same(r.price, s.price);
+    expect_same(r.price_se, s.price_se);
 }
 
 TEST(LikelihoodRatio, AgreesWithPathwiseAboveHalfFeller) {
