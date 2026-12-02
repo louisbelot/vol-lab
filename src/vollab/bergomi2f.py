@@ -2,15 +2,22 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import NamedTuple
 
 import numpy as np
 from numpy.typing import ArrayLike
 from scipy.signal import lfilter
+from scipy.special import roots_hermitenorm
 
 from vollab import rbergomi as rb
 from vollab.core import Backend
+from vollab.iv import implied_vol
 from vollab.mc import Seed
 from vollab.rbergomi import Estimator, SmileMC, Terminal
+from vollab.varswap import ForwardVariance
+from vollab.vixmodel import WINDOW, window_nodes
+
+EDGE = 10.0
 
 
 @dataclass(frozen=True)
@@ -193,3 +200,81 @@ def atm_skew(m: TwoFactorBergomi, T: ArrayLike) -> np.ndarray:
     c = m.omega * m.alpha
     inner = (1 - m.theta) * m.rho1 * _ramp(m.k1, T) + m.theta * m.rho2 * _ramp(m.k2, T)
     return c * inner / (2 * T * T)
+
+
+class VixLaw(NamedTuple):
+    A: np.ndarray
+    B1: np.ndarray
+    B2: np.ndarray
+    z: np.ndarray
+    wz: np.ndarray
+    x: np.ndarray
+    wx: np.ndarray
+
+    def vix(self, z1: np.ndarray, z2: np.ndarray) -> np.ndarray:
+        e = np.exp(z1[..., None] * self.B1 + z2[..., None] * self.B2)
+        return np.sqrt(e @ self.A)
+
+    def _cut(self, K: np.ndarray) -> np.ndarray:
+        z1 = np.broadcast_to(self.z[:, None], (len(self.z), len(K)))
+        lo, hi = np.full(z1.shape, -EDGE), np.full(z1.shape, EDGE)
+        below = self.vix(z1, lo) >= K
+        above = self.vix(z1, hi) <= K
+        for _ in range(64):
+            mid = 0.5 * (lo + hi)
+            up = self.vix(z1, mid) > K
+            hi, lo = np.where(up, mid, hi), np.where(up, lo, mid)
+        cut = np.where(below, -EDGE, 0.5 * (lo + hi))
+        return np.where(above, EDGE, cut)
+
+    def call(self, K: ArrayLike) -> np.ndarray:
+        K = np.atleast_1d(np.asarray(K, dtype=float))
+        a = self._cut(K)
+        h = 0.5 * (EDGE - a)
+        z2 = (a + h)[..., None] + h[..., None] * self.x
+        z1 = np.broadcast_to(self.z[:, None, None], z2.shape)
+        f = (self.vix(z1, z2) - K[:, None]) * np.exp(-0.5 * z2 * z2) / np.sqrt(2 * np.pi)
+        inner = h * (f @ self.wx)
+        return self.wz @ inner
+
+    @property
+    def future(self) -> float:
+        return float(self.call(0.0)[0])
+
+    def put(self, K: ArrayLike) -> np.ndarray:
+        K = np.atleast_1d(np.asarray(K, dtype=float))
+        return self.call(K) - self.future + K
+
+    def smile(self, K: ArrayLike, T: float) -> np.ndarray:
+        K = np.atleast_1d(np.asarray(K, dtype=float))
+        F = self.future
+        put = K < F
+        call = self.call(K)
+        px = np.where(put, call - F + K, call)
+        return np.where(
+            put,
+            implied_vol(px, F, K, T, 0.0, 0.0, "put"),
+            implied_vol(px, F, K, T, 0.0, 0.0, "call"),
+        )
+
+
+def vix_law(
+    m: TwoFactorBergomi,
+    T: float,
+    window: float = WINDOW,
+    n: int = 16,
+    n_outer: int = 64,
+    n_inner: int = 64,
+) -> VixLaw:
+    breaks = m.xi.T if isinstance(m.xi, ForwardVariance) else ()
+    u, wu = window_nodes(T, window, n, breaks)
+    tau = u - T
+    b1, b2 = m.loadings(tau)
+    v11, c12, v22 = m.factor_cov(T)
+    s1 = np.sqrt(v11)
+    c = c12 / s1
+    s2 = np.sqrt(max(v22 - c * c, 0.0))
+    A = wu * m.forward_variance(u) * np.exp(-0.5 * m.log_var(T, tau)) / window
+    z, wz = roots_hermitenorm(n_outer)
+    x, wx = np.polynomial.legendre.leggauss(n_inner)
+    return VixLaw(A, b1 * s1 + b2 * c, b2 * s2, z, wz / wz.sum(), x, wx)

@@ -2,10 +2,13 @@ from dataclasses import replace
 
 import numpy as np
 import pytest
+from scipy.special import ndtri
+from scipy.stats import qmc
 
 from vollab import bergomi as bg
 from vollab import bergomi2f as bf
 from vollab import varswap
+from vollab import vixmodel as vm
 
 CURVE = varswap.ForwardVariance(np.array([0.05, 0.12, 0.3]), np.array([0.003, 0.0072, 0.0162]))
 M = bf.TwoFactorBergomi(
@@ -58,6 +61,44 @@ def test_factor_variance_matches_simulation():
     assert C[0, 0] == pytest.approx(v11, rel=0.01)
     assert C[0, 1] == pytest.approx(c12, rel=0.03)
     assert C[1, 1] == pytest.approx(v22, rel=0.01)
+
+
+def test_vix_squared_is_the_mean_forward_variance():
+    law = bf.vix_law(M, 0.1)
+    u, wu = vm.window_nodes(0.1, bf.WINDOW, 16, CURVE.T)
+    assert law.A @ np.exp(0.5 * (law.B1**2 + law.B2**2)) == pytest.approx(
+        wu @ CURVE(u) / bf.WINDOW, rel=1e-13
+    )
+
+
+def test_vix_quadrature_matches_qmc():
+    law = bf.vix_law(M, 0.1)
+    z = ndtri(qmc.Sobol(2, scramble=True, seed=1).random(2**18))
+    v = law.vix(z[:, 0], z[:, 1])
+    K = law.future * np.linspace(0.8, 2.0, 7)
+    assert law.future == pytest.approx(v.mean(), rel=1e-6)
+    assert law.call(K) == pytest.approx(np.maximum(v[:, None] - K, 0.0).mean(axis=0), abs=1e-6)
+
+
+def test_vix_quadrature_converges():
+    K = np.linspace(0.18, 0.45, 6)
+    fine = bf.vix_law(M, 0.1, n_outer=128, n_inner=128)
+    coarse = bf.vix_law(M, 0.1)
+    assert coarse.call(K) == pytest.approx(fine.call(K), abs=1e-12)
+
+
+def test_put_call_parity():
+    law = bf.vix_law(M, 0.2)
+    K = np.array([0.15, 0.2, 0.3])
+    assert law.call(K) - law.put(K) == pytest.approx(law.future - K, abs=1e-14)
+
+
+def test_shared_driver_matches_volterra_vix_law():
+    ours = bf.vix_law(SHARED, 0.1)
+    ref = vm.volterra(CURVE, shared(SHARED).kernel, 0.1, tol=1e-9, n_gh=400)
+    K = ours.future * np.linspace(0.8, 1.8, 6)
+    assert ours.future == pytest.approx(ref.future, rel=1e-12)
+    assert ours.smile(K, 0.1) == pytest.approx(ref.smile(K, 0.1), abs=3e-3)
 
 
 def test_shared_driver_matches_volterra_smile():
