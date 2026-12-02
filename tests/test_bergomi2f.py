@@ -80,10 +80,12 @@ def test_vix_quadrature_matches_qmc():
     assert law.call(K) == pytest.approx(np.maximum(v[:, None] - K, 0.0).mean(axis=0), abs=1e-6)
 
 
-def test_vix_quadrature_converges():
+@pytest.mark.parametrize("theta", [0.0, 0.3, 1.0])
+def test_vix_quadrature_converges(theta):
+    m = replace(M, theta=theta)
     K = np.linspace(0.18, 0.45, 6)
-    fine = bf.vix_law(M, 0.1, n_outer=128, n_inner=128)
-    coarse = bf.vix_law(M, 0.1)
+    fine = bf.vix_law(m, 0.1, n_outer=128, n_inner=128)
+    coarse = bf.vix_law(m, 0.1)
     assert coarse.call(K) == pytest.approx(fine.call(K), abs=1e-12)
 
 

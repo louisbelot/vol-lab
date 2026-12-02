@@ -381,4 +381,11 @@ def vix_law(
     A = wu * m.forward_variance(u) * np.exp(-0.5 * m.log_var(T, tau)) / window
     z, wz = roots_hermitenorm(n_outer)
     x, wx = np.polynomial.legendre.leggauss(n_inner)
-    return VixLaw(A, b1 * s1 + b2 * c, b2 * s2, z, wz / wz.sum(), x, wx)
+    B = np.column_stack([b1 * s1 + b2 * c, b2 * s2])
+    d = A @ B
+    if np.any(d):
+        d = d / np.hypot(*d)
+        inner = B @ d
+        if np.all(inner >= 0.0):
+            B = np.column_stack([B @ [-d[1], d[0]], inner])
+    return VixLaw(A, B[:, 0], B[:, 1], z, wz / wz.sum(), x, wx)
