@@ -1,0 +1,87 @@
+from dataclasses import replace
+
+import numpy as np
+import pytest
+
+from vollab import bergomi as bg
+from vollab import bergomi2f as bf
+from vollab import varswap
+
+CURVE = varswap.ForwardVariance(np.array([0.05, 0.12, 0.3]), np.array([0.003, 0.0072, 0.0162]))
+M = bf.TwoFactorBergomi(
+    CURVE, omega=3.0, theta=0.3, k1=8.0, k2=0.5, rho12=0.2, rho1=-0.8, rho2=-0.4
+)
+EPS = 1 / 52
+
+
+def shared(m):
+    a = m.omega * m.alpha
+    H, H_l = 0.5 - m.k1 * EPS, 0.5 - m.k2 * EPS
+    kernel = bg.TwoFactor(
+        eta=a * (1 - m.theta) * EPS ** (0.5 - H),
+        H=H,
+        eta_l=a * m.theta * EPS ** (0.5 - H_l),
+        H_l=H_l,
+        eps=EPS,
+    )
+    return bg.Bergomi(m.xi, m.rho1, kernel)
+
+
+SHARED = replace(M, omega=2.0, theta=0.4, k1=10.0, k2=1.0, rho12=1.0, rho1=-0.7, rho2=-0.7)
+
+
+def test_rejects_bad_correlations():
+    with pytest.raises(ValueError, match="positive semi-definite"):
+        replace(M, rho12=0.0, rho1=-0.9, rho2=-0.9)
+    with pytest.raises(ValueError, match="rho12"):
+        replace(M, rho12=1.0, rho1=-0.7, rho2=-0.5)
+    with pytest.raises(ValueError, match="k1 > k2"):
+        replace(M, k1=0.5, k2=8.0)
+
+
+def test_spot_loadings_reproduce_both_correlations():
+    corr_w2 = M.rho12 * M.rho1 + M.perp * M.side
+    assert corr_w2 == pytest.approx(M.rho2, abs=1e-15)
+    assert M.spot_corr**2 == pytest.approx(M.rho1**2 + M.side**2)
+
+
+def test_alpha_gives_omega_as_instantaneous_vol_of_variance():
+    dt = 1e-7
+    assert M.log_var(dt) / dt == pytest.approx(M.omega**2, rel=1e-5)
+
+
+def test_factor_variance_matches_simulation():
+    rng = np.random.default_rng(3)
+    _, (X1, X2), _ = bf.factors(M, 0.4, 50, 200_000, rng)
+    v11, c12, v22 = M.factor_cov(0.4)
+    C = np.cov(X1, X2)
+    assert C[0, 0] == pytest.approx(v11, rel=0.01)
+    assert C[0, 1] == pytest.approx(c12, rel=0.03)
+    assert C[1, 1] == pytest.approx(v22, rel=0.01)
+
+
+def test_shared_driver_matches_volterra_smile():
+    K = np.array([0.9, 1.0, 1.05])
+    ours = bf.smile(SHARED, K, 0.1, 64, 200_000, seed=4)
+    ref = bg.smile(shared(SHARED), K, 0.1, 64, 200_000, seed=3)
+    se = np.hypot(ours.iv_stderr, ref.iv_stderr)
+    assert np.all(np.abs(ours.iv - ref.iv) < 1e-4 + 4 * se)
+
+
+def test_atm_skew_is_first_order_in_omega():
+    m = replace(M, xi=0.04, omega=0.2, theta=0.4, k1=6.0, k2=0.4, rho12=0.3, rho1=-0.7, rho2=-0.5)
+    K, h = np.exp([-0.01, 0.01]), 0.02
+
+    def skew(m):
+        iv = bf.smooth_iv(m, K, 0.5, 128, 200_000, seed=1)
+        return (iv[1] - iv[0]) / h
+
+    assert skew(m) - skew(replace(m, omega=0.0)) == pytest.approx(bf.atm_skew(m, 0.5), rel=0.05)
+
+
+def test_mixed_estimator_agrees_with_plain_mc():
+    K = np.array([0.92, 1.0, 1.04])
+    mixed = bf.smile(M, K, 0.08, 32, 100_000, seed=2)
+    base = bf.smile(M, K, 0.08, 32, 100_000, seed=2, estimator="base")
+    assert np.all(np.abs(mixed.iv - base.iv) < 4 * np.hypot(mixed.iv_stderr, base.iv_stderr))
+    assert np.all(mixed.stderr < base.stderr)
