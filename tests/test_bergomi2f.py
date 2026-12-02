@@ -126,3 +126,44 @@ def test_mixed_estimator_agrees_with_plain_mc():
     base = bf.smile(M, K, 0.08, 32, 100_000, seed=2, estimator="base")
     assert np.all(np.abs(mixed.iv - base.iv) < 4 * np.hypot(mixed.iv_stderr, base.iv_stderr))
     assert np.all(mixed.stderr < base.stderr)
+
+
+def native(m, **kw):
+    p = dict(omega=m.omega, theta=m.theta, rho12=m.rho12, rho1=m.rho1, side=m.side) | kw
+    rho2 = p["rho12"] * p["rho1"] + np.sqrt(1 - p["rho12"] ** 2) * p["side"]
+    return replace(
+        m, omega=p["omega"], theta=p["theta"], rho12=p["rho12"], rho1=p["rho1"], rho2=rho2
+    )
+
+
+GRAD = dict(n_steps=32, n_paths=20_000, seed=5)
+STRIKES = np.array([0.9, 1.0, 1.05])
+
+
+def test_gradient_prices_match_smooth_iv():
+    g = bf.smooth_grad(M, STRIKES, 0.1, **GRAD)
+    assert g.iv == pytest.approx(bf.smooth_iv(M, STRIKES, 0.1, **GRAD), abs=1e-13)
+
+
+@pytest.mark.parametrize("name", bf.PARAMS)
+def test_pathwise_gradient_matches_differences(name):
+    g = bf.smooth_grad(M, STRIKES, 0.1, **GRAD)
+    h = 1e-5
+    v = M.side if name == "side" else getattr(M, name)
+    up = bf.smooth_iv(native(M, **{name: v + h}), STRIKES, 0.1, **GRAD)
+    dn = bf.smooth_iv(native(M, **{name: v - h}), STRIKES, 0.1, **GRAD)
+    assert g.dparams[:, bf.PARAMS.index(name)] == pytest.approx((up - dn) / (2 * h), rel=1e-6)
+
+
+def test_curve_gradient_matches_differences():
+    T, h = 0.1, 1e-5
+    g = bf.smooth_grad(M, STRIKES, T, **GRAD)
+    t = np.arange(GRAD["n_steps"]) * T / GRAD["n_steps"]
+    piece = np.minimum(np.searchsorted(CURVE.T, t, side="right"), len(CURVE.T) - 1)
+    for j in range(2):
+        f = np.ones(3)
+        f[j] = np.exp(h)
+        up = bf.smooth_iv(replace(M, xi=CURVE.scaled(f)), STRIKES, T, **GRAD)
+        f[j] = np.exp(-h)
+        dn = bf.smooth_iv(replace(M, xi=CURVE.scaled(f)), STRIKES, T, **GRAD)
+        assert g.dlogxi[:, piece == j].sum(axis=1) == pytest.approx((up - dn) / (2 * h), rel=1e-6)

@@ -10,6 +10,7 @@ from scipy.signal import lfilter
 from scipy.special import roots_hermitenorm
 
 from vollab import rbergomi as rb
+from vollab import rbergomi2 as r2f
 from vollab.core import Backend
 from vollab.iv import implied_vol
 from vollab.mc import Seed
@@ -109,17 +110,26 @@ def _root(cov: np.ndarray) -> np.ndarray:
     return (Q * np.sqrt(np.maximum(lam, 0.0))) @ Q.T
 
 
-def factors(m: TwoFactorBergomi, T: float, n_steps: int, n_paths: int, rng: np.random.Generator):
+def _draws(m: TwoFactorBergomi, T: float, n_steps: int, n_paths: int, rng: np.random.Generator):
     dt = T / n_steps
     R1 = _root(_ou_cov([0.0, m.k1, m.k2], dt))
     R2 = _root(_ou_cov([0.0, m.k2], dt))
     dW1, I11, I12 = np.moveaxis(rng.standard_normal((n_paths, n_steps, 3)) @ R1.T, -1, 0)
     dWp, Ip2 = np.moveaxis(rng.standard_normal((n_paths, n_steps, 2)) @ R2.T, -1, 0)
-    X1 = lfilter([1.0], [1.0, -np.exp(-m.k1 * dt)], I11, axis=1)
-    X2 = lfilter([1.0], [1.0, -np.exp(-m.k2 * dt)], m.rho12 * I12 + m.perp * Ip2, axis=1)
-    pad = np.zeros((n_paths, 1))
-    left = np.hstack([pad, X1[:, :-1]]), np.hstack([pad, X2[:, :-1]])
-    return left, (X1[:, -1], X2[:, -1]), m.rho1 * dW1 + m.side * dWp
+    return dW1, I11, I12, dWp, Ip2
+
+
+def _ou(k: float, dt: float, innovations: np.ndarray) -> np.ndarray:
+    X = lfilter([1.0], [1.0, -np.exp(-k * dt)], innovations, axis=1)
+    return np.hstack([np.zeros((len(X), 1)), X])
+
+
+def factors(m: TwoFactorBergomi, T: float, n_steps: int, n_paths: int, rng: np.random.Generator):
+    dt = T / n_steps
+    dW1, I11, I12, dWp, Ip2 = _draws(m, T, n_steps, n_paths, rng)
+    X1 = _ou(m.k1, dt, I11)
+    X2 = _ou(m.k2, dt, m.rho12 * I12 + m.perp * Ip2)
+    return (X1[:, :-1], X2[:, :-1]), (X1[:, -1], X2[:, -1]), m.rho1 * dW1 + m.side * dWp
 
 
 def _terminal(m, T, n_steps, n_paths, antithetic, rng):
@@ -188,6 +198,100 @@ def smooth_iv(
     p = terminal(m, T, n_steps, n_paths, antithetic=True, seed=seed)
     price = rb.conditional_otm(p, m.spot_corr, np.log(K))
     return rb.to_smile(K, T, price, np.zeros_like(price)).iv
+
+
+PARAMS = ("omega", "theta", "rho12", "rho1", "side")
+
+
+def _partials(m: TwoFactorBergomi, t: np.ndarray):
+    om, th, r, a = m.omega, m.theta, m.rho12, m.alpha
+    b1, b2 = m.loadings(0.0)
+    v11, c12, v22 = m.factor_cov(t)
+    f12 = -np.expm1(-(m.k1 + m.k2) * t) / (m.k1 + m.k2)
+    da_th = -0.5 * a**3 * (-2 * (1 - th) + 2 * th + 2 * r * (1 - 2 * th))
+    da_r = -(a**3) * th * (1 - th)
+    db = [
+        (a * (1 - th), a * th),
+        (om * (da_th * (1 - th) - a), om * (da_th * th + a)),
+        (om * da_r * (1 - th), om * da_r * th),
+    ]
+    dlv = [2 * (b1 * d1 * v11 + (d1 * b2 + b1 * d2) * c12 + b2 * d2 * v22) for d1, d2 in db]
+    dlv[2] = dlv[2] + 2 * b1 * b2 * f12
+    return db, dlv
+
+
+def _grad_batch(m: TwoFactorBergomi, k: np.ndarray, T: float, n: int, n_paths: int, rng):
+    dt = T / n
+    dW1, I11, I12, dWp, Ip2 = _draws(m, T, n, n_paths, rng)
+    rng.standard_normal(dW1.shape)
+    X1 = _ou(m.k1, dt, I11)[:, :-1]
+    X2 = _ou(m.k2, dt, m.rho12 * I12 + m.perp * Ip2)[:, :-1]
+    dX2 = _ou(m.k2, dt, I12 - m.rho12 / m.perp * Ip2)[:, :-1]
+    t = np.arange(n) * dt
+    xi = m.forward_variance(t)
+    b1, b2 = m.loadings(0.0)
+    lv = m.log_var(t)
+    db, dlv = _partials(m, t)
+    dM = m.rho1 * dW1 + m.side * dWp
+    r2 = m.spot_corr**2
+    price = np.zeros(len(k))
+    dP = np.zeros((len(k), len(PARAMS)))
+    dX = np.zeros((len(k), n))
+    for sign in (1.0, -1.0):
+        V = xi * np.exp(sign * (b1 * X1 + b2 * X2) - 0.5 * lv)
+        dY = [sign * (d1 * X1 + d2 * X2) for d1, d2 in db]
+        dY[2] = dY[2] + sign * b2 * dX2
+        dV = [V * (y - 0.5 * d) for y, d in zip(dY, dlv, strict=True)]
+        sv = np.sqrt(V)
+        q = sign * dM / (2.0 * sv)
+        qv = V.sum(axis=1) * dt
+        x = sign * (sv * dM).sum(axis=1) - 0.5 * r2 * qv
+        w = (1.0 - r2) * qv
+        A = np.column_stack([(d * q).sum(axis=1) for d in dV])
+        B = np.column_stack([d.sum(axis=1) * dt for d in dV])
+        dx = np.column_stack(
+            [
+                A - 0.5 * r2 * B,
+                sign * (sv * dW1).sum(axis=1) - m.rho1 * qv,
+                sign * (sv * dWp).sum(axis=1) - m.side * qv,
+            ]
+        )
+        dw = np.column_stack([(1.0 - r2) * B, -2.0 * m.rho1 * qv, -2.0 * m.side * qv])
+        Xx = V * q - 0.5 * r2 * V * dt
+        Xw = (1.0 - r2) * V * dt
+        for j, kj in enumerate(k):
+            p, Dx, Dw = r2f.black_otm_sens(x, kj, w)
+            price[j] += p.sum()
+            dP[j] += Dx @ dx + Dw @ dw
+            dX[j] += Dx @ Xx + Dw @ Xw
+    return price, dP, dX
+
+
+def smooth_grad(
+    m: TwoFactorBergomi,
+    K: ArrayLike,
+    T: float,
+    n_steps: int,
+    n_paths: int,
+    seed: Seed = None,
+    batch: int = 50_000,
+) -> r2f.SmileGrad:
+    if m.perp == 0.0:
+        raise ValueError("the rho12 derivative needs |rho12| < 1")
+    K = np.atleast_1d(np.asarray(K, dtype=float))
+    k = np.log(K)
+    rng = np.random.default_rng(seed)
+    n = n_paths // 2
+    price = np.zeros(len(k))
+    dP = np.zeros((len(k), len(PARAMS)))
+    dX = np.zeros((len(k), n_steps))
+    for start in range(0, n, batch):
+        p, a, b = _grad_batch(m, k, T, n_steps, min(batch, n - start), rng)
+        price, dP, dX = price + p, dP + a, dX + b
+    price, dP, dX = price / (2 * n), dP / (2 * n), dX / (2 * n)
+    iv = rb.to_smile(K, T, price, np.zeros_like(price)).iv
+    vega = rb.vega(K, T, iv)[:, None]
+    return r2f.SmileGrad(iv, dP / vega, dX / vega)
 
 
 def _ramp(k: float, T: ArrayLike) -> np.ndarray:
