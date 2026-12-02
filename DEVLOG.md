@@ -2737,3 +2737,74 @@ Notes:
 
 Next: the two-factor curve fit in `rbcurve` with same-day VX futures and VIX options, a
 non-rough second factor with independent drivers, and the gradient in the C++ core.
+
+## 2026-12-02: Classical two-factor Bergomi on SPX and VIX, with VIX by exact quadrature
+
+Built:
+
+- `bergomi2f.py`: Bergomi's two-factor model (2008) on a forward variance curve, two OU
+  factors with their own Brownian motions (correlation rho12), spot correlations rho1 and rho2,
+  positive semi-definiteness checked. Exact simulation: the per-step vector (dW, OU innovation
+  at k1, OU innovation at k2) has covariance (1 - e^{-(a + b) dt}) / (a + b), one symmetric
+  square root per Brownian motion, and `lfilter` runs the AR(1) recursion.
+- SPX smiles with the mixed and conditional estimators of the rough models, and
+  `smooth_grad`: pathwise gradient in omega, theta, rho12, rho1, the W^perp spot loading and the
+  curve on every step.
+- `vix_law`: VIX futures and options by a 2D quadrature that splits at the kink. VIX is
+  monotone in the inner normal, so for each outer Gauss-Hermite node the strike crossing is
+  found by bisection and the inner integral is Gauss-Legendre from there. Axes are rotated onto
+  the mean loading so theta = 0 and theta = 1 work too.
+- `atm_skew`: the first-order ATM skew in closed form.
+- `joint.fit_markov`: joint SPX + VIX + futures fit with the curve knots under the VIX
+  windows, any parameter held, rho3 floor like `fit_rough2`. Jacobian: pathwise for SPX, one-sided
+  differences on the same seed for k1 and k2, differences of the deterministic quadrature for VIX.
+- `rbergomi2.black_otm_sens` made public for reuse.
+- `examples/spx_vix_markov.py`: one-factor, two-factor and two-factor rough Bergomi on the
+  6 and 13 Nov closes, plus an out-of-sample ATM skew term structure from 7 to 378 days.
+
+Checks:
+
+- E[VIX^2] from the coefficients equals the window average of the curve to 1e-13.
+- Quadrature against 2^18 Sobol points: 1e-6. Convergence: 48 nodes against 128 to 1e-12 at
+  theta = 0, 0.3 and 1. Before the axis rotation, theta = 0 was off by 1e-4 and the smile wavy.
+- rho12 = 1 reduces to the summed-exponential kernel of `bergomi.TwoFactor`: VIX future equal
+  to `vixmodel.volterra` to 1e-12, smile within 0.3 vol points (that law has a kinked payoff on
+  a Gauss-Hermite grid), SPX smile within Monte Carlo error of `bergomi.smile`.
+- First-order skew against Monte Carlo within 5% at omega = 0.2. Pathwise gradient against
+  central differences to 1e-6 relative. Synthetic joint fit recovers the parameters to 1e-3,
+  and the pathwise and difference fits agree to 1e-4.
+
+Benchmarks (15 VIX calls, error relative to the future):
+
+- Quadrature 16 / 32 / 48 nodes: 1.2e-7 / 1.8e-12 / 4e-16 in 2.5 / 6.2 / 11.8 ms.
+- Sobol 2^16 / 2^20: 4.7e-6 / 3.3e-7 in 15 / 252 ms.
+
+Results:
+
+- SPX RMSE, 6 Nov: one-factor 1.25, two-factor 1.65, two-factor rough 2.82. 13 Nov: 1.71,
+  3.42, 1.53.
+- VIX RMSE, 6 Nov: 39.4 / 21.5 / 20.2, 36.4 / 20.9 / 19.2, rough 2.2 / 3.2 / 2.8. 13 Nov:
+  63.1 / 27.5 / 33.4, 53.2 / 31.8 / 25.8, rough 9.2 / 4.7 / 7.0.
+- The two-factor classical fit sits at omega = 10, k2 = 0.99 and rho12 = -1 on both days, with
+  spot correlations -0.93 / +0.91 and -0.99 / +0.99.
+- ATM skew: one-factor within 10% from 42 to 112 days on 6 Nov, rough 30 to 40% too flat from
+  14 days on. Classical front end 13 to 36% too steep in the first three weeks.
+- Fit times with the pathwise Jacobian: 35 to 42 s one-factor, 107 to 132 s two-factor.
+
+Notes:
+
+- A single exponential of a Gaussian makes log VIX close to Gaussian, so the VIX smile stays
+  flat whatever the factors do. The rough model gets its VIX smile from mixing two
+  lognormals, not from roughness. The classical fit uses the same split of jobs between the
+  factors (one negative, one positive spot correlation) and still cannot bend the smile.
+- The first version of the skew test failed by 30%. Common random numbers put the same sample
+  skewness into every run, which shows up as a fixed skew offset; subtracting the omega = 0
+  run on the same seed cancels it.
+- Romer's classical model may well be the mixture form with OU kernels. The thesis PDF is too
+  large to fetch, so that is unverified and the README says so.
+- k1 and k2 change the step covariance square root, which has no cheap analytic derivative,
+  hence differences for those two columns.
+
+Next: the mixture model of `rbergomi2` with OU kernels (the classical counterpart Romer
+compared), same two closes; then that model's VIX law by the same split quadrature, which needs
+the monotone direction worked out for a sum of two exponentials.
