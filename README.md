@@ -485,7 +485,9 @@ settlements, prints the tables below and draws `docs/vix_term.png`.
 draws `docs/spx_vix_joint.png` in about 4.5 minutes with the C++ core.
 `python examples/spx_vix_rough2.py` fits rough Bergomi and the two-factor rough Bergomi to
 SPX and VIX on every close where both chains are cached and draws `docs/spx_vix_rough2.png`
-in about 35 minutes. `python examples/spy_rbergomi_vix.py` adds the VIX smiles to the SPY
+in about 35 minutes. `python examples/spx_vix_markov.py` puts classical one- and two-factor
+Bergomi next to the two-factor rough model on the same closes and draws
+`docs/spx_vix_markov.png` in about 15 minutes. `python examples/spy_rbergomi_vix.py` adds the VIX smiles to the SPY
 curve fit on 6 November and draws `docs/spy_rbergomi_vix.png` in about 2 minutes. The SPY
 ones take 50 to 80 seconds each, most of it de-Americanizing 5,000 strikes three times
 (bid, mid, ask).
@@ -2992,6 +2994,125 @@ Romer (2022) found classical, non-rough two-factor models largely solve the join
 VIX problem; in this parametrization the data push both factors rough. The SPX smiles are still too flat from
 41 days on (the put wing 2 to 4 points under the market, the call wing above it), and the
 13 Nov front VIX expiry, five days out, gives up 1.2 points on the future to get the smile.
+
+### Classical two-factor Bergomi on SPX and VIX
+
+Romer (2022) found that classical, non-rough two-factor models fit SPX and VIX jointly about
+as well as their rough counterparts. The rough fit above pushes both of its factors rough,
+so `bergomi2f.py` adds a classical model to test that on the same two closes: Bergomi's
+two-factor model (Smile dynamics III, 2008) with two Ornstein-Uhlenbeck factors, each with its
+own Brownian motion,
+
+xi_t(u) = xi_0(u) exp(omega x_t(u) - omega^2 / 2 Var x_t(u)),
+x_t(u) = alpha [(1 - theta) e^{-k1 (u - t)} X^1_t + theta e^{-k2 (u - t)} X^2_t],
+dX^i = -k_i X^i dt + dW^i, d<W^1, W^2> = rho12 dt,
+
+with alpha = ((1 - theta)^2 + theta^2 + 2 rho12 theta (1 - theta))^{-1/2}, so omega is the
+instantaneous lognormal vol of every forward variance. The spot correlates rho1 with W^1 and
+rho2 with W^2. In the basis (W^1, W^perp) with W^2 = rho12 W^1 + sqrt(1 - rho12^2) W^perp the
+spot loads rho1 on W^1 and (rho2 - rho12 rho1) / sqrt(1 - rho12^2) on W^perp, and the model
+checks that the 3x3 correlation matrix is positive semi-definite.
+
+Simulation is exact on the grid. Over one step, (dW, int e^{-k1 (t + dt - s)} dW_s,
+int e^{-k2 (t + dt - s)} dW_s) is Gaussian with covariance (1 - e^{-(a + b) dt}) / (a + b) for
+rates a, b in (0, k1, k2), so one 3x3 square root for W^1 and one 2x2 for W^perp give the OU
+innovations and the Brownian increments the spot needs, and `scipy.signal.lfilter` runs the
+AR(1) recursion along the paths. SPX smiles use the same conditional estimator as the rough
+models. The pathwise gradient follows the rough one: omega, theta and rho12 move the
+variance path through explicit derivatives of alpha, the loadings and the Wick term
+(rho12 also moves X^2 through its innovations), rho1 and the W^perp loading enter the
+conditional log forward directly, and the curve enters as v_t itself. k1 and k2 change the
+square roots of the step covariance, so the fit takes those two columns by one-sided
+differences on the same seed, and the VIX block by differences of the quadrature below,
+which is deterministic.
+
+#### VIX by quadrature
+
+The model is Markov in (X^1_T, X^2_T), so VIX_T^2 = (1 / D) int_T^{T + D} xi_T(u) du is a sum
+over window nodes of A_u exp(B1_u z1 + B2_u z2) for two independent standard normals. With
+the Cholesky order (z1, z2) every B2_u is non-negative, so for fixed z1 the VIX is increasing
+in z2. A call is then
+
+E[(VIX - K)^+] = E_z1[ int_{z*(z1)}^inf (VIX(z1, z) - K) phi(z) dz ],
+
+where z*(z1) solves VIX = K (bisection, 64 steps) and the inner integral is Gauss-Legendre on
+[z*, 10]. The kink sits at the lower limit, so neither rule sees it, and the outer integral
+over z1 is Gauss-Hermite on a smooth function. The future is the call at K = 0 and puts come
+from parity, which then holds to 1e-14. At theta = 0 every B2_u is zero, the kink moves into
+the outer variable, and the first version gave wavy smiles (1e-4 error in price). Rotating
+(z1, z2) so the inner axis points along the A-weighted mean loading fixes that whenever all
+loadings project positively on it, which covers theta = 0 and theta = 1.
+
+Accuracy against a 160 x 160 reference, 15 strikes from 0.8 to 2.5 times the future (error
+relative to the future):
+
+| nodes per axis | max error | time for 15 calls |
+|---|---|---|
+| 16 | 1.2e-7 | 2.5 ms |
+| 24 | 4.8e-10 | 4.1 ms |
+| 32 | 1.8e-12 | 6.2 ms |
+| 48 (default) | 4e-16 | 11.8 ms |
+| Sobol, 2^16 points | 4.7e-6 | 15 ms |
+| Sobol, 2^20 points | 3.3e-7 | 252 ms |
+
+Kyakutwika, Alfeus and Schlogl (2025, arXiv 2506.23409) call quadrature too slow for
+calibrating two-factor Bergomi to VIX options and use quantisation instead. Splitting at the
+kink is what makes quadrature cheap here.
+
+Checks: E[VIX_T^2] from the coefficients equals the window average of the curve to 1e-13; the
+quadrature matches 2^18 Sobol points to 1e-6; with rho12 = 1 both factors share one Brownian
+motion and the model is the sum-of-exponentials kernel of `bergomi.TwoFactor`, where the
+future matches `vixmodel.volterra` to 1e-12 and the smile to 0.3 vol points (the Volterra
+law prices a kinked payoff on a 400 x 400 Gauss-Hermite grid, so the gap is on its side),
+and SPX smiles match `bergomi.smile` within Monte Carlo error. The first-order ATM skew,
+omega alpha [(1 - theta) rho1 R(k1) + theta rho2 R(k2)] / (2 T^2) with
+R(k) = T / k - (1 - e^{-kT}) / k^2, matches Monte Carlo to 5% at omega = 0.2 and T = 0.5. That
+test first missed by 30%: on common random numbers the sample skewness of the paths adds the
+same skew at every omega, so the test subtracts the omega = 0 run on the same seed. The
+pathwise SPX gradient matches central differences to 1e-6 relative in every parameter and
+curve piece, and the synthetic fit recovers omega, theta, rho12, rho1 and rho2 to 1e-3.
+
+#### Results
+
+`examples/spx_vix_markov.py` fits the one-factor model (theta = 0), the two-factor model and
+the two-factor rough Bergomi from the section above to the same quotes with the same settings
+(four SPX monthlies, three VIX expiries, rho3 >= 0.1 for the classical ones). It then prices
+the ATM skew (slope at k = 0 of a quadratic over 25 to 75 delta) on eleven SPX expiries from
+7 days to a year, seven of them outside the fit.
+
+| | 1F, 6 Nov | 2F, 6 Nov | 2F rough, 6 Nov | 1F, 13 Nov | 2F, 13 Nov | 2F rough, 13 Nov |
+|---|---|---|---|---|---|---|
+| omega (rough: nu / eta) | 10.0 | 10.0 | 6.87 / 1.70 | 10.0 | 10.0 | 6.35 / 1.89 |
+| k1, k2 | 17.7 | 10.6, 0.99 | | 24.3 | 16.4, 0.99 | |
+| theta, rho12 | | 0.24, -1.00 | | | 0.22, -1.00 | |
+| SPX vol RMSE | 1.25 | 1.65 | 2.82 | 1.71 | 3.42 | 1.53 |
+| VIX smile RMSE | 39.4 / 21.5 / 20.2 | 36.4 / 20.9 / 19.2 | 2.2 / 3.2 / 2.8 | 63.1 / 27.5 / 33.4 | 53.2 / 31.8 / 25.8 | 9.2 / 4.7 / 7.0 |
+| fit time | 35 s | 132 s | 71 s | 42 s | 107 s | 53 s |
+
+![classical and rough Bergomi fitted to SPX and VIX](docs/spx_vix_markov.png)
+
+On these two days the classical model does not solve the joint problem. Its VIX smiles are
+nearly flat and 20 to 60 vol points off the market's upward smile, the second factor buys a
+few points of that at the cost of SPX, and the fit runs to its bounds: omega at 10, k2 at 0.99
+and rho12 at -1, with the factors loaded on the spot at -0.93 and +0.91 (6 Nov) and -0.99 and +0.99
+(13 Nov). That is the
+same split the rough fit found (one factor for the SPX skew, one with positive spot
+correlation for the VIX upside), but inside one exponential it cannot make VIX convex. In
+Bergomi's form VIX^2 is a window average of lognormals driven by the same two normals, so
+log VIX stays close to Gaussian. The rough model's variance is a mixture
+chi E(nu W^1) + (1 - chi) E(eta ...) of two lognormals, and the mixture is what bends the VIX
+smile up.
+
+The skew term structure goes the other way. The one-factor fit is within 10% of the market
+ATM skew from 42 to 112 days on 6 Nov, where the rough fit is 30 to 40% too flat from 14 days
+on. The classical front end is 13 to 36% too steep over the first three weeks, and past six months both classical fits
+fall off faster than the market (the two-factor one turns negative past 280 days on 13 Nov,
+from the rho12 = -1 corner).
+
+Romer compared rough and classical models of the same structure, so the fair next test is the
+mixture above with OU kernels in place of the Volterra ones. I could not read the exact
+specification of his classical model (the thesis PDF is over the fetch limit), so this section
+tests Bergomi's 2008 form only.
 
 ### Realized volatility from daily bars
 
