@@ -3,6 +3,7 @@ from dataclasses import replace
 import numpy as np
 import pytest
 
+from vollab import bergomi2f as bf
 from vollab import joint, surface, varswap, vixopt
 from vollab import quintic as qn
 from vollab import rbergomi2 as r2
@@ -194,3 +195,52 @@ def test_rough2_rejects_unknown_jacobians():
     spx, vix = market2(TRUE2)
     with pytest.raises(ValueError, match="jac"):
         joint.fit_rough2(spx, vix, CURVE, TRUE2, jac="adjoint")
+
+
+MARKOV = bf.TwoFactorBergomi(
+    CURVE, omega=3.0, theta=0.3, k1=8.0, k2=0.5, rho12=0.2, rho1=-0.8, rho2=-0.4
+)
+
+
+def markov_market(m):
+    x = np.linspace(0.9, 1.06, 9)
+    day = np.datetime64("2027-01-01")
+    spx = []
+    for i, T in enumerate((0.04, 0.08)):
+        iv = bf.smooth_iv(m, x, T, MC2["n_steps"], MC2["n_paths"], seed=MC2["seed"] + i)
+        spx.append(surface.Smile(day, T, 100.0, 1.0, 100 * x, iv, iv - 0.005, iv + 0.005, x, x))
+    vix = []
+    for T in (0.05, 0.1):
+        law = bf.vix_law(m, T)
+        F = 100 * law.future
+        K = F * np.linspace(0.85, 2.0, 12)
+        iv = law.smile(K / 100, T)
+        vix.append(vixopt.Smile(None, T, 0.04, F, K, K < F, iv - 0.05, iv, iv + 0.05))
+    return spx, vix
+
+
+def test_markov_params_round_trip():
+    for floor in (0.0, 0.1):
+        m = joint.markov_model(joint.markov_params(MARKOV, floor), CURVE, floor)
+        assert m.rho2 == pytest.approx(MARKOV.rho2, abs=1e-14)
+        assert m.k1 == MARKOV.k1
+
+
+def test_markov_fit_recovers_a_model_on_common_random_numbers():
+    spx, vix = markov_market(MARKOV)
+    start = replace(MARKOV, omega=2.0, theta=0.5, rho12=0.0, rho1=-0.6, rho2=-0.6)
+    fit = joint.fit_markov(
+        spx, vix, CURVE, start, ("k1", "k2"), free_curve=False, band=(0.0, 3.0), **MC2
+    )
+    m = fit.model
+    assert fit.cost < 1e-10
+    assert m.omega == pytest.approx(MARKOV.omega, abs=1e-3)
+    assert m.theta == pytest.approx(MARKOV.theta, abs=1e-3)
+    assert m.rho12 == pytest.approx(MARKOV.rho12, abs=5e-3)
+    assert m.rho1 == pytest.approx(MARKOV.rho1, abs=1e-3)
+    assert m.rho2 == pytest.approx(MARKOV.rho2, abs=5e-3)
+
+
+def test_markov_fit_rejects_unknown_names():
+    with pytest.raises(ValueError, match="unknown"):
+        joint.fit_markov([], [], CURVE, MARKOV, ("H",))

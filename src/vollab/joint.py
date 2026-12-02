@@ -5,6 +5,7 @@ from typing import NamedTuple
 import numpy as np
 from scipy.optimize import least_squares
 
+from vollab import bergomi2f as bf
 from vollab import quintic as qn
 from vollab import rbergomi2 as r2
 from vollab import vixmodel as vm
@@ -20,10 +21,20 @@ CURVE = 1.0
 ROUGH2 = ("H", "H2", "nu", "eta", "rho", "chi", "rho1", "b")
 LO2 = dict(H=0.01, H2=0.01, nu=0.05, eta=0.05, rho=-0.999, chi=0.0, rho1=-0.999, b=-0.999)
 HI2 = dict(H=0.49, H2=0.49, nu=10.0, eta=10.0, rho=0.999, chi=1.0, rho1=0.999, b=0.999)
+MARKOV = ("omega", "theta", "k1", "k2", "rho12", "rho1", "b")
+LO_M = dict(omega=0.05, theta=0.0, k1=1.0, k2=0.01, rho12=-0.999, rho1=-0.999, b=-1.0)
+HI_M = dict(omega=10.0, theta=1.0, k1=100.0, k2=0.99, rho12=0.999, rho1=0.999, b=1.0)
 
 
 class Rough2Fit(NamedTuple):
     model: r2.RoughTwoFactor
+    factors: np.ndarray
+    cost: float
+    evals: int
+
+
+class MarkovFit(NamedTuple):
+    model: bf.TwoFactorBergomi
     factors: np.ndarray
     cost: float
     evals: int
@@ -50,7 +61,7 @@ def vix_band(s: VixSmile, band: tuple[float, float]) -> np.ndarray:
 
 def vix_fit(m, s: VixSmile, band: tuple[float, float] = (0.0, np.inf), **kw) -> VixFit:
     ok = vix_band(s, band)
-    law = vm.law(m, s.T, **kw)
+    law = bf.vix_law(m, s.T, **kw) if isinstance(m, bf.TwoFactorBergomi) else vm.law(m, s.T, **kw)
     K = s.K[ok]
     return VixFit(s.T, 100.0 * law.future, K, law.smile(K / 100.0, s.T))
 
@@ -253,3 +264,68 @@ def fit_rough2(
     else:
         res = least_squares(residuals, x0, bounds=(lo, hi), x_scale="jac", diff_step=1e-4)
     return Rough2Fit(model(res.x), np.exp(res.x[nf:]), float(res.cost), int(res.nfev))
+
+
+def _room(rho1: float, rho3_min: float) -> float:
+    return float(np.sqrt(max(1.0 - rho3_min**2 - rho1**2, 0.0)))
+
+
+def markov_params(m: bf.TwoFactorBergomi, rho3_min: float = 0.0) -> dict[str, float]:
+    room = _room(m.rho1, rho3_min)
+    b = float(np.clip(m.side / room, -1.0, 1.0)) if room > 0.0 else 0.0
+    return dict(omega=m.omega, theta=m.theta, k1=m.k1, k2=m.k2, rho12=m.rho12, rho1=m.rho1, b=b)
+
+
+def markov_model(
+    p: dict[str, float], xi: ForwardVariance, rho3_min: float = 0.0
+) -> bf.TwoFactorBergomi:
+    side = p["b"] * _room(p["rho1"], rho3_min)
+    rho2 = p["rho12"] * p["rho1"] + np.sqrt(1.0 - p["rho12"] ** 2) * side
+    names = ("omega", "theta", "k1", "k2", "rho12", "rho1")
+    return bf.TwoFactorBergomi(xi, **{n: float(p[n]) for n in names}, rho2=float(rho2))
+
+
+def fit_markov(
+    spx: list[Smile],
+    vix: list[VixSmile],
+    xi: ForwardVariance,
+    start: bf.TwoFactorBergomi,
+    fixed: tuple[str, ...] = (),
+    free_curve: bool = True,
+    delta: tuple[float, float] = (0.05, 0.95),
+    band: tuple[float, float] = (0.8, 2.5),
+    future_weight: float = 1.0,
+    n_steps: int = 64,
+    n_paths: int = 20_000,
+    seed: int = 0,
+    rho3_min: float = 0.0,
+) -> MarkovFit:
+    unknown = set(fixed) - set(MARKOV)
+    if unknown:
+        raise ValueError(f"unknown parameters {sorted(unknown)}, expected some of {MARKOV}")
+    p0 = markov_params(start, rho3_min)
+    free = [n for n in MARKOV if n not in fixed]
+    data = sorted(quotes(spx, delta), key=lambda d: d[1])
+    picked = vix_quotes(vix, band)
+    n_free = free_knots(xi, max(s.T for s in vix) + vm.WINDOW) if free_curve else 0
+    nf = len(free)
+
+    def model(x):
+        p = p0 | {n: float(v) for n, v in zip(free, x[:nf], strict=True)}
+        return markov_model(p, xi.scaled(np.exp(x[nf:])), rho3_min)
+
+    def residuals(x):
+        m = model(x)
+        out = []
+        for i, (K, T, iv, sc) in enumerate(data):
+            model_iv = bf.smooth_iv(m, K, T, n_steps, n_paths, seed=seed + i)
+            out.append(sc * (np.nan_to_num(model_iv) - iv))
+        out += [vix_residuals(bf.vix_law(m, q[0].T), q, future_weight) for q in picked]
+        return np.concatenate(out)
+
+    edge = min(HI_M["rho1"], np.sqrt(1.0 - rho3_min**2))
+    lo = np.r_[[max(LO_M[n], -edge) if n == "rho1" else LO_M[n] for n in free], [-CURVE] * n_free]
+    hi = np.r_[[min(HI_M[n], edge) if n == "rho1" else HI_M[n] for n in free], [CURVE] * n_free]
+    x0 = np.clip(np.r_[[p0[n] for n in free], np.zeros(n_free)], lo, hi)
+    res = least_squares(residuals, x0, bounds=(lo, hi), x_scale="jac", diff_step=1e-4)
+    return MarkovFit(model(res.x), np.exp(res.x[nf:]), float(res.cost), int(res.nfev))
