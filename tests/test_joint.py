@@ -244,3 +244,14 @@ def test_markov_fit_recovers_a_model_on_common_random_numbers():
 def test_markov_fit_rejects_unknown_names():
     with pytest.raises(ValueError, match="unknown"):
         joint.fit_markov([], [], CURVE, MARKOV, ("H",))
+
+
+def test_markov_pathwise_and_difference_fits_agree():
+    spx, vix = markov_market(MARKOV)
+    start = replace(MARKOV, omega=2.5, k1=6.0, rho1=-0.7)
+    kw = dict(fixed=("theta", "k2", "rho12"), free_curve=False, band=(0.0, 3.0), **MC2)
+    a = joint.fit_markov(spx, vix, CURVE, start, **kw).model
+    b = joint.fit_markov(spx, vix, CURVE, start, jac="fd", **kw).model
+    for n in ("omega", "k1", "rho1", "rho2"):
+        assert getattr(a, n) == pytest.approx(getattr(b, n), rel=1e-4)
+        assert getattr(a, n) == pytest.approx(getattr(MARKOV, n), rel=1e-3)

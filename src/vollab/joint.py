@@ -299,10 +299,14 @@ def fit_markov(
     n_paths: int = 20_000,
     seed: int = 0,
     rho3_min: float = 0.0,
+    jac: Jacobian = "pathwise",
+    h: float = 1e-6,
 ) -> MarkovFit:
     unknown = set(fixed) - set(MARKOV)
     if unknown:
         raise ValueError(f"unknown parameters {sorted(unknown)}, expected some of {MARKOV}")
+    if jac not in ("pathwise", "fd"):
+        raise ValueError(f"jac must be 'pathwise' or 'fd', got {jac!r}")
     p0 = markov_params(start, rho3_min)
     free = [n for n in MARKOV if n not in fixed]
     data = sorted(quotes(spx, delta), key=lambda d: d[1])
@@ -310,22 +314,83 @@ def fit_markov(
     n_free = free_knots(xi, max(s.T for s in vix) + vm.WINDOW) if free_curve else 0
     nf = len(free)
 
+    edge = min(HI_M["rho1"], np.sqrt(1.0 - rho3_min**2))
+    lo = np.r_[[max(LO_M[n], -edge) if n == "rho1" else LO_M[n] for n in free], [-CURVE] * n_free]
+    hi = np.r_[[min(HI_M[n], edge) if n == "rho1" else HI_M[n] for n in free], [CURVE] * n_free]
+
+    def params(x):
+        return p0 | {n: float(v) for n, v in zip(free, x[:nf], strict=True)}
+
     def model(x):
-        p = p0 | {n: float(v) for n, v in zip(free, x[:nf], strict=True)}
-        return markov_model(p, xi.scaled(np.exp(x[nf:])), rho3_min)
+        return markov_model(params(x), xi.scaled(np.exp(x[nf:])), rho3_min)
+
+    def chain(p):
+        room = _room(p["rho1"], rho3_min)
+        col = {n: i for i, n in enumerate(bf.PARAMS)}
+        C = np.zeros((len(bf.PARAMS), nf))
+        for j, n in enumerate(free):
+            if n == "b":
+                C[col["side"], j] = room
+            elif n in col:
+                C[col[n], j] = 1.0
+                if n == "rho1":
+                    C[col["side"], j] = -p["b"] * p["rho1"] / room if room > 0.0 else 0.0
+        return C
+
+    def spx_iv(m, i, K, T):
+        return bf.smooth_iv(m, K, T, n_steps, n_paths, seed=seed + i)
+
+    def with_jacobian(x):
+        m = model(x)
+        C = chain(params(x))
+        knots = m.xi.T
+        step = np.where(x + h > hi, -h, h)
+        bumped = [model(x + step[j] * np.eye(len(x))[j]) for j in range(len(x))]
+        rates = [j for j, n in enumerate(free) if n in ("k1", "k2")]
+        out, rows = [], []
+        for i, (K, T, iv, sc) in enumerate(data):
+            g = bf.smooth_grad(m, K, T, n_steps, n_paths, seed=seed + i)
+            ok = np.isfinite(g.iv)
+            t = np.arange(n_steps) * (T / n_steps)
+            piece = np.minimum(np.searchsorted(knots, t, side="right"), len(knots) - 1)
+            J = np.column_stack([g.dparams @ C, g.dlogxi @ (piece[:, None] == np.arange(n_free))])
+            for j in rates:
+                J[:, j] = (spx_iv(bumped[j], i, K, T) - g.iv) / step[j]
+            out.append(sc * (np.where(ok, g.iv, 0.0) - iv))
+            rows.append(np.where(ok[:, None], sc[:, None] * J, 0.0))
+        for q in picked:
+            r = vix_residuals(bf.vix_law(m, q[0].T), q, future_weight)
+            bumps = [vix_residuals(bf.vix_law(b, q[0].T), q, future_weight) for b in bumped]
+            out.append(r)
+            rows.append(np.column_stack([(rb - r) / d for rb, d in zip(bumps, step, strict=True)]))
+        return np.concatenate(out), np.vstack(rows)
 
     def residuals(x):
         m = model(x)
         out = []
         for i, (K, T, iv, sc) in enumerate(data):
-            model_iv = bf.smooth_iv(m, K, T, n_steps, n_paths, seed=seed + i)
-            out.append(sc * (np.nan_to_num(model_iv) - iv))
+            out.append(sc * (np.nan_to_num(spx_iv(m, i, K, T)) - iv))
         out += [vix_residuals(bf.vix_law(m, q[0].T), q, future_weight) for q in picked]
         return np.concatenate(out)
 
-    edge = min(HI_M["rho1"], np.sqrt(1.0 - rho3_min**2))
-    lo = np.r_[[max(LO_M[n], -edge) if n == "rho1" else LO_M[n] for n in free], [-CURVE] * n_free]
-    hi = np.r_[[min(HI_M[n], edge) if n == "rho1" else HI_M[n] for n in free], [CURVE] * n_free]
     x0 = np.clip(np.r_[[p0[n] for n in free], np.zeros(n_free)], lo, hi)
-    res = least_squares(residuals, x0, bounds=(lo, hi), x_scale="jac", diff_step=1e-4)
+    if jac == "pathwise":
+        memo = {}
+
+        def evaluate(x):
+            key = x.tobytes()
+            if key not in memo:
+                memo.clear()
+                memo[key] = with_jacobian(x)
+            return memo[key]
+
+        res = least_squares(
+            lambda x: evaluate(x)[0],
+            x0,
+            jac=lambda x: evaluate(x)[1],
+            bounds=(lo, hi),
+            x_scale="jac",
+        )
+    else:
+        res = least_squares(residuals, x0, bounds=(lo, hi), x_scale="jac", diff_step=1e-4)
     return MarkovFit(model(res.x), np.exp(res.x[nf:]), float(res.cost), int(res.nfev))
