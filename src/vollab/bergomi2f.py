@@ -263,8 +263,8 @@ def vix_law(
     T: float,
     window: float = WINDOW,
     n: int = 16,
-    n_outer: int = 64,
-    n_inner: int = 64,
+    n_outer: int = 48,
+    n_inner: int = 48,
 ) -> VixLaw:
     breaks = m.xi.T if isinstance(m.xi, ForwardVariance) else ()
     u, wu = window_nodes(T, window, n, breaks)
