@@ -196,7 +196,7 @@ def _volterra_dH(H: float, T: float, n: int, n_paths: int, rng: np.random.Genera
     return Y, dY, dW, rb.hybrid_variance(H, dt, n), dvar
 
 
-def _black_otm_sens(x: np.ndarray, k: float, w: np.ndarray):
+def black_otm_sens(x: np.ndarray, k: float, w: np.ndarray):
     s = -1.0 if k < 0.0 else 1.0
     sd = np.sqrt(w)
     d1 = (x - k) / sd + 0.5 * sd
@@ -252,7 +252,7 @@ def _grad_batch(m: RoughTwoFactor, k: np.ndarray, T: float, n: int, n_paths: int
         Xx = V * q - 0.5 * r2 * V * dt
         Xw = (1.0 - r2) * V * dt
         for j, kj in enumerate(k):
-            p, Dx, Dw = _black_otm_sens(x, kj, w)
+            p, Dx, Dw = black_otm_sens(x, kj, w)
             price[j] += p.sum()
             dP[j] += Dx @ dx + Dw @ dw
             dX[j] += Dx @ Xx + Dw @ Xw
