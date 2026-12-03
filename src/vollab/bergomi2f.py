@@ -437,26 +437,51 @@ class VixLaw(NamedTuple):
         e = np.exp(z1[..., None] * self.B1 + z2[..., None] * self.B2)
         return np.sqrt(e @ self.A)
 
-    def _cut(self, K: np.ndarray) -> np.ndarray:
-        z1 = np.broadcast_to(self.z[:, None], (len(self.z), len(K)))
-        lo, hi = np.full(z1.shape, -EDGE), np.full(z1.shape, EDGE)
-        below = self.vix(z1, lo) >= K
-        above = self.vix(z1, hi) <= K
+    def slope(self, z1: np.ndarray, z2: np.ndarray) -> np.ndarray:
+        e = np.exp(z1[..., None] * self.B1 + z2[..., None] * self.B2)
+        return e @ (self.A * self.B2)
+
+    def _bisect(self, z1, lo, hi, rising):
         for _ in range(64):
             mid = 0.5 * (lo + hi)
-            up = self.vix(z1, mid) > K
+            up = rising(z1, mid)
             hi, lo = np.where(up, mid, hi), np.where(up, lo, mid)
-        cut = np.where(below, -EDGE, 0.5 * (lo + hi))
-        return np.where(above, EDGE, cut)
+        return 0.5 * (lo + hi)
 
-    def call(self, K: ArrayLike) -> np.ndarray:
-        K = np.atleast_1d(np.asarray(K, dtype=float))
-        a = self._cut(K)
-        h = 0.5 * (EDGE - a)
+    def _bottom(self, z1: np.ndarray) -> np.ndarray:
+        lo, hi = np.full(z1.shape, -EDGE), np.full(z1.shape, EDGE)
+        if np.all(self.slope(z1, lo) >= 0.0):
+            return lo
+        m = self._bisect(z1, lo, hi, lambda z, x: self.slope(z, x) > 0.0)
+        m = np.where(self.slope(z1, lo) >= 0.0, -EDGE, m)
+        return np.where(self.slope(z1, hi) <= 0.0, EDGE, m)
+
+    def _cuts(self, K: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        z1 = np.broadcast_to(self.z[:, None], (len(self.z), len(K)))
+        m = self._bottom(z1)
+        dip = self.vix(z1, m) < K
+        edge = np.full(z1.shape, EDGE)
+        right = self._bisect(z1, m, edge, lambda z, x: self.vix(z, x) > K)
+        right = np.where(self.vix(z1, edge) <= K, EDGE, right)
+        left = m
+        if np.any(m > -EDGE):
+            left = self._bisect(z1, -edge, m, lambda z, x: self.vix(z, x) < K)
+            left = np.where(self.vix(z1, -edge) <= K, -EDGE, left)
+        return np.where(dip, left, m), np.where(dip, right, m)
+
+    def _piece(self, K: np.ndarray, a: np.ndarray, b: np.ndarray) -> np.ndarray:
+        h = 0.5 * (b - a)
         z2 = (a + h)[..., None] + h[..., None] * self.x
         z1 = np.broadcast_to(self.z[:, None, None], z2.shape)
         f = (self.vix(z1, z2) - K[:, None]) * np.exp(-0.5 * z2 * z2) / np.sqrt(2 * np.pi)
-        inner = h * (f @ self.wx)
+        return h * (f @ self.wx)
+
+    def call(self, K: ArrayLike) -> np.ndarray:
+        K = np.atleast_1d(np.asarray(K, dtype=float))
+        left, right = self._cuts(K)
+        inner = self._piece(K, right, np.full(right.shape, EDGE))
+        if np.any(left > -EDGE):
+            inner = inner + self._piece(K, np.full(left.shape, -EDGE), left)
         return self.wz @ inner
 
     @property
@@ -478,6 +503,27 @@ class VixLaw(NamedTuple):
             implied_vol(px, F, K, T, 0.0, 0.0, "put"),
             implied_vol(px, F, K, T, 0.0, 0.0, "call"),
         )
+
+
+def _bisector(B: np.ndarray) -> np.ndarray | None:
+    ang = np.sort(np.arctan2(B[:, 1], B[:, 0]))
+    gaps = np.diff(np.r_[ang, ang[0] + 2 * np.pi])
+    i = int(np.argmax(gaps))
+    if gaps[i] <= np.pi:
+        return None
+    mid = ang[i] + 0.5 * gaps[i] + np.pi
+    return np.array([np.cos(mid), np.sin(mid)])
+
+
+def _axis(A: np.ndarray, B: np.ndarray) -> np.ndarray:
+    d = A @ B
+    if np.any(d) and np.all(B @ d >= 0.0):
+        return d / np.hypot(*d)
+    live = (A > 0.0) & np.any(B != 0.0, axis=1)
+    d = _bisector(B[live]) if np.any(live) else None
+    if d is None:
+        d = np.linalg.eigh(B.T @ (A[:, None] * B))[1][:, -1]
+    return d
 
 
 def vix_law(
@@ -502,10 +548,6 @@ def vix_law(
     z, wz = roots_hermitenorm(n_outer)
     x, wx = np.polynomial.legendre.leggauss(n_inner)
     B = np.column_stack([b1 * s1 + b2 * c, b2 * s2])
-    d = A @ B
-    if np.any(d):
-        d = d / np.hypot(*d)
-        inner = B @ d
-        if np.all(inner >= 0.0):
-            B = np.column_stack([B @ [-d[1], d[0]], inner])
+    d = _axis(A, B)
+    B = np.column_stack([B @ [-d[1], d[0]], B @ d])
     return VixLaw(A, B[:, 0], B[:, 1], z, wz / wz.sum(), x, wx)

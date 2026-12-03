@@ -2,8 +2,9 @@ from dataclasses import replace
 
 import numpy as np
 import pytest
-from scipy.special import ndtri
-from scipy.stats import qmc
+from scipy.integrate import quad
+from scipy.special import ndtri, roots_hermitenorm
+from scipy.stats import norm, qmc
 
 from vollab import bergomi as bg
 from vollab import bergomi2f as bf
@@ -169,3 +170,32 @@ def test_curve_gradient_matches_differences():
         f[j] = np.exp(-h)
         dn = bf.smooth_iv(replace(M, xi=CURVE.scaled(f)), STRIKES, T, **GRAD)
         assert g.dlogxi[:, piece == j].sum(axis=1) == pytest.approx((up - dn) / (2 * h), rel=1e-6)
+
+
+def law_1d(a1, a2, b, n=48):
+    z, wz = roots_hermitenorm(n)
+    x, wx = np.polynomial.legendre.leggauss(n)
+    zero = np.zeros(2)
+    return bf.VixLaw(np.array([a1, a2]), zero, np.array([b, -b]), z, wz / wz.sum(), x, wx)
+
+
+def test_two_sided_cut_matches_adaptive_quadrature():
+    a1, a2, b = 0.02, 0.03, 0.8
+    law = law_1d(a1, a2, b)
+    floor = np.sqrt(2 * np.sqrt(a1 * a2))
+
+    def payoff(z, K):
+        return max(np.sqrt(a1 * np.exp(b * z) + a2 * np.exp(-b * z)) - K, 0.0) * norm.pdf(z)
+
+    for K in (0.15, floor - 1e-3, 0.25, 0.4, 0.6):
+        disc = K**4 - 4 * a1 * a2
+        pts = np.log((K**2 + np.array([-1, 1]) * np.sqrt(disc)) / (2 * a1)) / b if disc > 0 else []
+        ref = quad(
+            payoff, -bf.EDGE, bf.EDGE, (K,), points=list(pts), epsabs=1e-14, epsrel=1e-13, limit=200
+        )[0]
+        assert law.call(K)[0] == pytest.approx(ref, abs=1e-12)
+
+
+def test_puts_below_the_vix_floor_are_worthless():
+    law = law_1d(0.02, 0.03, 0.8)
+    assert law.put(np.array([0.1, 0.2])) == pytest.approx(0.0, abs=1e-14)
