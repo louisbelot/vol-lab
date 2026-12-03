@@ -2808,3 +2808,70 @@ Notes:
 Next: the mixture model of `rbergomi2` with OU kernels (the classical counterpart Romer
 compared), same two closes; then that model's VIX law by the same split quadrature, which needs
 the monotone direction worked out for a sum of two exponentials.
+
+## 2026-12-03: Mixtures of lognormals on OU factors, and a VIX cut that handles both kinks
+
+Built:
+
+- `bergomi2f.MixedBergomi`: Bergomi's mixed model (2008; the two-factor form of Kyakutwika,
+  Alfeus and Schlogl 2025), (1 - gamma) E(omega x) + gamma E(omega2 x) on the same OU state x.
+- `bergomi2f.OUMixture`: `rbergomi2`'s chi E(nu X1) + (1 - chi) E(eta (rho X1 + rhobar X2))
+  with OU kernels and independent drivers, simulated by the same exact OU step.
+- `TwoFactorBergomi` split into unit loadings and unit variance, and three model hooks
+  (`variance`, `vix_terms`, `grad_terms`), so `terminal`, `smile`, `smooth_iv`, `smooth_grad`,
+  `vix_law` and `atm_skew` take any of the three models.
+- Pathwise SPX gradients for both mixtures (omega, omega2, gamma, theta, rho12 for the mixed
+  model; nu, eta, rho, chi for the OU one; spot loadings and curve for both).
+- `VixLaw`: a two-sided cut. VIX^2 is a positive sum of exponentials of linear functions of
+  (z1, z2), so it is convex along any line and {VIX > K} is the line minus one interval: find the
+  minimum by bisection on the (increasing) derivative, then a root on each side. The inner axis
+  is the mean loading if it is monotone, else the bisector of the smallest arc holding all
+  loading directions, else the top eigenvector of sum A b b^T.
+- `atm_skew` from each model's first-order loadings.
+- `joint.fit_markov` takes the two mixtures (names and bounds per model).
+- `examples/spx_vix_markov.py` fits all five models on 6 and 13 Nov.
+
+Checks:
+
+- gamma = 0 and gamma = 1 reduce the mixed model to `TwoFactorBergomi` (VIX to 1e-14, SPX
+  smile to 1e-13 on the same seed), as do equal vols of vol; chi = 1 and (chi = 0, rho = 1) reduce
+  the OU mixture to a one-factor `TwoFactorBergomi`.
+- Two-sided cut against adaptive quadrature with the kinks as breakpoints on
+  a e^{cz} + b e^{-cz}: 1e-12, including strikes under the VIX floor, where puts are worth 0.
+- Both models: E[v_t] = xi(t), E[VIX^2] = window mean of the curve to 1e-13, quadrature against
+  2^18 Sobol to 1e-6, VIX future against simulated factors within 3 standard errors. Mixed model:
+  tower property E[v_u 1{X1_T > 0}] = E[xi_T(u) 1{X1_T > 0}] to 2%.
+- First-order skew against Monte Carlo within 5%, pathwise gradients against central
+  differences to 1e-6, synthetic fits recover parameters to 1e-3.
+- Old against new cut on `TwoFactorBergomi` where the loadings are monotone: identical to 1e-17,
+  same time (26.6 against 27.5 ms for 15 calls at 48 nodes, both measured while a fit was running).
+
+Results:
+
+- 6 Nov: SPX RMSE mixed 2.40, OU mixture 2.92, rough 2.82; VIX 13.1 / 4.3 / 5.2,
+  7.0 / 5.5 / 3.9, 2.2 / 3.2 / 2.8 (one exponential: 36 / 21 / 19).
+- 13 Nov: SPX 2.49, 2.88, 1.53; VIX 30.0 / 5.3 / 9.4, 21.3 / 4.7 / 7.4, 9.2 / 4.7 / 7.0.
+- ATM skew at a week: 1.04 and 0.88 against the market's 1.59 on 6 Nov, 0.76 and 0.54 against
+  1.53 on 13 Nov. The OU mixture's skew is under 0.02 from 126 days on, 13 Nov.
+- The mixed fit runs k1 and k2 to their lower bounds (1 and 0.01) and rho12 to -1 on both days.
+
+Notes:
+
+- Mixing two lognormals is what bends the VIX smile; the classical mixtures get within a few
+  points of the rough model past the first VIX expiry. Roughness still wins the first expiry
+  and the SPX skew.
+- The two-sided cut fixed an error in yesterday's two-factor numbers. At rho12 = -1 the
+  loadings have both signs, and the old one-sided cut was off by 7e-5 (2 VIX vol points) at the
+  5-day expiry on 13 Nov. Refit: SPX 3.42 to 3.45, VIX 53.2 / 31.8 to 53.1 / 31.7.
+- Near rho = -1 the OU mixture's cone of loading directions closes to a half-plane and
+  convergence turns algebraic (rho = -0.99: 1.4e-5, 1.4e-6, 9e-8 at 48, 96, 200 nodes);
+  rho = -0.9 is 9e-9 at 48 nodes.
+- The OU mixture's synthetic fit has a second basin with the components' roles swapped (cost
+  9e-5 against 1e-20); pathwise and difference Jacobians agree there, so it is the objective.
+- The Cboe delayed-quotes endpoint now answers with a Cloudflare challenge page (403), so no
+  new closes were added; the fits use the cached 6 and 13 Nov sessions.
+
+Next: the mixtures need their SPX skew back. Spot correlation per component (each exponential
+with its own spot loading through rho12 < 1), a three-factor OU model with a fast skew factor
+plus the mixture, and the mixed fit with k1 and k2 held at a fast and slow pair to see how much
+of the skew comes back. Then a data source for new SPX and VIX closes.
