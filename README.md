@@ -486,8 +486,8 @@ draws `docs/spx_vix_joint.png` in about 4.5 minutes with the C++ core.
 `python examples/spx_vix_rough2.py` fits rough Bergomi and the two-factor rough Bergomi to
 SPX and VIX on every close where both chains are cached and draws `docs/spx_vix_rough2.png`
 in about 35 minutes. `python examples/spx_vix_markov.py` puts classical one- and two-factor
-Bergomi next to the two-factor rough model on the same closes and draws
-`docs/spx_vix_markov.png` in about 15 minutes. `python examples/spy_rbergomi_vix.py` adds the VIX smiles to the SPY
+Bergomi, the two mixtures and the two-factor rough model on the same closes and draws
+`docs/spx_vix_markov.png` in about 90 minutes. `python examples/spy_rbergomi_vix.py` adds the VIX smiles to the SPY
 curve fit on 6 November and draws `docs/spy_rbergomi_vix.png` in about 2 minutes. The SPY
 ones take 50 to 80 seconds each, most of it de-Americanizing 5,000 strikes three times
 (bid, mid, ask).
@@ -3085,8 +3085,8 @@ the ATM skew (slope at k = 0 of a quadratic over 25 to 75 delta) on eleven SPX e
 | omega (rough: nu / eta) | 10.0 | 10.0 | 6.87 / 1.70 | 10.0 | 10.0 | 6.35 / 1.89 |
 | k1, k2 | 17.7 | 10.6, 0.99 | | 24.3 | 16.4, 0.99 | |
 | theta, rho12 | | 0.24, -1.00 | | | 0.22, -1.00 | |
-| SPX vol RMSE | 1.25 | 1.65 | 2.82 | 1.71 | 3.42 | 1.53 |
-| VIX smile RMSE | 39.4 / 21.5 / 20.2 | 36.4 / 20.9 / 19.2 | 2.2 / 3.2 / 2.8 | 63.1 / 27.5 / 33.4 | 53.2 / 31.8 / 25.8 | 9.2 / 4.7 / 7.0 |
+| SPX vol RMSE | 1.25 | 1.65 | 2.82 | 1.71 | 3.45 | 1.53 |
+| VIX smile RMSE | 39.4 / 21.5 / 20.2 | 36.4 / 20.9 / 19.2 | 2.2 / 3.2 / 2.8 | 63.1 / 27.5 / 33.4 | 53.1 / 31.7 / 25.8 | 9.2 / 4.7 / 7.0 |
 | fit time | 35 s | 132 s | 71 s | 42 s | 107 s | 53 s |
 
 ![classical and rough Bergomi fitted to SPX and VIX](docs/spx_vix_markov.png)
@@ -3109,10 +3109,117 @@ on. The classical front end is 13 to 36% too steep over the first three weeks, a
 fall off faster than the market (the two-factor one turns negative past 280 days on 13 Nov,
 from the rho12 = -1 corner).
 
-Romer compared rough and classical models of the same structure, so the fair next test is the
-mixture above with OU kernels in place of the Volterra ones. I could not read the exact
-specification of his classical model (the thesis PDF is over the fetch limit), so this section
-tests Bergomi's 2008 form only.
+Romer compared rough and classical models of the same structure, so the fair next test is a
+mixture with OU kernels in place of the Volterra ones. The next section does that.
+
+### Mixtures of lognormals on OU factors
+
+Two classical mixtures live next to `TwoFactorBergomi` in `bergomi2f.py`.
+
+`MixedBergomi` is Bergomi's mixed model (Smile dynamics III, 2008, and the two-factor form in
+Kyakutwika, Alfeus and Schlogl 2025, arXiv 2506.23409): two exponentials of the same OU state,
+with different vols of vol,
+
+xi_t(u) = xi_0(u) [(1 - gamma) E(omega x_t(u)) + gamma E(omega2 x_t(u))],
+
+where x_t(u) = alpha [(1 - theta) e^{-k1 (u - t)} X^1_t + theta e^{-k2 (u - t)} X^2_t] is the
+state of the previous section and E the Wick exponential. gamma = 0 is `TwoFactorBergomi`, and
+a test checks that VIX prices and SPX smiles agree to 1e-14 and 1e-13.
+
+`OUMixture` is `rbergomi2`'s mixture with each Volterra kernel replaced by an OU one:
+
+v_t = xi_0(t) [chi E(nu X^1_t) + (1 - chi) E(eta (rho X^1_t + sqrt(1 - rho^2) X^2_t))],
+
+with dX^i = -k_i X^i dt + dW^i and independent W^1, W^2. It reuses the exact simulation of
+`factors` with rho12 = 0. Each model supplies three things to the shared code: its instantaneous
+variance, its VIX terms (weight and loadings of each exponential at time T), and the variance
+path with its derivatives for the pathwise gradient (omega, omega2, gamma, theta, rho12 for the
+mixed model, nu, eta, rho, chi for the OU mixture, plus the spot loadings and the curve). k1 and
+k2 still go by differences on the same seed.
+
+#### VIX when the exponentials point in different directions
+
+In the mixed model every exponential loads on (X^1, X^2) along the same direction, scaled by
+omega or omega2, so the monotone axis of the previous section still exists. In the OU mixture
+the second exponential loads rho X^1 + sqrt(1 - rho^2) X^2, and with rho < 0 the two point
+partly against each other. At rho = -1 they point in opposite directions: VIX^2 is
+a e^{c z} + b e^{-c z}, VIX has a floor at sqrt(2 sqrt(ab)), and no direction is monotone.
+
+Every VIX^2 here is a positive combination of exponentials of linear functions of (z1, z2), so it
+is convex along any line. For fixed z1, the set where VIX > K is the line minus one interval.
+`VixLaw` now finds the minimum along the inner axis by bisection on the derivative (which is
+increasing), then one root on each side, and integrates Gauss-Legendre on [-10, left] and
+[right, 10]. When the derivative is non-negative at -10 for every outer node, it skips straight
+to the old one-sided cut, so the one-exponential models cost what they did and give the same
+numbers to 1e-17.
+
+The inner axis is picked in three steps. The A-weighted mean loading, as before, if every
+loading projects positively on it. Otherwise the bisector of the smallest arc that holds all
+the loading directions, which is monotone whenever that arc is narrower than a half-plane.
+Otherwise (rho = -1) the top eigenvector of sum A_j b_j b_j^T, so the two kinks at least sit on
+the inner axis. With the eigenvector as the only fallback, rho = -0.9 converged at 7e-6 with 48 nodes;
+with the bisector it is 9e-9 at 48 nodes and 1e-12 at 96. Close to the degenerate case
+convergence is algebraic: at rho = -0.99 the error against 400 nodes is 1.4e-5, 1.4e-6 and
+9e-8 at 48, 96 and 200 nodes.
+
+Checks: the two-sided cut against adaptive quadrature with the kinks as breakpoints, on the
+one-dimensional a e^{cz} + b e^{-cz}, to 1e-12 for strikes below the floor, just under it and
+above it; puts below the floor are worth 0 to 1e-14. For both models E[v_t] = xi_0(t) on 400,000
+paths, E[VIX_T^2] equals the window average of the curve to 1e-13, the quadrature matches 2^18
+Sobol points to 1e-6 (rho = -1, -0.9 and 0.5 for the OU mixture), and the VIX future matches
+VIX computed from 400,000 simulated (X^1_T, X^2_T) within three standard errors. For the mixed
+model the conditional forward variance passes a tower-property check: E[v_u 1{X^1_T > 0}] on paths
+run to u equals E[xi_T(u) 1{X^1_T > 0}] from the VIX terms, to 2%. The first-order ATM skew
+generalizes to (l1 rho1 R(k1) + l2 rho2 R(k2)) / (2 T^2), where (l1, l2) are the linear loadings of
+v on (X^1, X^2) at zero vol of vol (omega_bar alpha (1 - theta, theta) with
+omega_bar = (1 - gamma) omega + gamma omega2, or (chi nu + (1 - chi) eta rho,
+(1 - chi) eta sqrt(1 - rho^2))), and matches Monte Carlo to 5% for both. Pathwise gradients
+match central differences to 1e-6 relative in every parameter, and synthetic fits recover
+the parameters to 1e-3.
+
+On the same parameters a single exponential with omega = omega_bar gives a VIX smile that rises
+0.6 vol points from 0.9 to 1.5 times the future; the mixture rises 19 points.
+
+The OU mixture's synthetic fit has a second basin: started at nu = 3, eta = 2, rho = 0 against a
+true nu = 4, eta = 1.5, rho = 0.3, it stops at nu = 2.1, eta = 4.3, chi = 0.79, rho = 0.90, the
+two components with their roles swapped and a cost of 9e-5 instead of 1e-20. Pathwise and
+difference Jacobians land at the same point, so this is the objective, not the gradient.
+
+The new cut also corrected the two-factor fit of the previous section. With rho12 = -1 the two
+factors are one Gaussian with loadings of both signs, so VIX^2 is not monotone along any axis.
+The old cut assumed it was. On the 13 Nov fit its 5-day VIX calls were off by 7e-5 (2 vol
+points of VIX vol) against 2^20 Sobol points, where the new one is within 1e-7; the 33 and 68
+day expiries were already right. Refitting moved that column of the table above from 3.42 to
+3.45 SPX RMSE and from 53.2 / 31.8 / 25.8 to 53.1 / 31.7 / 25.8 on VIX.
+
+#### Results
+
+`examples/spx_vix_markov.py` now fits all five models to the same quotes (same settings as
+above, rho3 >= 0.1, every parameter free including k1 and k2).
+
+| | mixed, 6 Nov | OU mix, 6 Nov | rough, 6 Nov | mixed, 13 Nov | OU mix, 13 Nov | rough, 13 Nov |
+|---|---|---|---|---|---|---|
+| vols of vol | 10.0 / 1.12 | 10.0 / 1.63 | 6.87 / 1.70 | 10.0 / 0.51 | 10.0 / 1.93 | 6.35 / 1.89 |
+| weight on the first | 0.48 | 0.52 | 0.54 | 0.36 | 0.39 | 0.41 |
+| k1, k2 | 1.00, 0.010 | 2.90, 0.99 | | 1.00, 0.010 | 2.45, 0.99 | |
+| SPX vol RMSE | 2.40 | 2.92 | 2.82 | 2.49 | 2.88 | 1.53 |
+| VIX smile RMSE | 13.1 / 4.3 / 5.2 | 7.0 / 5.5 / 3.9 | 2.2 / 3.2 / 2.8 | 30.0 / 5.3 / 9.4 | 21.3 / 4.7 / 7.4 | 9.2 / 4.7 / 7.0 |
+| ATM skew, 7 / 31 days (market 1.59 / 1.14, then 1.53 / 0.99) | 1.04 / 0.58 | 0.88 / 0.49 | 1.34 / 0.70 | 0.76 / 0.36 | 0.54 / 0.21 | 1.34 / 0.74 |
+| fit time | 2424 s | 206 s | 77 s | 1619 s | 132 s | 57 s |
+
+Mixing is what fixes VIX. One exponential leaves the VIX smile 20 to 60 vol points off; either
+classical mixture brings the 40 and 70 day expiries to between 3.9 and 9.4 points, close to the
+rough model's 2.8 to 7.0, and the OU mixture does it on 6 Nov with nothing rough in it. The first expiry is where
+roughness still pays: 5 and 12 days out, the classical mixtures miss by 7 to 30 points and the
+rough one by 2 to 9.
+
+The price is the SPX skew. Both classical mixtures put the spot correlation where the VIX needs
+it, and their SPX ATM skew comes out 35 to 65% too flat at a week and falls off fast: on 13 Nov
+the OU mixture's skew is under 0.02 from 126 days on, where the market has 0.55. The mixed Bergomi fit
+runs both mean reversions to their lower bounds (k1 = 1, k2 = 0.01) and rho12 to -1, so it has
+turned itself into a single slow factor with loadings of both signs. On these two days, then,
+the classical mixtures match the rough one on VIX past the first expiry but not on SPX, which is
+the opposite of what one exponential does.
 
 ### Realized volatility from daily bars
 
