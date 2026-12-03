@@ -20,6 +20,7 @@ from vollab.vixmodel import WINDOW, window_nodes
 
 EDGE = 10.0
 PARAMS = ("omega", "theta", "rho12", "rho1", "side")
+MIXED_PARAMS = ("omega", "omega2", "gamma", "theta", "rho12", "rho1", "side")
 
 
 @dataclass(frozen=True)
@@ -124,7 +125,107 @@ class TwoFactorBergomi:
         return V, [V * (y - 0.5 * d) for y, d in zip(dY, dlv, strict=True)]
 
 
-Model = TwoFactorBergomi
+@dataclass(frozen=True)
+class MixedBergomi:
+    xi: float | Callable[[np.ndarray], np.ndarray]
+    omega: float
+    omega2: float
+    gamma: float
+    theta: float
+    k1: float
+    k2: float
+    rho12: float
+    rho1: float
+    rho2: float
+    params: ClassVar[tuple[str, ...]] = MIXED_PARAMS
+
+    def __post_init__(self):
+        TwoFactorBergomi.__post_init__(self)
+        if self.omega2 < 0.0:
+            raise ValueError(f"omega2 must be non-negative, got {self.omega2}")
+        if not 0.0 <= self.gamma <= 1.0:
+            raise ValueError(f"gamma must lie in [0, 1], got {self.gamma}")
+
+    @property
+    def base(self) -> TwoFactorBergomi:
+        return TwoFactorBergomi(
+            self.xi, 1.0, self.theta, self.k1, self.k2, self.rho12, self.rho1, self.rho2
+        )
+
+    @property
+    def perp(self) -> float:
+        return self.base.perp
+
+    @property
+    def side(self) -> float:
+        return self.base.side
+
+    @property
+    def spot_corr(self) -> float:
+        return self.base.spot_corr
+
+    @property
+    def omega_bar(self) -> float:
+        return (1.0 - self.gamma) * self.omega + self.gamma * self.omega2
+
+    def first_order(self) -> tuple[float, float]:
+        u1, u2 = self.unit_loadings(0.0)
+        return float(self.omega_bar * u1), float(self.omega_bar * u2)
+
+    def forward_variance(self, t: ArrayLike) -> np.ndarray:
+        return self.base.forward_variance(t)
+
+    def factor_cov(self, t: ArrayLike):
+        return self.base.factor_cov(t)
+
+    def unit_loadings(self, tau: ArrayLike) -> tuple[np.ndarray, np.ndarray]:
+        return self.base.unit_loadings(tau)
+
+    def unit_var(self, t: ArrayLike, tau: ArrayLike = 0.0) -> np.ndarray:
+        return self.base.unit_var(t, tau)
+
+    def _mix(self, xi, lam, chi):
+        e = [np.exp(om * lam - 0.5 * om**2 * chi) for om in (self.omega, self.omega2)]
+        a = [xi * (1.0 - self.gamma) * e[0], xi * self.gamma * e[1]]
+        return e, a
+
+    def variance(self, t: ArrayLike, X1: np.ndarray, X2: np.ndarray) -> np.ndarray:
+        u1, u2 = self.unit_loadings(0.0)
+        _, a = self._mix(self.forward_variance(t), u1 * X1 + u2 * X2, self.unit_var(t))
+        return a[0] + a[1]
+
+    def vix_terms(self, T: float, tau: np.ndarray) -> list[tuple[np.ndarray, ...]]:
+        u1, u2 = self.unit_loadings(tau)
+        chi = self.unit_var(T, tau)
+        return [
+            (w * np.exp(-0.5 * om**2 * chi), om * u1, om * u2)
+            for w, om in ((1.0 - self.gamma, self.omega), (self.gamma, self.omega2))
+        ]
+
+    def grad_terms(self, t, sign, X1, X2, dX2) -> tuple[np.ndarray, list[np.ndarray]]:
+        xi = self.forward_variance(t)
+        u1, u2 = self.unit_loadings(0.0)
+        chi = self.unit_var(t)
+        (_, (d1t, d2t), (d1r, d2r)), (_, dchi_t, dchi_r) = _partials(self.base, t)
+        lam = sign * (u1 * X1 + u2 * X2)
+        lam_t = sign * (d1t * X1 + d2t * X2)
+        lam_r = sign * (d1r * X1 + d2r * X2 + u2 * dX2)
+        e, a = self._mix(xi, lam, chi)
+        oms = (self.omega, self.omega2)
+
+        def along(dlam, dchi):
+            return sum(aj * (om * dlam - 0.5 * om**2 * dchi) for aj, om in zip(a, oms, strict=True))
+
+        return a[0] + a[1], [
+            a[0] * (lam - self.omega * chi),
+            a[1] * (lam - self.omega2 * chi),
+            xi * (e[1] - e[0]),
+            along(lam_t, dchi_t),
+            along(lam_r, dchi_r),
+        ]
+
+
+Model = TwoFactorBergomi | MixedBergomi
 
 
 def _ou_cov(rates: ArrayLike, dt: float) -> np.ndarray:
