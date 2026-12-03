@@ -22,8 +22,12 @@ ROUGH2 = ("H", "H2", "nu", "eta", "rho", "chi", "rho1", "b")
 LO2 = dict(H=0.01, H2=0.01, nu=0.05, eta=0.05, rho=-0.999, chi=0.0, rho1=-0.999, b=-0.999)
 HI2 = dict(H=0.49, H2=0.49, nu=10.0, eta=10.0, rho=0.999, chi=1.0, rho1=0.999, b=0.999)
 MARKOV = ("omega", "theta", "k1", "k2", "rho12", "rho1", "b")
+MIXED = (*MARKOV, "omega2", "gamma")
+OU = ("nu", "eta", "rho", "chi", "k1", "k2", "rho1", "b")
 LO_M = dict(omega=0.05, theta=0.0, k1=1.0, k2=0.01, rho12=-0.999, rho1=-0.999, b=-1.0)
 HI_M = dict(omega=10.0, theta=1.0, k1=100.0, k2=0.99, rho12=0.999, rho1=0.999, b=1.0)
+LO_M |= dict(omega2=0.0, gamma=0.0, nu=0.05, eta=0.05, rho=-0.999, chi=0.0)
+HI_M |= dict(omega2=10.0, gamma=1.0, nu=10.0, eta=10.0, rho=0.999, chi=1.0)
 
 
 class Rough2Fit(NamedTuple):
@@ -34,7 +38,7 @@ class Rough2Fit(NamedTuple):
 
 
 class MarkovFit(NamedTuple):
-    model: bf.TwoFactorBergomi
+    model: bf.Model
     factors: np.ndarray
     cost: float
     evals: int
@@ -61,7 +65,7 @@ def vix_band(s: VixSmile, band: tuple[float, float]) -> np.ndarray:
 
 def vix_fit(m, s: VixSmile, band: tuple[float, float] = (0.0, np.inf), **kw) -> VixFit:
     ok = vix_band(s, band)
-    law = bf.vix_law(m, s.T, **kw) if isinstance(m, bf.TwoFactorBergomi) else vm.law(m, s.T, **kw)
+    law = bf.vix_law(m, s.T, **kw) if isinstance(m, bf.Model) else vm.law(m, s.T, **kw)
     K = s.K[ok]
     return VixFit(s.T, 100.0 * law.future, K, law.smile(K / 100.0, s.T))
 
@@ -270,26 +274,35 @@ def _room(rho1: float, rho3_min: float) -> float:
     return float(np.sqrt(max(1.0 - rho3_min**2 - rho1**2, 0.0)))
 
 
-def markov_params(m: bf.TwoFactorBergomi, rho3_min: float = 0.0) -> dict[str, float]:
+def markov_params(m: bf.Model, rho3_min: float = 0.0) -> dict[str, float]:
     room = _room(m.rho1, rho3_min)
     b = float(np.clip(m.side / room, -1.0, 1.0)) if room > 0.0 else 0.0
-    return dict(omega=m.omega, theta=m.theta, k1=m.k1, k2=m.k2, rho12=m.rho12, rho1=m.rho1, b=b)
+    if isinstance(m, bf.OUMixture):
+        return dict(nu=m.nu, eta=m.eta, rho=m.rho, chi=m.chi, k1=m.k1, k2=m.k2, rho1=m.rho1, b=b)
+    p = dict(omega=m.omega, theta=m.theta, k1=m.k1, k2=m.k2, rho12=m.rho12, rho1=m.rho1, b=b)
+    if isinstance(m, bf.MixedBergomi):
+        p |= dict(omega2=m.omega2, gamma=m.gamma)
+    return p
 
 
-def markov_model(
-    p: dict[str, float], xi: ForwardVariance, rho3_min: float = 0.0
-) -> bf.TwoFactorBergomi:
+def markov_model(p: dict[str, float], xi: ForwardVariance, rho3_min: float = 0.0) -> bf.Model:
     side = p["b"] * _room(p["rho1"], rho3_min)
+    if "chi" in p:
+        names = ("nu", "eta", "rho", "chi", "k1", "k2", "rho1")
+        return bf.OUMixture(xi, **{n: float(p[n]) for n in names}, rho2=float(side))
     rho2 = p["rho12"] * p["rho1"] + np.sqrt(1.0 - p["rho12"] ** 2) * side
     names = ("omega", "theta", "k1", "k2", "rho12", "rho1")
-    return bf.TwoFactorBergomi(xi, **{n: float(p[n]) for n in names}, rho2=float(rho2))
+    kw = {n: float(p[n]) for n in names} | dict(rho2=float(rho2))
+    if "gamma" in p:
+        return bf.MixedBergomi(xi, omega2=float(p["omega2"]), gamma=float(p["gamma"]), **kw)
+    return bf.TwoFactorBergomi(xi, **kw)
 
 
 def fit_markov(
     spx: list[Smile],
     vix: list[VixSmile],
     xi: ForwardVariance,
-    start: bf.TwoFactorBergomi,
+    start: bf.Model,
     fixed: tuple[str, ...] = (),
     free_curve: bool = True,
     delta: tuple[float, float] = (0.05, 0.95),
@@ -302,13 +315,14 @@ def fit_markov(
     jac: Jacobian = "pathwise",
     h: float = 1e-6,
 ) -> MarkovFit:
-    unknown = set(fixed) - set(MARKOV)
+    names = {bf.MixedBergomi: MIXED, bf.OUMixture: OU}.get(type(start), MARKOV)
+    unknown = set(fixed) - set(names)
     if unknown:
-        raise ValueError(f"unknown parameters {sorted(unknown)}, expected some of {MARKOV}")
+        raise ValueError(f"unknown parameters {sorted(unknown)}, expected some of {names}")
     if jac not in ("pathwise", "fd"):
         raise ValueError(f"jac must be 'pathwise' or 'fd', got {jac!r}")
     p0 = markov_params(start, rho3_min)
-    free = [n for n in MARKOV if n not in fixed]
+    free = [n for n in names if n not in fixed]
     data = sorted(quotes(spx, delta), key=lambda d: d[1])
     picked = vix_quotes(vix, band)
     n_free = free_knots(xi, max(s.T for s in vix) + vm.WINDOW) if free_curve else 0
@@ -326,8 +340,8 @@ def fit_markov(
 
     def chain(p):
         room = _room(p["rho1"], rho3_min)
-        col = {n: i for i, n in enumerate(bf.PARAMS)}
-        C = np.zeros((len(bf.PARAMS), nf))
+        col = {n: i for i, n in enumerate(start.params)}
+        C = np.zeros((len(start.params), nf))
         for j, n in enumerate(free):
             if n == "b":
                 C[col["side"], j] = room

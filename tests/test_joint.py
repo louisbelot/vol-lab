@@ -255,3 +255,54 @@ def test_markov_pathwise_and_difference_fits_agree():
     for n in ("omega", "k1", "rho1", "rho2"):
         assert getattr(a, n) == pytest.approx(getattr(b, n), rel=1e-4)
         assert getattr(a, n) == pytest.approx(getattr(MARKOV, n), rel=1e-3)
+
+
+MIXED = bf.MixedBergomi(
+    CURVE,
+    omega=5.0,
+    omega2=1.2,
+    gamma=0.6,
+    theta=0.3,
+    k1=8.0,
+    k2=0.5,
+    rho12=0.2,
+    rho1=-0.8,
+    rho2=-0.4,
+)
+
+
+def test_mixed_params_round_trip():
+    m = joint.markov_model(joint.markov_params(MIXED, 0.1), CURVE, 0.1)
+    assert isinstance(m, bf.MixedBergomi)
+    assert (m.omega2, m.gamma) == (MIXED.omega2, MIXED.gamma)
+    assert m.rho2 == pytest.approx(MIXED.rho2, abs=1e-14)
+
+
+def test_mixed_fit_recovers_the_mixture():
+    spx, vix = markov_market(MIXED)
+    start = replace(MIXED, omega=3.0, omega2=2.0, gamma=0.4, rho1=-0.7)
+    kw = dict(fixed=("theta", "k1", "k2", "rho12"), free_curve=False, band=(0.0, 3.0), **MC2)
+    fit = joint.fit_markov(spx, vix, CURVE, start, **kw)
+    assert fit.cost < 1e-10
+    for n in ("omega", "omega2", "gamma", "rho1", "rho2"):
+        assert getattr(fit.model, n) == pytest.approx(getattr(MIXED, n), abs=1e-3)
+
+
+OU = bf.OUMixture(CURVE, nu=4.0, eta=1.5, rho=0.3, chi=0.5, k1=8.0, k2=0.5, rho1=-0.8, rho2=0.2)
+
+
+def test_ou_params_round_trip():
+    m = joint.markov_model(joint.markov_params(OU, 0.1), CURVE, 0.1)
+    assert isinstance(m, bf.OUMixture)
+    assert m.rho2 == pytest.approx(OU.rho2, abs=1e-14)
+    assert (m.nu, m.eta, m.rho, m.chi) == (OU.nu, OU.eta, OU.rho, OU.chi)
+
+
+def test_ou_fit_recovers_the_mixture():
+    spx, vix = markov_market(OU)
+    start = replace(OU, nu=3.5, eta=1.8, rho=0.2, chi=0.45, rho1=-0.75, rho2=0.1)
+    kw = dict(fixed=("k1", "k2"), free_curve=False, band=(0.0, 3.0), **MC2)
+    fit = joint.fit_markov(spx, vix, CURVE, start, **kw)
+    assert fit.cost < 1e-10
+    for n in ("nu", "eta", "rho", "chi", "rho1", "rho2"):
+        assert getattr(fit.model, n) == pytest.approx(getattr(OU, n), abs=1e-3)
