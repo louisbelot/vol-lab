@@ -21,6 +21,7 @@ from vollab.vixmodel import WINDOW, window_nodes
 EDGE = 10.0
 PARAMS = ("omega", "theta", "rho12", "rho1", "side")
 MIXED_PARAMS = ("omega", "omega2", "gamma", "theta", "rho12", "rho1", "side")
+OU_PARAMS = ("nu", "eta", "rho", "chi", "rho1", "side")
 
 
 @dataclass(frozen=True)
@@ -225,7 +226,99 @@ class MixedBergomi:
         ]
 
 
-Model = TwoFactorBergomi | MixedBergomi
+@dataclass(frozen=True)
+class OUMixture:
+    xi: float | Callable[[np.ndarray], np.ndarray]
+    nu: float
+    eta: float
+    rho: float
+    chi: float
+    k1: float
+    k2: float
+    rho1: float
+    rho2: float = 0.0
+    rho12: ClassVar[float] = 0.0
+    perp: ClassVar[float] = 1.0
+    params: ClassVar[tuple[str, ...]] = OU_PARAMS
+
+    def __post_init__(self):
+        if min(self.k1, self.k2) <= 0.0:
+            raise ValueError(f"k1 and k2 must be positive, got {self.k1}, {self.k2}")
+        if min(self.nu, self.eta) < 0.0:
+            raise ValueError(f"nu and eta must be non-negative, got {self.nu}, {self.eta}")
+        if not 0.0 <= self.chi <= 1.0:
+            raise ValueError(f"chi must lie in [0, 1], got {self.chi}")
+        if abs(self.rho) > 1.0:
+            raise ValueError(f"rho must lie in [-1, 1], got {self.rho}")
+        if self.rho1**2 + self.rho2**2 > 1.0:
+            raise ValueError(f"rho1^2 + rho2^2 must not exceed 1, got {self.rho1}, {self.rho2}")
+
+    @property
+    def rhobar(self) -> float:
+        return float(np.sqrt(1.0 - self.rho**2))
+
+    @property
+    def side(self) -> float:
+        return self.rho2
+
+    @property
+    def spot_corr(self) -> float:
+        return float(np.hypot(self.rho1, self.rho2))
+
+    def forward_variance(self, t: ArrayLike) -> np.ndarray:
+        t = np.asarray(t, dtype=float)
+        return (
+            np.asarray(self.xi(t), dtype=float) if callable(self.xi) else np.full_like(t, self.xi)
+        )
+
+    def first_order(self) -> tuple[float, float]:
+        c = 1.0 - self.chi
+        return self.chi * self.nu + c * self.eta * self.rho, c * self.eta * self.rhobar
+
+    def factor_cov(self, t: ArrayLike) -> tuple[np.ndarray, float, np.ndarray]:
+        t = np.asarray(t, dtype=float)
+        v11 = -np.expm1(-2 * self.k1 * t) / (2 * self.k1)
+        v22 = -np.expm1(-2 * self.k2 * t) / (2 * self.k2)
+        return v11, 0.0, v22
+
+    def _terms(self, t, g1, g2):
+        v11, _, v22 = self.factor_cov(t)
+        c1, c2 = self.eta * self.rho * g1, self.eta * self.rhobar * g2
+        return [
+            (self.chi, self.nu * g1, 0.0 * g1, 0.5 * (self.nu * g1) ** 2 * v11),
+            (1.0 - self.chi, c1, c2, 0.5 * (c1 * c1 * v11 + c2 * c2 * v22)),
+        ]
+
+    def variance(self, t: ArrayLike, X1: np.ndarray, X2: np.ndarray) -> np.ndarray:
+        one = np.ones_like(np.asarray(t, dtype=float))
+        return self.forward_variance(t) * sum(
+            w * np.exp(b1 * X1 + b2 * X2 - c) for w, b1, b2, c in self._terms(t, one, one)
+        )
+
+    def vix_terms(self, T: float, tau: np.ndarray) -> list[tuple[np.ndarray, ...]]:
+        g1, g2 = np.exp(-self.k1 * tau), np.exp(-self.k2 * tau)
+        return [(w * np.exp(-c), b1, b2) for w, b1, b2, c in self._terms(T, g1, g2)]
+
+    def grad_terms(self, t, sign, X1, X2, dX2) -> tuple[np.ndarray, list[np.ndarray]]:
+        xi = self.forward_variance(t)
+        v11, _, v22 = self.factor_cov(t)
+        x1, x2 = sign * X1, sign * X2
+        rb = self.rhobar
+        drb = -self.rho / rb if rb > 0.0 else 0.0
+        z = self.rho * x1 + rb * x2
+        w = self.rho**2 * v11 + rb**2 * v22
+        e1 = np.exp(self.nu * x1 - 0.5 * self.nu**2 * v11)
+        e2 = np.exp(self.eta * z - 0.5 * self.eta**2 * w)
+        a1, a2 = xi * self.chi * e1, xi * (1.0 - self.chi) * e2
+        return a1 + a2, [
+            a1 * (x1 - self.nu * v11),
+            a2 * (z - self.eta * w),
+            a2 * self.eta * (x1 + drb * x2 - self.eta * self.rho * (v11 - v22)),
+            xi * (e1 - e2),
+        ]
+
+
+Model = TwoFactorBergomi | MixedBergomi | OUMixture
 
 
 def _ou_cov(rates: ArrayLike, dt: float) -> np.ndarray:
