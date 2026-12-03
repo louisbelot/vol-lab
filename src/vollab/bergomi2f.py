@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import NamedTuple
+from typing import ClassVar, NamedTuple
 
 import numpy as np
 from numpy.typing import ArrayLike
@@ -19,6 +19,7 @@ from vollab.varswap import ForwardVariance
 from vollab.vixmodel import WINDOW, window_nodes
 
 EDGE = 10.0
+PARAMS = ("omega", "theta", "rho12", "rho1", "side")
 
 
 @dataclass(frozen=True)
@@ -31,6 +32,7 @@ class TwoFactorBergomi:
     rho12: float
     rho1: float
     rho2: float
+    params: ClassVar[tuple[str, ...]] = PARAMS
 
     def __post_init__(self):
         if self.omega < 0.0:
@@ -75,11 +77,18 @@ class TwoFactorBergomi:
             np.asarray(self.xi(t), dtype=float) if callable(self.xi) else np.full_like(t, self.xi)
         )
 
-    def loadings(self, tau: ArrayLike) -> tuple[np.ndarray, np.ndarray]:
+    def first_order(self) -> tuple[float, float]:
+        b1, b2 = self.loadings(0.0)
+        return float(b1), float(b2)
+
+    def unit_loadings(self, tau: ArrayLike) -> tuple[np.ndarray, np.ndarray]:
         tau = np.asarray(tau, dtype=float)
-        c = self.omega * self.alpha
-        t = self.theta
-        return c * (1 - t) * np.exp(-self.k1 * tau), c * t * np.exp(-self.k2 * tau)
+        a, t = self.alpha, self.theta
+        return a * (1 - t) * np.exp(-self.k1 * tau), a * t * np.exp(-self.k2 * tau)
+
+    def loadings(self, tau: ArrayLike) -> tuple[np.ndarray, np.ndarray]:
+        u1, u2 = self.unit_loadings(tau)
+        return self.omega * u1, self.omega * u2
 
     def factor_cov(self, t: ArrayLike) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         t = np.asarray(t, dtype=float)
@@ -89,14 +98,33 @@ class TwoFactorBergomi:
         c12 = self.rho12 * -np.expm1(-(k1 + k2) * t) / (k1 + k2)
         return v11, c12, v22
 
-    def log_var(self, t: ArrayLike, tau: ArrayLike = 0.0) -> np.ndarray:
-        b1, b2 = self.loadings(tau)
+    def unit_var(self, t: ArrayLike, tau: ArrayLike = 0.0) -> np.ndarray:
+        u1, u2 = self.unit_loadings(tau)
         v11, c12, v22 = self.factor_cov(t)
-        return b1**2 * v11 + 2 * b1 * b2 * c12 + b2**2 * v22
+        return u1**2 * v11 + 2 * u1 * u2 * c12 + u2**2 * v22
+
+    def log_var(self, t: ArrayLike, tau: ArrayLike = 0.0) -> np.ndarray:
+        return self.omega**2 * self.unit_var(t, tau)
 
     def variance(self, t: ArrayLike, X1: np.ndarray, X2: np.ndarray) -> np.ndarray:
         b1, b2 = self.loadings(0.0)
         return self.forward_variance(t) * np.exp(b1 * X1 + b2 * X2 - 0.5 * self.log_var(t))
+
+    def vix_terms(self, T: float, tau: np.ndarray) -> list[tuple[np.ndarray, ...]]:
+        b1, b2 = self.loadings(tau)
+        return [(np.exp(-0.5 * self.log_var(T, tau)), b1, b2)]
+
+    def grad_terms(self, t, sign, X1, X2, dX2) -> tuple[np.ndarray, list[np.ndarray]]:
+        xi = self.forward_variance(t)
+        b1, b2 = self.loadings(0.0)
+        db, dlv = _partials(self, t)
+        V = xi * np.exp(sign * (b1 * X1 + b2 * X2) - 0.5 * self.log_var(t))
+        dY = [sign * (d1 * X1 + d2 * X2) for d1, d2 in db]
+        dY[2] = dY[2] + sign * b2 * dX2
+        return V, [V * (y - 0.5 * d) for y, d in zip(dY, dlv, strict=True)]
+
+
+Model = TwoFactorBergomi
 
 
 def _ou_cov(rates: ArrayLike, dt: float) -> np.ndarray:
@@ -110,7 +138,7 @@ def _root(cov: np.ndarray) -> np.ndarray:
     return (Q * np.sqrt(np.maximum(lam, 0.0))) @ Q.T
 
 
-def _draws(m: TwoFactorBergomi, T: float, n_steps: int, n_paths: int, rng: np.random.Generator):
+def _draws(m: Model, T: float, n_steps: int, n_paths: int, rng: np.random.Generator):
     dt = T / n_steps
     R1 = _root(_ou_cov([0.0, m.k1, m.k2], dt))
     R2 = _root(_ou_cov([0.0, m.k2], dt))
@@ -124,7 +152,7 @@ def _ou(k: float, dt: float, innovations: np.ndarray) -> np.ndarray:
     return np.hstack([np.zeros((len(X), 1)), X])
 
 
-def factors(m: TwoFactorBergomi, T: float, n_steps: int, n_paths: int, rng: np.random.Generator):
+def factors(m: Model, T: float, n_steps: int, n_paths: int, rng: np.random.Generator):
     dt = T / n_steps
     dW1, I11, I12, dWp, Ip2 = _draws(m, T, n_steps, n_paths, rng)
     X1 = _ou(m.k1, dt, I11)
@@ -149,7 +177,7 @@ def _terminal(m, T, n_steps, n_paths, antithetic, rng):
 
 
 def terminal(
-    m: TwoFactorBergomi,
+    m: Model,
     T: float,
     n_steps: int,
     n_paths: int,
@@ -169,7 +197,7 @@ def terminal(
 
 
 def smile(
-    m: TwoFactorBergomi,
+    m: Model,
     K: ArrayLike,
     T: float,
     n_steps: int,
@@ -192,15 +220,12 @@ def smile(
 
 
 def smooth_iv(
-    m: TwoFactorBergomi, K: ArrayLike, T: float, n_steps: int, n_paths: int, seed: Seed = None
+    m: Model, K: ArrayLike, T: float, n_steps: int, n_paths: int, seed: Seed = None
 ) -> np.ndarray:
     K = np.atleast_1d(np.asarray(K, dtype=float))
     p = terminal(m, T, n_steps, n_paths, antithetic=True, seed=seed)
     price = rb.conditional_otm(p, m.spot_corr, np.log(K))
     return rb.to_smile(K, T, price, np.zeros_like(price)).iv
-
-
-PARAMS = ("omega", "theta", "rho12", "rho1", "side")
 
 
 def _partials(m: TwoFactorBergomi, t: np.ndarray):
@@ -220,7 +245,7 @@ def _partials(m: TwoFactorBergomi, t: np.ndarray):
     return db, dlv
 
 
-def _grad_batch(m: TwoFactorBergomi, k: np.ndarray, T: float, n: int, n_paths: int, rng):
+def _grad_batch(m: Model, k: np.ndarray, T: float, n: int, n_paths: int, rng):
     dt = T / n
     dW1, I11, I12, dWp, Ip2 = _draws(m, T, n, n_paths, rng)
     rng.standard_normal(dW1.shape)
@@ -228,20 +253,13 @@ def _grad_batch(m: TwoFactorBergomi, k: np.ndarray, T: float, n: int, n_paths: i
     X2 = _ou(m.k2, dt, m.rho12 * I12 + m.perp * Ip2)[:, :-1]
     dX2 = _ou(m.k2, dt, I12 - m.rho12 / m.perp * Ip2)[:, :-1]
     t = np.arange(n) * dt
-    xi = m.forward_variance(t)
-    b1, b2 = m.loadings(0.0)
-    lv = m.log_var(t)
-    db, dlv = _partials(m, t)
     dM = m.rho1 * dW1 + m.side * dWp
     r2 = m.spot_corr**2
     price = np.zeros(len(k))
-    dP = np.zeros((len(k), len(PARAMS)))
+    dP = np.zeros((len(k), len(m.params)))
     dX = np.zeros((len(k), n))
     for sign in (1.0, -1.0):
-        V = xi * np.exp(sign * (b1 * X1 + b2 * X2) - 0.5 * lv)
-        dY = [sign * (d1 * X1 + d2 * X2) for d1, d2 in db]
-        dY[2] = dY[2] + sign * b2 * dX2
-        dV = [V * (y - 0.5 * d) for y, d in zip(dY, dlv, strict=True)]
+        V, dV = m.grad_terms(t, sign, X1, X2, dX2)
         sv = np.sqrt(V)
         q = sign * dM / (2.0 * sv)
         qv = V.sum(axis=1) * dt
@@ -268,7 +286,7 @@ def _grad_batch(m: TwoFactorBergomi, k: np.ndarray, T: float, n: int, n_paths: i
 
 
 def smooth_grad(
-    m: TwoFactorBergomi,
+    m: Model,
     K: ArrayLike,
     T: float,
     n_steps: int,
@@ -283,7 +301,7 @@ def smooth_grad(
     rng = np.random.default_rng(seed)
     n = n_paths // 2
     price = np.zeros(len(k))
-    dP = np.zeros((len(k), len(PARAMS)))
+    dP = np.zeros((len(k), len(m.params)))
     dX = np.zeros((len(k), n_steps))
     for start in range(0, n, batch):
         p, a, b = _grad_batch(m, k, T, n_steps, min(batch, n - start), rng)
@@ -299,11 +317,10 @@ def _ramp(k: float, T: ArrayLike) -> np.ndarray:
     return T / k + np.expm1(-k * T) / k**2
 
 
-def atm_skew(m: TwoFactorBergomi, T: ArrayLike) -> np.ndarray:
+def atm_skew(m: Model, T: ArrayLike) -> np.ndarray:
     T = np.asarray(T, dtype=float)
-    c = m.omega * m.alpha
-    inner = (1 - m.theta) * m.rho1 * _ramp(m.k1, T) + m.theta * m.rho2 * _ramp(m.k2, T)
-    return c * inner / (2 * T * T)
+    l1, l2 = m.first_order()
+    return (l1 * m.rho1 * _ramp(m.k1, T) + l2 * m.rho2 * _ramp(m.k2, T)) / (2 * T * T)
 
 
 class VixLaw(NamedTuple):
@@ -363,7 +380,7 @@ class VixLaw(NamedTuple):
 
 
 def vix_law(
-    m: TwoFactorBergomi,
+    m: Model,
     T: float,
     window: float = WINDOW,
     n: int = 16,
@@ -373,12 +390,14 @@ def vix_law(
     breaks = m.xi.T if isinstance(m.xi, ForwardVariance) else ()
     u, wu = window_nodes(T, window, n, breaks)
     tau = u - T
-    b1, b2 = m.loadings(tau)
+    terms = m.vix_terms(T, tau)
+    b1, b2 = (np.concatenate([term[j] for term in terms]) for j in (1, 2))
     v11, c12, v22 = m.factor_cov(T)
     s1 = np.sqrt(v11)
     c = c12 / s1
     s2 = np.sqrt(max(v22 - c * c, 0.0))
-    A = wu * m.forward_variance(u) * np.exp(-0.5 * m.log_var(T, tau)) / window
+    w = wu * m.forward_variance(u) / window
+    A = np.concatenate([w * term[0] for term in terms])
     z, wz = roots_hermitenorm(n_outer)
     x, wx = np.polynomial.legendre.leggauss(n_inner)
     B = np.column_stack([b1 * s1 + b2 * c, b2 * s2])
