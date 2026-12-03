@@ -14,9 +14,11 @@ INK, BAND, GRID = "#52514e", "#d9d8d3", "#e3e2de"
 COLORS = {
     "one-factor Bergomi": "#eb6834",
     "two-factor Bergomi": "#1f9e6e",
+    "mixed two-factor Bergomi": "#8a5cc2",
+    "OU mixture": "#c08a1e",
     "two-factor rough Bergomi": "#2a78d6",
 }
-STYLE = {"two-factor rough Bergomi": (0, (4, 2))}
+STYLE = {"two-factor rough Bergomi": (0, (4, 2)), "OU mixture": (0, (6, 2, 1, 2))}
 docs = Path(__file__).resolve().parent.parent / "docs"
 DELTA = (0.05, 0.95)
 BAND_VIX = (0.8, 2.5)
@@ -54,10 +56,10 @@ def score(m, spx, vixs):
     out = []
     for s in spx:
         ok = surface.delta_band(s, DELTA)
-        mod = bf if isinstance(m, bf.TwoFactorBergomi) else r2
+        mod = bf if isinstance(m, bf.Model) else r2
         iv = mod.smile(m, s.K / s.F, s.T, **PRICE).iv
         out.append((iv, joint.rmse(iv[ok], s.iv[ok])))
-    kw = {} if isinstance(m, bf.TwoFactorBergomi) else dict(n_qmc=2**15)
+    kw = {} if isinstance(m, bf.Model) else dict(n_qmc=2**15)
     fits = [joint.vix_fit(m, s, BAND_VIX, **kw) for s in vixs]
     vix_err = [
         joint.rmse(f.iv, s.mid[joint.vix_band(s, BAND_VIX)])
@@ -67,7 +69,7 @@ def score(m, spx, vixs):
 
 
 def model_iv(m, K, T):
-    mod = bf if isinstance(m, bf.TwoFactorBergomi) else r2
+    mod = bf if isinstance(m, bf.Model) else r2
     return mod.smooth_iv(m, K, T, **SKEW)
 
 
@@ -81,9 +83,17 @@ def skew_term(m, term):
 
 
 def describe(m):
-    if isinstance(m, bf.TwoFactorBergomi):
+    if isinstance(m, bf.OUMixture):
         return (
-            f"omega {m.omega:.2f} theta {m.theta:.3f} k1 {m.k1:.2f} k2 {m.k2:.3f}"
+            f"nu {m.nu:.2f} eta {m.eta:.2f} rho {m.rho:+.2f} chi {m.chi:.2f} k1 {m.k1:.2f}"
+            f" k2 {m.k2:.3f} rho1 {m.rho1:+.3f} rho2 {m.rho2:+.3f}"
+        )
+    if isinstance(m, bf.Model):
+        mix = (
+            f"omega2 {m.omega2:.2f} gamma {m.gamma:.3f} " if isinstance(m, bf.MixedBergomi) else ""
+        )
+        return (
+            f"omega {m.omega:.2f} {mix}theta {m.theta:.3f} k1 {m.k1:.2f} k2 {m.k2:.3f}"
             f" rho12 {m.rho12:+.2f} rho1 {m.rho1:+.3f} rho2 {m.rho2:+.3f}"
         )
     return (
@@ -102,12 +112,16 @@ for spx_path, vix_path in chains.close_pairs("_SPX", "_VIX"):
     thinned = [thin(s) for s in spx]
     one = bf.TwoFactorBergomi(fv, 2.5, 0.0, 10.0, 0.4, 0.0, -0.8, 0.0)
     two = bf.TwoFactorBergomi(fv, 2.5, 0.3, 10.0, 0.4, 0.0, -0.8, -0.5)
+    mixed = bf.MixedBergomi(fv, 6.0, 1.5, 0.5, 0.3, 10.0, 0.4, 0.0, -0.8, -0.5)
+    ou = bf.OUMixture(fv, nu=3.0, eta=1.0, rho=0.3, chi=0.5, k1=10.0, k2=0.4, rho1=-0.8, rho2=-0.2)
     rough = r2.RoughTwoFactor(fv, nu=3.0, eta=1.0, rho=0.3, chi=0.5, H=0.1, rho1=-0.8, rho2=-0.2)
     fits = {}
     markov = dict(rho3_min=RHO3_MIN)
     for name, fit, start, fixed, kw in (
         ("one-factor Bergomi", joint.fit_markov, one, ONE_FACTOR, markov),
         ("two-factor Bergomi", joint.fit_markov, two, (), markov),
+        ("mixed two-factor Bergomi", joint.fit_markov, mixed, (), markov),
+        ("OU mixture", joint.fit_markov, ou, (), markov),
         ("two-factor rough Bergomi", joint.fit_rough2, rough, (), {}),
     ):
         t0 = time.perf_counter()
@@ -118,11 +132,11 @@ for spx_path, vix_path in chains.close_pairs("_SPX", "_VIX"):
         smile_err = np.mean([e for _, e in fits[name][1]])
         miss = [v.future - s.F for v, s in zip(fits[name][2], vixs, strict=True)]
         print(
-            f"  {name:<25} {describe(m)}"
+            f"  {name:<26} {describe(m)}"
             f"  curve x{' '.join(f'{c:.3f}' for c in f.factors)}  ({secs:.0f}s, {f.evals} evals)"
         )
         print(
-            f"  {'':<25} SPX RMSE {smile_err:.2f}"
+            f"  {'':<26} SPX RMSE {smile_err:.2f}"
             f" ({' '.join(f'{e:.2f}' for _, e in fits[name][1])})  VIX RMSE"
             f" {' '.join(f'{e:5.1f}' for e in fits[name][3])}  futures"
             f" {' '.join(f'{x:+.2f}' for x in miss)}"
@@ -131,9 +145,9 @@ for spx_path, vix_path in chains.close_pairs("_SPX", "_VIX"):
     market = np.array([atm_skew(s, s.iv) for s in term])
     skews = {n: skew_term(f[0], term) for n, f in fits.items()}
     print("  ATM skew  days   " + " ".join(f"{s.T * 365:6.0f}" for s in term))
-    print(f"  {'market':<25} " + " ".join(f"{x:6.3f}" for x in market))
+    print(f"  {'market':<26} " + " ".join(f"{x:6.3f}" for x in market))
     for n, x in skews.items():
-        print(f"  {n:<25} " + " ".join(f"{v:6.3f}" for v in x))
+        print(f"  {n:<26} " + " ".join(f"{v:6.3f}" for v in x))
     rows.append((close, spx, vixs, fits, term, market, skews))
 
 close, spx, vixs, fits, term, market, skews = rows[-1]
@@ -149,7 +163,7 @@ for ax, s, i in zip(axes[0], spx, range(4), strict=True):
     ax.set_xlabel("log(K / F)")
     ax.xaxis.set_major_locator(plt.MaxNLocator(5))
 axes[0, 0].set_ylabel("implied vol (%)")
-axes[0, 0].legend(frameon=False, fontsize=7.5, loc="upper right")
+axes[0, 0].legend(frameon=False, fontsize=7.5, loc="lower left")
 for ax, s, i in zip(axes[1], vixs, range(3), strict=False):
     ok = joint.vix_band(s, BAND_VIX)
     K = s.K[ok]
@@ -170,6 +184,7 @@ for n, c in COLORS.items():
     ax.loglog(days, skews[n], color=c, lw=1.3, ls=STYLE.get(n, "-"))
 for s in spx:
     ax.axvline(s.T * 365, color=BAND, lw=4, zorder=0)
+ax.set_ylim(0.03, 3.0)
 ax.set_title("SPX ATM skew (fitted expiries shaded)", loc="left", fontsize=10)
 ax.set_xlabel("days to expiry")
 ax.legend(frameon=False, fontsize=7.5)
