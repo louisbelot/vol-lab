@@ -3049,7 +3049,10 @@ Checks:
   by 13 to 19 when the knots double; the lattice converges to Black-Scholes without
   dividends (2e-4 at 1,600 steps), satisfies parity with dividends to 2e-3 at 800, gives
   Cosma et al.'s 7.180 / 18.526 / 34.033 to 1.5e-3, the call without dividends is never
-  exercised (1e-10), Bermudan sits strictly between European and American.
+  exercised (1e-10), the Bermudan put sits between European and American, and the
+  Bermudan call equals the American one when its dates include the ex-date (the only time
+  a call is exercised; gcc and the local build first disagreed on which way the last bit
+  fell, so the test now says equal to 1e-9).
 - Warm starts land on the cold answer to 1e-7 from guesses of 0.05, 0.3, 2.5 and 9.0; a
   guess 0.2 vol points off halves the lattice runs. The borrow from a narrow start 230 bp
   away matches the default to 1e-7. `fit_chain` on cpp matches numpy to 1e-9 in F and
