@@ -6,6 +6,7 @@ import numpy as np
 from scipy.optimize import least_squares
 
 from vollab import bergomi2f as bf
+from vollab import nfactor as nf
 from vollab import quintic as qn
 from vollab import rbergomi2 as r2
 from vollab import vixmodel as vm
@@ -28,6 +29,9 @@ LO_M = dict(omega=0.05, theta=0.0, k1=1.0, k2=0.01, rho12=-0.999, rho1=-0.999, b
 HI_M = dict(omega=10.0, theta=1.0, k1=100.0, k2=0.99, rho12=0.999, rho1=0.999, b=1.0)
 LO_M |= dict(omega2=0.0, gamma=0.0, nu=0.05, eta=0.05, rho=-0.999, chi=0.0)
 HI_M |= dict(omega2=10.0, gamma=1.0, nu=10.0, eta=10.0, rho=0.999, chi=1.0)
+FAST = ("nu", "eta", "rho", "chi", "nu0", "rho0", "c1", "c2")
+LO_F = dict(nu=0.05, eta=0.05, rho=-0.999, chi=0.0, nu0=0.0, rho0=-0.999, c1=-0.999, c2=-1.0)
+HI_F = dict(nu=10.0, eta=10.0, rho=0.999, chi=1.0, nu0=20.0, rho0=0.999, c1=0.999, c2=1.0)
 
 
 class Rough2Fit(NamedTuple):
@@ -65,7 +69,10 @@ def vix_band(s: VixSmile, band: tuple[float, float]) -> np.ndarray:
 
 def vix_fit(m, s: VixSmile, band: tuple[float, float] = (0.0, np.inf), **kw) -> VixFit:
     ok = vix_band(s, band)
-    law = bf.vix_law(m, s.T, **kw) if isinstance(m, bf.Model) else vm.law(m, s.T, **kw)
+    if isinstance(m, nf.Model):
+        law = nf.vix_law(m, s.T, **kw)
+    else:
+        law = bf.vix_law(m, s.T, **kw) if isinstance(m, bf.Model) else vm.law(m, s.T, **kw)
     K = s.K[ok]
     return VixFit(s.T, 100.0 * law.future, K, law.smile(K / 100.0, s.T))
 
@@ -408,3 +415,136 @@ def fit_markov(
     else:
         res = least_squares(residuals, x0, bounds=(lo, hi), x_scale="jac", diff_step=1e-4)
     return MarkovFit(model(res.x), np.exp(res.x[nf:]), float(res.cost), int(res.nfev))
+
+
+class FastFit(NamedTuple):
+    model: nf.FastMixture
+    factors: np.ndarray
+    cost: float
+    evals: int
+
+
+def _spot(rho0: float, c1: float, c2: float, rho3_min: float):
+    r1 = np.sqrt(max(1.0 - rho3_min**2 - rho0**2, 0.0))
+    s1 = np.sqrt(1.0 - c1 * c1)
+    rho1, rho2 = c1 * r1, c2 * r1 * s1
+    dr1 = -rho0 / r1 if r1 > 0.0 else 0.0
+    J = np.array(
+        [
+            [1.0, 0.0, 0.0],
+            [c1 * dr1, r1, 0.0],
+            [c2 * s1 * dr1, -c2 * r1 * c1 / s1, r1 * s1],
+        ]
+    )
+    return rho1, rho2, J
+
+
+def fast_params(m: nf.FastMixture, rho3_min: float = 0.0) -> dict[str, float]:
+    r1 = np.sqrt(max(1.0 - rho3_min**2 - m.rho0**2, 0.0))
+    c1 = float(np.clip(m.rho1 / r1, -0.999, 0.999)) if r1 > 0.0 else 0.0
+    r2 = r1 * np.sqrt(1.0 - c1 * c1)
+    c2 = float(np.clip(m.rho2 / r2, -1.0, 1.0)) if r2 > 0.0 else 0.0
+    return dict(nu=m.nu, eta=m.eta, rho=m.rho, chi=m.chi, nu0=m.nu0, rho0=m.rho0, c1=c1, c2=c2)
+
+
+def fast_model(
+    p: dict[str, float], xi: ForwardVariance, rates: tuple[float, float, float], rho3_min: float
+) -> nf.FastMixture:
+    rho1, rho2, _ = _spot(p["rho0"], p["c1"], p["c2"], rho3_min)
+    loads = {n: float(p[n]) for n in nf.FAST_PARAMS}
+    k0, k1, k2 = rates
+    return nf.FastMixture(
+        xi, **loads, k0=k0, k1=k1, k2=k2, rho0=float(p["rho0"]), rho1=rho1, rho2=rho2
+    )
+
+
+def fit_fast(
+    spx: list[Smile],
+    vix: list[VixSmile],
+    xi: ForwardVariance,
+    start: nf.FastMixture,
+    fixed: tuple[str, ...] = (),
+    free_curve: bool = True,
+    delta: tuple[float, float] = (0.05, 0.95),
+    band: tuple[float, float] = (0.8, 2.5),
+    future_weight: float = 1.0,
+    n_steps: int = 64,
+    n_paths: int = 20_000,
+    seed: int = 0,
+    rho3_min: float = 0.0,
+    h: float = 1e-6,
+) -> FastFit:
+    unknown = set(fixed) - set(FAST)
+    if unknown:
+        raise ValueError(f"unknown parameters {sorted(unknown)}, expected some of {FAST}")
+    rates = (start.k0, start.k1, start.k2)
+    p0 = fast_params(start, rho3_min)
+    free = [n for n in FAST if n not in fixed]
+    data = sorted(quotes(spx, delta), key=lambda d: d[1])
+    picked = vix_quotes(vix, band)
+    n_free = free_knots(xi, max(s.T for s in vix) + vm.WINDOW) if free_curve else 0
+    n_par = len(free)
+    edge = 0.999 * np.sqrt(1.0 - rho3_min**2)
+    lo = np.r_[[max(LO_F[n], -edge) if n == "rho0" else LO_F[n] for n in free], [-CURVE] * n_free]
+    hi = np.r_[[min(HI_F[n], edge) if n == "rho0" else HI_F[n] for n in free], [CURVE] * n_free]
+    loads = [j for j, n in enumerate(free) if n in nf.FAST_PARAMS]
+    bumped_cols = loads + list(range(n_par, n_par + n_free))
+
+    def params(x):
+        return p0 | {n: float(v) for n, v in zip(free, x[:n_par], strict=True)}
+
+    def model(x):
+        return fast_model(params(x), xi.scaled(np.exp(x[n_par:])), rates, rho3_min)
+
+    def chain(p):
+        _, _, J = _spot(p["rho0"], p["c1"], p["c2"], rho3_min)
+        C = np.zeros((len(nf.FastMixture.params), n_par))
+        for j, n in enumerate(free):
+            if n in nf.FAST_PARAMS:
+                C[nf.FAST_PARAMS.index(n), j] = 1.0
+            else:
+                C[len(nf.FAST_PARAMS) :, j] = J[:, ("rho0", "c1", "c2").index(n)]
+        return C
+
+    def evaluate(x):
+        m = model(x)
+        C = chain(params(x))
+        knots = m.xi.T
+        step = np.where(x + h > hi, -h, h)
+        bumped = {j: model(x + step[j] * np.eye(len(x))[j]) for j in bumped_cols}
+        out, rows = [], []
+        for i, (K, T, iv, sc) in enumerate(data):
+            g = nf.smooth_grad(m, K, T, n_steps, n_paths, seed=seed + i)
+            ok = np.isfinite(g.iv)
+            t = np.arange(n_steps) * (T / n_steps)
+            piece = np.minimum(np.searchsorted(knots, t, side="right"), len(knots) - 1)
+            J = np.column_stack([g.dparams @ C, g.dlogxi @ (piece[:, None] == np.arange(n_free))])
+            out.append(sc * (np.where(ok, g.iv, 0.0) - iv))
+            rows.append(np.where(ok[:, None], sc[:, None] * J, 0.0))
+        for q in picked:
+            r = vix_residuals(nf.vix_law(m, q[0].T), q, future_weight)
+            J = np.zeros((len(r), len(x)))
+            for j, b in bumped.items():
+                J[:, j] = (vix_residuals(nf.vix_law(b, q[0].T), q, future_weight) - r) / step[j]
+            out.append(r)
+            rows.append(J)
+        return np.concatenate(out), np.vstack(rows)
+
+    memo = {}
+
+    def cached(x):
+        key = x.tobytes()
+        if key not in memo:
+            memo.clear()
+            memo[key] = evaluate(x)
+        return memo[key]
+
+    x0 = np.clip(np.r_[[p0[n] for n in free], np.zeros(n_free)], lo, hi)
+    res = least_squares(
+        lambda x: cached(x)[0],
+        x0,
+        jac=lambda x: cached(x)[1],
+        bounds=(lo, hi),
+        x_scale="jac",
+    )
+    return FastFit(model(res.x), np.exp(res.x[n_par:]), float(res.cost), int(res.nfev))

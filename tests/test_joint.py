@@ -5,6 +5,7 @@ import pytest
 
 from vollab import bergomi2f as bf
 from vollab import joint, surface, varswap, vixopt
+from vollab import nfactor as nf
 from vollab import quintic as qn
 from vollab import rbergomi2 as r2
 from vollab import vixmodel as vm
@@ -203,15 +204,16 @@ MARKOV = bf.TwoFactorBergomi(
 
 
 def markov_market(m):
+    mod = nf if isinstance(m, nf.Model) else bf
     x = np.linspace(0.9, 1.06, 9)
     day = np.datetime64("2027-01-01")
     spx = []
     for i, T in enumerate((0.04, 0.08)):
-        iv = bf.smooth_iv(m, x, T, MC2["n_steps"], MC2["n_paths"], seed=MC2["seed"] + i)
+        iv = mod.smooth_iv(m, x, T, MC2["n_steps"], MC2["n_paths"], seed=MC2["seed"] + i)
         spx.append(surface.Smile(day, T, 100.0, 1.0, 100 * x, iv, iv - 0.005, iv + 0.005, x, x))
     vix = []
     for T in (0.05, 0.1):
-        law = bf.vix_law(m, T)
+        law = mod.vix_law(m, T)
         F = 100 * law.future
         K = F * np.linspace(0.85, 2.0, 12)
         iv = law.smile(K / 100, T)
@@ -306,3 +308,50 @@ def test_ou_fit_recovers_the_mixture():
     assert fit.cost < 1e-10
     for n in ("nu", "eta", "rho", "chi", "rho1", "rho2"):
         assert getattr(fit.model, n) == pytest.approx(getattr(OU, n), abs=1e-3)
+
+
+FAST = nf.FastMixture(
+    CURVE, nu=4.0, eta=1.5, rho=0.3, chi=0.5, nu0=5.0, k0=40.0, k1=8.0, k2=0.5,
+    rho0=-0.6, rho1=-0.5, rho2=0.2,
+)  # fmt: skip
+
+
+def test_fast_params_round_trip():
+    for floor in (0.0, 0.1):
+        m = joint.fast_model(joint.fast_params(FAST, floor), CURVE, (40.0, 8.0, 0.5), floor)
+        assert (m.rho0, m.rho1, m.rho2) == pytest.approx((FAST.rho0, FAST.rho1, FAST.rho2))
+
+
+def test_fast_spot_chain_matches_differences():
+    x, h = np.array([-0.6, 0.4, -0.3]), 1e-7
+    J = joint._spot(*x, 0.1)[2]
+    for j in range(3):
+        e = h * np.eye(3)[j]
+        up, dn = joint._spot(*(x + e), 0.1), joint._spot(*(x - e), 0.1)
+        diff = (np.r_[x[0] + h * (j == 0), up[:2]] - np.r_[x[0] - h * (j == 0), dn[:2]]) / (2 * h)
+        assert J[:, j] == pytest.approx(diff, abs=1e-8)
+
+
+def test_fast_fit_rejects_unknown_names():
+    spx, vix = markov_market(FAST)
+    with pytest.raises(ValueError, match="unknown"):
+        joint.fit_fast(spx, vix, CURVE, FAST, ("k0",))
+
+
+def test_fast_fit_recovers_the_model():
+    spx, vix = markov_market(FAST)
+    start = replace(FAST, nu=3.5, eta=1.8, nu0=4.0, rho0=-0.5, rho1=-0.4, rho2=0.1)
+    kw = dict(fixed=("rho", "chi"), free_curve=False, band=(0.0, 3.0), **MC2)
+    fit = joint.fit_fast(spx, vix, CURVE, start, **kw)
+    assert fit.cost < 1e-10
+    for n in ("nu", "eta", "nu0", "rho0", "rho1", "rho2"):
+        assert getattr(fit.model, n) == pytest.approx(getattr(FAST, n), abs=1e-3)
+
+
+def test_fast_fit_moves_the_curve():
+    spx, vix = markov_market(FAST)
+    bent = CURVE.scaled([1.1, 0.95])
+    fixed = ("nu", "eta", "rho", "chi", "nu0", "rho0", "c1", "c2")
+    fit = joint.fit_fast(spx, vix, bent, FAST, fixed, band=(0.0, 3.0), **MC2)
+    assert fit.cost < 1e-10
+    assert fit.model.xi(np.array([0.02, 0.1])) == pytest.approx(CURVE(np.array([0.02, 0.1])))
