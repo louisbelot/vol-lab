@@ -5,6 +5,7 @@
 #include <stdexcept>
 #include <string>
 
+#include "vl/divlattice.hpp"
 #include "vl/greeks.hpp"
 #include "vl/mc.hpp"
 #include "vl/normal.hpp"
@@ -40,7 +41,7 @@ std::size_t count(int64_t n) {
 
 extern "C" {
 
-int vl_abi_version(void) { return 9; }
+int vl_abi_version(void) { return 10; }
 
 const char* vl_last_error(void) { return last_error.c_str(); }
 
@@ -164,6 +165,21 @@ int vl_pde_price(double S, double K, double T, double r, double sigma, double q,
         out[0] = res.price;
         out[1] = res.delta;
         out[2] = res.gamma;
+    });
+}
+
+int vl_dividend_lattice(double S, double T, double r, double q, int call, const double* t_div,
+                        const double* D, int64_t n_div, int style, const double* exercise,
+                        int64_t n_ex, int n, const double* K, const double* sigma, int64_t n_k,
+                        int threads, double* out) {
+    return guarded([&] {
+        if (style < 0 || style > 2) throw std::invalid_argument("style must be 0, 1 or 2");
+        vl::DividendOption o{S, T, r, q, call != 0, {t_div, count(n_div)}, {D, count(n_div)}};
+        o.style = static_cast<vl::Exercise>(style);
+        o.exercise_times = {exercise, count(n_ex)};
+        o.n = n;
+        const std::size_t m = count(n_k);
+        vl::DividendLattice(o).price({K, m}, {sigma, m}, {out, m}, threads_arg(threads));
     });
 }
 }

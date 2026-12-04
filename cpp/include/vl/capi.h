@@ -60,6 +60,11 @@ VL_API int vl_mixed_otm(const double* log_s1, const double* qv, int64_t n, doubl
 VL_API int vl_pde_price(double S, double K, double T, double r, double sigma, double q, int call,
                         int american, int nx, int nt, double n_sd, int rannacher, double* out);
 
+VL_API int vl_dividend_lattice(double S, double T, double r, double q, int call,
+                               const double* t_div, const double* D, int64_t n_div, int style,
+                               const double* exercise, int64_t n_ex, int n, const double* K,
+                               const double* sigma, int64_t n_k, int threads, double* out);
+
 #ifdef __cplusplus
 }
 #endif

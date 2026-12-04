@@ -1,5 +1,6 @@
 import numpy as np
 import pytest
+from backends import needs_core
 
 from vollab import bs, lsm, trees
 from vollab import dividends as dv
@@ -284,6 +285,36 @@ def test_european_equivalent_is_nan_below_intrinsic():
 def test_implied_carry_inverts_the_forward():
     F = dv.forward(100.0, 0.8, 0.04, QUARTERLY, 0.0123)
     assert dv.implied_carry(F, 100.0, 0.8, 0.04, QUARTERLY) == pytest.approx(0.0123, abs=1e-12)
+
+
+@needs_core
+@pytest.mark.parametrize("kind", ["call", "put"])
+@pytest.mark.parametrize(
+    "american, exercise", [(True, None), (False, None), (True, [0.1, 0.31, 0.45])]
+)
+def test_cpp_lattice_matches_numpy(kind, american, exercise):
+    K = np.arange(120.0, 215.0, 5.0)
+    args = dict(**SKEWED, K=K, sigma=smile(K), divs=QUARTERLY, q=0.007, kind=kind, n=150)
+    args.update(american=american, exercise=exercise)
+    want = dv.price(**args)
+    got = dv.price(**args, backend="cpp")
+    assert got == pytest.approx(want, rel=1e-12, abs=1e-12)
+
+
+@needs_core
+def test_cpp_lattice_handles_a_dividend_bigger_than_the_stock():
+    big = dv.Dividends.of([0.5, 0.5], [40.0, 30.0])
+    K = np.array([60.0, 100.0])
+    want = dv.price(100.0, K, 1.0, 0.05, 0.3, big, kind="put", n=120)
+    assert dv.price(100.0, K, 1.0, 0.05, 0.3, big, kind="put", n=120, backend="cpp") == (
+        pytest.approx(want, rel=1e-12)
+    )
+
+
+@needs_core
+def test_cpp_lattice_rejects_a_zero_vol():
+    with pytest.raises(ValueError, match="sigma"):
+        dv.price(100.0, 100.0, 1.0, 0.05, 0.0, QUARTERLY, backend="cpp")
 
 
 def test_root_pulls_an_endpoint_in_from_where_no_vol_exists():

@@ -5,15 +5,16 @@ import os
 import sys
 from functools import cache
 from pathlib import Path
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 import numpy as np
 
-from vollab.heston import Heston
+if TYPE_CHECKING:
+    from vollab.heston import Heston
 
 Backend = Literal["numpy", "cpp"]
 
-ABI = 9
+ABI = 10
 _LIBS = {"win32": "libvollab_core.dll", "darwin": "libvollab_core.dylib"}
 _F64 = np.ctypeslib.ndpointer(np.float64, flags="C_CONTIGUOUS")
 
@@ -65,6 +66,8 @@ def _lib() -> ctypes.CDLL | None:
     lib.vl_rbergomi.argtypes = [d] * 4 + [_F64, i, i, u64, i, i64, _F64, _F64, _F64]
     lib.vl_mixed_otm.argtypes = [_F64, _F64, i64, d, i, _F64, i64, i, _F64, _F64]
     lib.vl_pde_price.argtypes = [d] * 6 + [i, i, i, i, d, i, _F64]
+    lib.vl_dividend_lattice.argtypes = [d] * 4 + [i, _F64, _F64, i64, i, _F64, i64, i]
+    lib.vl_dividend_lattice.argtypes += [_F64, _F64, i64, i, _F64]
     return lib
 
 
@@ -320,3 +323,46 @@ def pde_price(
     code = lib.vl_pde_price(S, K, T, r, sigma, q, call, american, nx, nt, n_sd, rannacher, out)
     _check(lib, code)
     return float(out[0]), float(out[1]), float(out[2])
+
+
+def dividend_lattice(
+    S: float,
+    T: float,
+    r: float,
+    q: float,
+    call: bool,
+    t_div: np.ndarray,
+    D: np.ndarray,
+    style: int,
+    exercise: np.ndarray,
+    n: int,
+    K: np.ndarray,
+    sigma: np.ndarray,
+    threads: int = 0,
+) -> np.ndarray:
+    lib = _require()
+    t_div, D, exercise, K, sigma = (
+        np.ascontiguousarray(a, dtype=np.float64) for a in (t_div, D, exercise, K, sigma)
+    )
+    out = np.empty(len(K))
+    code = lib.vl_dividend_lattice(
+        S,
+        T,
+        r,
+        q,
+        call,
+        t_div,
+        D,
+        len(t_div),
+        style,
+        exercise,
+        len(exercise),
+        n,
+        K,
+        sigma,
+        len(K),
+        threads,
+        out,
+    )
+    _check(lib, code)
+    return out

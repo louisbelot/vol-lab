@@ -7,8 +7,9 @@ from numpy.typing import ArrayLike
 from scipy.interpolate import CubicSpline
 from scipy.optimize import brentq
 
-from vollab import bs
+from vollab import bs, core
 from vollab.bs import Kind, payoff_sign
+from vollab.core import Backend, use_cpp
 
 
 class Dividends(NamedTuple):
@@ -144,15 +145,23 @@ def price(
     n: int = 400,
     american: bool = True,
     exercise: ArrayLike | None = None,
+    backend: Backend = "numpy",
+    threads: int = 0,
 ) -> np.ndarray:
     w = payoff_sign(kind)
     K, sigma = np.broadcast_arrays(np.asarray(K, dtype=float), np.asarray(sigma, dtype=float))
     shape = K.shape
+    bermudan = american and exercise is not None
+    ex_times = np.atleast_1d(np.asarray(exercise, dtype=float)) if bermudan else np.array([])
+    if use_cpp(backend):
+        style = 2 if bermudan else int(american)
+        out = core.dividend_lattice(
+            S, T, r, q, w > 0, divs.t, divs.D, style, ex_times, n, K.ravel(), sigma.ravel(), threads
+        )
+        return out.reshape(shape)
     K, sigma = K.reshape(-1, 1), sigma.reshape(-1, 1)
 
     d = divs.before(T)
-    bermudan = american and exercise is not None
-    ex_times = np.asarray(exercise, dtype=float) if bermudan else np.array([])
     t = _grid(T, np.r_[d.t, ex_times], n)
     N = len(t) - 1
     steps = np.diff(t)
