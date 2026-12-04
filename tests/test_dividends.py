@@ -211,6 +211,44 @@ def test_implied_vol_is_nan_below_intrinsic():
     iv = dv.implied_vol([10.0, 8.0], **SKEWED, K=[150.0, 160.0], divs=QUARTERLY, kind="call")
     assert np.isnan(iv[0])
     assert np.isfinite(iv[1])
+    warm = dv.implied_vol(
+        [10.0, 8.0], **SKEWED, K=[150.0, 160.0], divs=QUARTERLY, kind="call", guess=0.3
+    )
+    assert np.isnan(warm[0])
+    assert warm[1] == pytest.approx(iv[1], abs=1e-7)
+
+
+def counting(monkeypatch):
+    calls = []
+    price = dv.price
+
+    def counted(*args, **kwargs):
+        calls.append(1)
+        return price(*args, **kwargs)
+
+    monkeypatch.setattr(dv, "price", counted)
+    return calls
+
+
+@pytest.mark.parametrize("guess", [0.3, 0.05, 2.5, 9.0, [0.3, 0.25, 0.2]])
+def test_any_guess_lands_on_the_cold_answer(guess):
+    K = np.array([150.0, 165.0, 180.0])
+    px = dv.price(**SKEWED, K=K, sigma=smile(K), divs=QUARTERLY, q=0.007, kind="put")
+    cold = dv.implied_vol(px, **SKEWED, K=K, divs=QUARTERLY, q=0.007, kind="put")
+    warm = dv.implied_vol(px, **SKEWED, K=K, divs=QUARTERLY, q=0.007, kind="put", guess=guess)
+    assert warm == pytest.approx(cold, abs=1e-7)
+
+
+@pytest.mark.parametrize("kind", ["call", "put"])
+def test_close_guess_halves_the_lattice_calls(monkeypatch, kind):
+    K = np.arange(140.0, 195.0, 5.0)
+    px = dv.price(**SKEWED, K=K, sigma=smile(K), divs=QUARTERLY, q=0.007, kind=kind)
+    calls = counting(monkeypatch)
+    dv.implied_vol(px, **SKEWED, K=K, divs=QUARTERLY, q=0.007, kind=kind)
+    cold = len(calls)
+    guess = smile(K) + 0.002
+    dv.implied_vol(px, **SKEWED, K=K, divs=QUARTERLY, q=0.007, kind=kind, guess=guess)
+    assert len(calls) - cold <= cold // 2
 
 
 @pytest.fixture(scope="module")
@@ -287,6 +325,23 @@ def test_implied_carry_inverts_the_forward():
     assert dv.implied_carry(F, 100.0, 0.8, 0.04, QUARTERLY) == pytest.approx(0.0123, abs=1e-12)
 
 
+def test_root_evaluates_each_point_once():
+    seen = []
+
+    def g(q):
+        seen.append(q)
+        return np.tanh(q - 0.013)
+
+    assert dv._root(g, -0.05, 0.05, 0.1, 1e-12) == pytest.approx(0.013, abs=1e-12)
+    assert len(seen) == len(set(seen))
+
+
+def test_implied_borrow_from_a_narrow_start_matches_the_default(chain):
+    args = (SKEWED["S"], *chain, SKEWED["T"], SKEWED["r"], QUARTERLY)
+    wide = dv.implied_borrow(*args)
+    assert dv.implied_borrow(*args, q0=0.03, width=0.002) == pytest.approx(wide, abs=1e-7)
+
+
 @needs_core
 @pytest.mark.parametrize("kind", ["call", "put"])
 @pytest.mark.parametrize(
@@ -308,6 +363,14 @@ def test_cpp_lattice_handles_a_dividend_bigger_than_the_stock():
     want = dv.price(100.0, K, 1.0, 0.05, 0.3, big, kind="put", n=120)
     assert dv.price(100.0, K, 1.0, 0.05, 0.3, big, kind="put", n=120, backend="cpp") == (
         pytest.approx(want, rel=1e-12)
+    )
+
+
+@needs_core
+def test_cpp_borrow_matches_numpy(chain):
+    args = (SKEWED["S"], *chain, SKEWED["T"], SKEWED["r"], QUARTERLY)
+    assert dv.implied_borrow(*args, backend="cpp") == pytest.approx(
+        dv.implied_borrow(*args), abs=1e-10
     )
 
 

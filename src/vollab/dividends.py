@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from functools import cache
 from typing import NamedTuple
 
 import numpy as np
@@ -255,17 +256,22 @@ def implied_vol(
     hi: float = 4.0,
     tol: float = 1e-8,
     max_iter: int = 60,
+    guess: ArrayLike | None = None,
+    backend: Backend = "numpy",
 ) -> np.ndarray:
     target, K = np.broadcast_arrays(np.asarray(target, dtype=float), np.asarray(K, dtype=float))
     shape = target.shape
     target, K = target.ravel(), K.ravel()
 
-    def f(sigma):
-        return price(S, K, T, r, sigma, divs, q, kind, n) - target
+    def f(sigma, m=slice(None)):
+        return price(S, K[m], T, r, sigma, divs, q, kind, n, backend=backend) - target[m]
 
-    a, b = np.full(len(K), lo), np.full(len(K), hi)
-    fa, fb = f(a), f(b)
-    ok = (fa <= 0.0) & (fb >= 0.0)
+    if guess is None:
+        a, b = np.full(len(K), lo), np.full(len(K), hi)
+        fa, fb = f(a), f(b)
+    else:
+        a, b, fa, fb = _newton_bracket(f, guess, S - divs.pv(T, r, q), K, T, r, q, lo, hi)
+    ok = fa * fb <= 0.0
     a, b, fa, fb = a[ok], b[ok], fa[ok], fb[ok]
     target, K = target[ok], K[ok]
     for _ in range(max_iter):
@@ -281,21 +287,48 @@ def implied_vol(
     return out.reshape(shape)
 
 
+def _newton_bracket(f, guess, spot, K, T, r, q, lo, hi):
+    a = np.clip(np.broadcast_to(np.asarray(guess, dtype=float), K.shape), lo, hi)
+    fa = f(a)
+    d1, _ = bs.d1_d2(spot, K, T, r, a, q)
+    vega = np.maximum(spot * np.exp(-q * T) * bs.norm_pdf(d1) * np.sqrt(T), 1e-12)
+    step = np.maximum(1.2 * np.abs(fa) / vega, 1e-6)
+    b = np.clip(a + np.where(fa > 0.0, -step, step), lo, hi)
+    fb = f(b)
+    miss = fa * fb > 0.0
+    if miss.any():
+        b[miss] = np.where(fa[miss] > 0.0, lo, hi)
+        fb[miss] = f(b[miss], miss)
+    return a, b, fa, fb
+
+
 def near_forward(call: np.ndarray, put: np.ndarray, m: int = 6) -> np.ndarray:
     return np.sort(np.argsort(np.abs(np.asarray(call) - np.asarray(put)))[:m])
 
 
-def _vol_gap(S, K, call, put, T, r, divs, q, n, weights) -> float:
-    sc = implied_vol(call, S, K, T, r, divs, q, "call", n)
-    sp = implied_vol(put, S, K, T, r, divs, q, "put", n)
-    gap = sc - sp
-    ok = np.isfinite(gap)
-    if not ok.any():
-        return np.nan
-    return float(np.average(gap[ok], weights=weights[ok]))
+def _vol_gap(S, K, call, put, T, r, n, weights, backend):
+    last = {}
+
+    def gap(divs: Dividends, q: float) -> float:
+        vols = []
+        for kind, quote in (("call", call), ("put", put)):
+            s = implied_vol(
+                quote, S, K, T, r, divs, q, kind, n, guess=last.get(kind), backend=backend
+            )
+            if np.isfinite(s).all():
+                last[kind] = s
+            vols.append(s)
+        diff = vols[0] - vols[1]
+        ok = np.isfinite(diff)
+        if not ok.any():
+            return np.nan
+        return float(np.average(diff[ok], weights=weights[ok]))
+
+    return gap
 
 
 def _root(g, a: float, b: float, step: float, xtol: float) -> float:
+    g = cache(g)
     ga, gb = g(a), g(b)
     for _ in range(16):
         if np.isnan(ga) and np.isnan(gb):
@@ -334,13 +367,13 @@ def implied_borrow(
     divs: Dividends,
     n: int = 200,
     weights: ArrayLike | None = None,
+    backend: Backend = "numpy",
+    q0: float = 0.0,
+    width: float = 0.05,
 ) -> float:
     K, call, put, weights = _inputs(K, call, put, weights)
-
-    def g(q):
-        return _vol_gap(S, K, call, put, T, r, divs, q, n, weights)
-
-    return _root(g, -0.05, 0.05, 0.1, 1e-7)
+    gap = _vol_gap(S, K, call, put, T, r, n, weights, backend)
+    return _root(lambda q: gap(divs, q), q0 - width, q0 + width, 2.0 * width, 1e-7)
 
 
 def implied_dividend(
@@ -354,16 +387,14 @@ def implied_dividend(
     q: float = 0.0,
     n: int = 200,
     weights: ArrayLike | None = None,
+    backend: Backend = "numpy",
 ) -> float:
     K, call, put, weights = _inputs(K, call, put, weights)
     d = divs.before(T)
     if not len(d.t):
         raise ValueError("no dividend before expiry to scale")
-
-    def g(scale):
-        return _vol_gap(S, K, call, put, T, r, Dividends(d.t, scale * d.D), q, n, weights)
-
-    return _root(g, 0.5, 1.5, 0.5, 1e-7)
+    gap = _vol_gap(S, K, call, put, T, r, n, weights, backend)
+    return _root(lambda scale: gap(Dividends(d.t, scale * d.D), q), 0.5, 1.5, 0.5, 1e-7)
 
 
 def european_equivalent(
@@ -376,14 +407,15 @@ def european_equivalent(
     q: float = 0.0,
     kind: Kind = "call",
     n: int = 200,
+    backend: Backend = "numpy",
 ) -> np.ndarray:
     quote, K = np.broadcast_arrays(np.asarray(quote, dtype=float), np.asarray(K, dtype=float))
-    sigma = implied_vol(quote, S, K, T, r, divs, q, kind, n)
+    sigma = implied_vol(quote, S, K, T, r, divs, q, kind, n, backend=backend)
     ok = np.isfinite(sigma)
     out = np.full(quote.shape, np.nan)
     if ok.any():
-        amer = price(S, K[ok], T, r, sigma[ok], divs, q, kind, n)
-        euro = price(S, K[ok], T, r, sigma[ok], divs, q, kind, n, american=False)
+        amer = price(S, K[ok], T, r, sigma[ok], divs, q, kind, n, backend=backend)
+        euro = price(S, K[ok], T, r, sigma[ok], divs, q, kind, n, american=False, backend=backend)
         out[ok] = quote[ok] - (amer - euro)
     return out
 
