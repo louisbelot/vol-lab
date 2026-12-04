@@ -6,11 +6,12 @@ from typing import ClassVar, NamedTuple
 
 import numpy as np
 from numpy.typing import ArrayLike
-from scipy.special import roots_hermitenorm
+from scipy.special import ndtr, roots_hermitenorm
 
 from vollab import rbergomi as rb
 from vollab import rbergomi2 as r2f
 from vollab.bergomi2f import EDGE, _ou, _ou_cov, _ramp, _root
+from vollab.bs import norm_pdf
 from vollab.iv import implied_vol
 from vollab.mc import Seed
 from vollab.rbergomi import Terminal
@@ -320,26 +321,44 @@ class VixLaw(NamedTuple):
         m = np.where(slope(lo) >= 0.0, -EDGE, m)
         return np.where(slope(hi) <= 0.0, EDGE, m)
 
-    def _piece(self, K: float, a: np.ndarray, b: np.ndarray) -> np.ndarray:
-        h = 0.5 * (b - a)
-        x = (a + h)[:, None] + h[:, None] * self.x
-        f = (np.sqrt(self._sq(x)) - K) * np.exp(-0.5 * x * x) / np.sqrt(2 * np.pi)
-        return h * (f @ self.wx)
-
-    def call(self, K: ArrayLike) -> np.ndarray:
-        K = np.atleast_1d(np.asarray(K, dtype=float))
+    def _cuts(self, K: np.ndarray):
         m = self._bottom()
         edge = np.full(m.shape, EDGE)
-        out = np.empty(len(K))
-        for i, Ki in enumerate(K):
+        for Ki in K:
             K2 = Ki * Ki
             dip = self._sq(m) < K2
             right = self._newton(edge, K2, dip & (self._sq(edge) > K2))
             left = self._newton(-edge, K2, dip & (self._sq(-edge) > K2))
-            right, left = np.where(dip, right, m), np.where(dip, left, m)
-            inner = self._piece(Ki, right, edge) + self._piece(Ki, -edge, left)
-            out[i] = self.wz @ inner
-        return out
+            yield Ki, np.where(dip, left, m), np.where(dip, right, m)
+
+    def _region(self, left: np.ndarray, right: np.ndarray):
+        x, w = [], []
+        for a, b in ((right, np.full(right.shape, EDGE)), (np.full(left.shape, -EDGE), left)):
+            h = 0.5 * (b - a)
+            xs = (a + h)[:, None] + h[:, None] * self.x
+            x.append(xs)
+            w.append(h[:, None] * self.wx * np.exp(-0.5 * xs * xs) / np.sqrt(2 * np.pi))
+        return np.hstack(x), np.hstack(w) * self.wz[:, None]
+
+    def call(self, K: ArrayLike) -> np.ndarray:
+        K = np.atleast_1d(np.asarray(K, dtype=float))
+        out = []
+        for Ki, left, right in self._cuts(K):
+            x, w = self._region(left, right)
+            out.append(np.sum((np.sqrt(self._sq(x)) - Ki) * w))
+        return np.array(out)
+
+    def grad(self, K: ArrayLike, G: np.ndarray, H: np.ndarray):
+        K = np.atleast_1d(np.asarray(K, dtype=float))
+        out, d = [], []
+        for Ki, left, right in self._cuts(K):
+            x, w = self._region(left, right)
+            E = np.exp(x[..., None] * self.b)
+            vix = np.sqrt(np.einsum("nxc,nc->nx", E, self.A))
+            dsq = np.einsum("nxc,pnc->pnx", E, G) + np.einsum("nxc,pnc->pnx", E, H) * x
+            out.append(np.sum((vix - Ki) * w))
+            d.append(np.einsum("pnx,nx->p", dsq, w / (2 * vix)))
+        return np.array(out), np.array(d)
 
     @property
     def future(self) -> float:
@@ -368,6 +387,38 @@ def _axis(A: np.ndarray, b: np.ndarray) -> np.ndarray:
     return np.linalg.eigh(b.T @ (A[:, None] * b))[1][:, -1]
 
 
+class Parts(NamedTuple):
+    law: VixLaw
+    u: np.ndarray
+    gs: np.ndarray
+    b: np.ndarray
+    A0: np.ndarray
+    outer: np.ndarray
+    grid: np.ndarray
+    Q: np.ndarray
+    d: np.ndarray
+
+
+def _parts(m: Model, T: float, window: float, n: int, n_outer: int, n_inner: int) -> Parts:
+    ou = m.ou
+    breaks = ou.xi.T if isinstance(ou.xi, ForwardVariance) else ()
+    u, wu = window_nodes(T, window, n, breaks)
+    gs = np.exp(-np.multiply.outer(u - T, ou.k)) * np.sqrt(ou.factor_var(T))
+    b = (ou.B[:, None, :] * gs).reshape(-1, len(ou.k))
+    A0 = np.tile(wu * ou.forward_variance(u) / window, len(ou.w))
+    A0 = A0 * np.exp(-0.5 * np.einsum("ci,ci->c", b, b))
+    A = np.repeat(ou.w, len(u)) * A0
+    d = _axis(A, b)
+    Q = np.linalg.svd(d[None, :])[2][1:].T
+    z, wz = roots_hermitenorm(n_outer)
+    grid = np.stack(np.meshgrid(*[z] * Q.shape[1], indexing="ij"), -1).reshape(-1, Q.shape[1])
+    wgrid = np.prod(np.stack(np.meshgrid(*[wz] * Q.shape[1], indexing="ij"), -1), -1).ravel()
+    x, wx = np.polynomial.legendre.leggauss(n_inner)
+    outer = np.exp(grid @ (b @ Q).T)
+    law = VixLaw(A * outer, b @ d, wgrid / wgrid.sum(), x, wx)
+    return Parts(law, u, gs, b, A0, outer, grid, Q, d)
+
+
 def vix_law(
     m: Model,
     T: float,
@@ -376,18 +427,52 @@ def vix_law(
     n_outer: int = 24,
     n_inner: int = 48,
 ) -> VixLaw:
+    return _parts(m, T, window, n, n_outer, n_inner).law
+
+
+class VixGrad(NamedTuple):
+    future: float
+    iv: np.ndarray
+    dfuture: np.ndarray
+    div: np.ndarray
+
+
+def vix_grad(
+    m: FastMixture,
+    T: float,
+    K: ArrayLike,
+    n_free: int = 0,
+    window: float = WINDOW,
+    n: int = 16,
+    n_outer: int = 24,
+    n_inner: int = 48,
+) -> VixGrad:
+    K = np.atleast_1d(np.asarray(K, dtype=float))
     ou = m.ou
-    breaks = ou.xi.T if isinstance(ou.xi, ForwardVariance) else ()
-    u, wu = window_nodes(T, window, n, breaks)
-    g = np.exp(-np.multiply.outer(u - T, ou.k))
-    b = (ou.B[:, None, :] * g * np.sqrt(ou.factor_var(T))).reshape(-1, len(ou.k))
-    A = (ou.w[:, None] * wu * ou.forward_variance(u) / window).ravel()
-    A = A * np.exp(-0.5 * np.einsum("ci,ci->c", b, b))
-    d = _axis(A, b)
-    Q = np.linalg.svd(d[None, :])[2][1:].T
-    z, wz = roots_hermitenorm(n_outer)
-    grid = np.stack(np.meshgrid(*[z] * Q.shape[1], indexing="ij"), -1).reshape(-1, Q.shape[1])
-    wgrid = np.prod(np.stack(np.meshgrid(*[wz] * Q.shape[1], indexing="ij"), -1), -1).ravel()
-    x, wx = np.polynomial.legendre.leggauss(n_inner)
-    A_eff = A * np.exp(grid @ (b @ Q).T)
-    return VixLaw(A_eff, b @ d, wgrid / wgrid.sum(), x, wx)
+    p = _parts(m, T, window, n, n_outer, n_inner)
+    dw, dB = m.loading_jac()
+    P = dw.shape[1]
+    nu = len(p.u)
+    db = (np.moveaxis(dB, -1, 0)[:, :, None, :] * p.gs).reshape(P, -1, ou.B.shape[1])
+    A = np.repeat(ou.w, nu) * p.A0
+    dA = np.repeat(dw.T, nu, axis=1) * p.A0 - A * np.einsum("ci,pci->pc", p.b, db)
+    knots = ou.xi.T if isinstance(ou.xi, ForwardVariance) else np.zeros(1)
+    piece = np.minimum(
+        np.searchsorted(knots, np.tile(p.u, len(ou.w)), side="right"), len(knots) - 1
+    )
+    dA = np.vstack([dA, A * (piece == np.arange(n_free)[:, None])])
+    db = np.concatenate([db, np.zeros((n_free, *p.b.shape))])
+    G = p.outer * (dA[:, None, :] + A * np.einsum("zj,pcj->pzc", p.grid, db @ p.Q))
+    H = p.outer * A * (db @ p.d)[:, None, :]
+    price, dprice = p.law.grad(np.r_[0.0, K], G, H)
+    F, dF = float(price[0]), dprice[0]
+    iv = _black(price[1:], F, K, T)
+    sd = iv * np.sqrt(T)
+    d1 = np.log(F / K) / sd + 0.5 * sd
+    div = (dprice[1:] - ndtr(d1)[:, None] * dF) / (F * norm_pdf(d1) * np.sqrt(T))[:, None]
+    cols = np.r_[np.arange(P), len(m.params) + np.arange(n_free)]
+    dfuture = np.zeros(len(m.params) + n_free)
+    dfuture[cols] = dF
+    dfull = np.zeros((len(K), len(dfuture)))
+    dfull[:, cols] = div
+    return VixGrad(F, iv, dfuture, dfull)

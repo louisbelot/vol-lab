@@ -156,3 +156,58 @@ def test_curve_gradient_matches_differences():
         return nf.smooth_iv(replace(M, xi=CURVE.scaled([np.exp(f)])), STRIKES, T, **GRAD)
 
     assert g.dlogxi[:, first].sum(axis=1) == pytest.approx((iv(h) - iv(-h)) / (2 * h), abs=1e-7)
+
+
+def vix_diff(m, name, T, K, h=1e-6):
+    up = nf.vix_law(replace(m, **{name: getattr(m, name) + h}), T)
+    dn = nf.vix_law(replace(m, **{name: getattr(m, name) - h}), T)
+    return (up.future - dn.future) / (2 * h), (up.smile(K, T) - dn.smile(K, T)) / (2 * h)
+
+
+VIX_T = 0.1
+VIX_STRIKES = nf.vix_law(M, VIX_T).future * np.linspace(0.85, 2.0, 8)
+
+
+def test_vix_grad_prices_like_the_law():
+    g = nf.vix_grad(M, VIX_T, VIX_STRIKES)
+    law = nf.vix_law(M, VIX_T)
+    assert g.future == law.future
+    assert g.iv == pytest.approx(law.smile(VIX_STRIKES, VIX_T), abs=1e-15)
+
+
+@pytest.mark.parametrize("name", nf.FAST_PARAMS)
+def test_vix_grad_matches_differences(name):
+    g = nf.vix_grad(M, VIX_T, VIX_STRIKES)
+    dF, div = vix_diff(M, name, VIX_T, VIX_STRIKES)
+    j = M.params.index(name)
+    assert g.dfuture[j] == pytest.approx(dF, abs=1e-9)
+    assert g.div[:, j] == pytest.approx(div, abs=1e-8)
+
+
+def test_vix_grad_ignores_spot_correlations():
+    g = nf.vix_grad(M, VIX_T, VIX_STRIKES)
+    assert not np.any(g.dfuture[5:8]) and not np.any(g.div[:, 5:8])
+
+
+def test_vix_grad_on_the_curve_pieces():
+    g = nf.vix_grad(M, VIX_T, VIX_STRIKES, n_free=3)
+    h = 1e-6
+    for q in range(3):
+        f = np.zeros(q + 1)
+        f[q] = h
+        up = nf.vix_law(replace(M, xi=CURVE.scaled(np.exp(f))), VIX_T)
+        dn = nf.vix_law(replace(M, xi=CURVE.scaled(np.exp(-f))), VIX_T)
+        j = len(M.params) + q
+        assert g.dfuture[j] == pytest.approx((up.future - dn.future) / (2 * h), abs=1e-9)
+        diff = (up.smile(VIX_STRIKES, VIX_T) - dn.smile(VIX_STRIKES, VIX_T)) / (2 * h)
+        assert g.div[:, j] == pytest.approx(diff, abs=1e-8)
+    assert not np.any(g.dfuture[len(M.params)])
+
+
+def test_vix_grad_at_an_empty_component():
+    m = replace(M, chi=0.0)
+    h = 1e-7
+    g = nf.vix_grad(m, VIX_T, VIX_STRIKES)
+    one_sided = (nf.vix_law(replace(m, chi=h), VIX_T).future - g.future) / h
+    assert g.dfuture[3] == pytest.approx(one_sided, rel=1e-5)
+    assert g.dfuture[0] == 0.0
