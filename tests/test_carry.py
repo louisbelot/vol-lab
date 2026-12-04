@@ -54,14 +54,35 @@ def test_nelson_siegel_limits_and_exact_refit():
     assert CURVE(1e-9) == pytest.approx(0.045 - 0.006, abs=1e-9)
     assert CURVE(1e6) == pytest.approx(0.045, abs=1e-6)
     T = np.linspace(0.05, 3.0, 12)
-    fit = cy.fit_nelson_siegel(T, CURVE(T), np.full(12, 1e-4))
+    fit = cy.fit_nelson_siegel(T, CURVE(T), np.full(12, 1e-4), tau=1.0)
     assert fit.beta == pytest.approx(CURVE.beta, abs=1e-12)
     assert np.all(fit.sd(T) > 0.0)
+
+
+def test_nelson_siegel_picks_the_decay_from_the_data():
+    true = cy.NelsonSiegel(np.array([0.05, -0.01, 0.006]), 0.1, np.zeros((3, 3)))
+    T = np.geomspace(0.02, 2.0, 20)
+    fit = cy.fit_nelson_siegel(T, true(T), np.full(20, 1e-4))
+    assert fit.tau == pytest.approx(0.1, rel=1e-9)
+    assert fit(T) == pytest.approx(true(T), abs=1e-12)
 
 
 def test_exposure_splits_time_across_buckets():
     L = cy.exposure([0.1, 0.3, 0.9], [0.0, 0.25, 0.5])
     assert L == pytest.approx(np.array([[0.1, 0, 0], [0.25, 0.05, 0], [0.25, 0.25, 0.4]]))
+
+
+def test_forward_curve_recovers_a_turn_of_year_step():
+    knots = [0.0, 0.13, 0.5]
+    f = np.array([0.043, 0.049, 0.051])
+    T = np.array([0.04, 0.08, 0.11, 0.15, 0.2, 0.4, 0.6, 1.0])
+    r = cy.exposure(T, knots) @ f / T
+    curve = cy.fit_forward_curve(T, r, np.full(8, 1e-4), knots)
+    assert curve.f == pytest.approx(f, abs=1e-12)
+    assert curve(0.05) == pytest.approx(0.043, abs=1e-12)
+    assert curve(T) == pytest.approx(r, abs=1e-12)
+    assert curve(np.array([0.3])).shape == (1,)
+    assert np.all(curve.sd(T) > 0.0)
 
 
 def test_flat_carry_matches_the_dividend_forward():
@@ -158,3 +179,8 @@ def test_chain_slices_take_strikes_nearest_the_forward():
         assert np.all(s.spread > 0)
         assert np.max(np.abs(s.call - s.put)) < 0.05 * c.spot
     assert cy.chain_slices(c, min_T=10.0) == []
+
+
+def test_forward_bucket_past_the_last_expiry_raises():
+    with pytest.raises(ValueError, match="bucket"):
+        cy.fit_forward_curve([0.1, 0.4], [0.04, 0.045], [1e-4, 1e-4], [0.0, 0.5])

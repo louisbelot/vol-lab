@@ -56,17 +56,53 @@ class NelsonSiegel(NamedTuple):
         return np.sqrt(np.einsum("...i,ij,...j->...", X, self.cov, X))
 
 
-def fit_nelson_siegel(T: ArrayLike, r: ArrayLike, sd: ArrayLike, tau: float = 1.0) -> NelsonSiegel:
-    T, r, sd = (np.asarray(a, dtype=float) for a in (T, r, sd))
+def _ns_solve(T, r, sd, tau):
     X = _ns_basis(T, tau) / sd[:, None]
     beta, *_ = np.linalg.lstsq(X, r / sd, rcond=None)
-    return NelsonSiegel(beta, tau, np.linalg.inv(X.T @ X))
+    sse = float(np.sum((X @ beta - r / sd) ** 2))
+    return sse, NelsonSiegel(beta, tau, np.linalg.inv(X.T @ X))
+
+
+def fit_nelson_siegel(
+    T: ArrayLike, r: ArrayLike, sd: ArrayLike, tau: float | None = None
+) -> NelsonSiegel:
+    T, r, sd = (np.asarray(a, dtype=float) for a in (T, r, sd))
+    taus = np.geomspace(0.01, 10.0, 61) if tau is None else [tau]
+    return min((_ns_solve(T, r, sd, t) for t in taus), key=lambda x: x[0])[1]
 
 
 def exposure(t: ArrayLike, knots: ArrayLike) -> np.ndarray:
     t, knots = np.atleast_1d(np.asarray(t, dtype=float)), np.asarray(knots, dtype=float)
     hi = np.r_[knots[1:], np.inf]
     return np.clip(t[:, None] - knots, 0.0, hi - knots)
+
+
+class ForwardCurve(NamedTuple):
+    knots: np.ndarray
+    f: np.ndarray
+    cov: np.ndarray
+
+    def __call__(self, T):
+        T = np.asarray(T, dtype=float)
+        L = exposure(np.maximum(T, 1e-12), self.knots)
+        return (L @ self.f / np.maximum(T.ravel(), 1e-12)).reshape(T.shape)
+
+    def sd(self, T):
+        T = np.atleast_1d(np.asarray(T, dtype=float))
+        L = exposure(T, self.knots) / T[:, None]
+        return np.sqrt(np.einsum("ij,jk,ik->i", L, self.cov, L))
+
+
+def fit_forward_curve(
+    T: ArrayLike, r: ArrayLike, sd: ArrayLike, knots: Sequence[float]
+) -> ForwardCurve:
+    T, r, sd = (np.asarray(a, dtype=float) for a in (T, r, sd))
+    knots = np.asarray(knots, dtype=float)
+    if knots[-1] >= T.max():
+        raise ValueError("every forward bucket needs an expiry inside it")
+    X = exposure(T, knots) / (sd * T)[:, None]
+    f, *_ = np.linalg.lstsq(X, r / sd, rcond=None)
+    return ForwardCurve(knots, f, np.linalg.inv(X.T @ X))
 
 
 def _growth(T, r, t_div, knots, b):
