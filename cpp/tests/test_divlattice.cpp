@@ -83,7 +83,7 @@ TEST(DividendLattice, CallWithoutDividendsIsNeverExercised) {
                     1e-10);
 }
 
-TEST(DividendLattice, BermudanSitsBetweenEuropeanAndAmerican) {
+TEST(DividendLattice, BermudanCallWithAnExDateIsAmerican) {
     const std::vector<double> t{0.5}, D{5.0}, dates{0.25, 0.5, 0.75};
     for (bool call : {true, false}) {
         auto o = option(100.0, 1.0, 0.05, 0.0, call, t, D, vl::Exercise::european, 400);
@@ -94,7 +94,10 @@ TEST(DividendLattice, BermudanSitsBetweenEuropeanAndAmerican) {
         o.exercise_times = dates;
         const double berm = vl::DividendLattice(o).price(100.0, 0.3);
         EXPECT_LT(euro, berm);
-        EXPECT_LT(berm, amer);
+        if (call)
+            EXPECT_NEAR(berm, amer, 1e-9);
+        else
+            EXPECT_LT(berm, amer - 0.01);
     }
 }
 
