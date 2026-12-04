@@ -2,6 +2,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from backends import needs_core
 
 from vollab import bs, chains
 from vollab import carry as cy
@@ -143,20 +144,41 @@ def test_bad_knots_raise():
         cy.fit_forwards(100.0, [0.5], [101.0], [0.1], CURVE, [0.2], 0.5, 0.1, (0.1, 0.5))
 
 
-def test_chain_fit_reads_carry_off_american_quotes():
-    S, sigma, r, q = 100.0, 0.25, 0.045, 0.006
-    t_div, D = np.array([0.15, 0.4]), np.array([0.9, 1.1])
-    divs = dv.Dividends.of(t_div, D)
+AMERICAN = dict(S=100.0, r=0.045, t_div=np.array([0.15, 0.4]))
+
+
+@pytest.fixture(scope="module")
+def american_slices():
+    S, r = AMERICAN["S"], AMERICAN["r"]
+    divs = dv.Dividends.of(AMERICAN["t_div"], [0.9, 1.1])
     slices = []
     for T in (0.1, 0.3, 0.55):
         K = np.array([94.0, 98.0, 100.0, 102.0, 106.0])
-        call = dv.price(S, K, T, r, sigma, divs, q, "call", n=120)
-        put = dv.price(S, K, T, r, sigma, divs, q, "put", n=120)
+        call = dv.price(S, K, T, r, 0.25, divs, 0.006, "call", n=120)
+        put = dv.price(S, K, T, r, 0.25, divs, 0.006, "put", n=120)
         slices.append(cy.Slice(T, K, call, put, np.full(5, 0.02)))
-    out = cy.fit_chain(S, slices, flat(r), t_div, [1.0, 1.0], 0.5, n=120, sd_b=0.05)
-    assert out.fit.D == pytest.approx(D, abs=1e-4)
-    assert out.fit.b == pytest.approx([q], abs=1e-5)
+    return slices
+
+
+def fit_american(slices, backend="numpy"):
+    S, r, t_div = AMERICAN["S"], AMERICAN["r"], AMERICAN["t_div"]
+    return cy.fit_chain(
+        S, slices, flat(r), t_div, [1.0, 1.0], 0.5, n=120, sd_b=0.05, backend=backend
+    )
+
+
+def test_chain_fit_reads_carry_off_american_quotes(american_slices):
+    out = fit_american(american_slices)
+    assert out.fit.D == pytest.approx([0.9, 1.1], abs=1e-4)
+    assert out.fit.b == pytest.approx([0.006], abs=1e-5)
     assert out.iterations <= 5
+
+
+@needs_core
+def test_chain_fit_on_the_cpp_lattice_matches_numpy(american_slices):
+    fast = fit_american(american_slices, "cpp")
+    assert fast.F == pytest.approx(fit_american(american_slices).F, abs=1e-9)
+    assert fast.iterations == fit_american(american_slices).iterations
 
 
 def test_free_spot_absorbs_a_stale_quote():

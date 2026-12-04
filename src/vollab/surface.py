@@ -10,6 +10,7 @@ from vollab import dividends as dv
 from vollab.american import european_equivalent
 from vollab.bs import Kind
 from vollab.chains import Chain
+from vollab.core import Backend
 from vollab.iv import implied_vol
 
 
@@ -76,12 +77,13 @@ def de_americanize(
     F: float,
     kind: Kind,
     divs: dv.Dividends | None = None,
+    backend: Backend = "numpy",
 ) -> np.ndarray:
     if divs is None:
         q = r - np.log(F / S) / T
         return european_equivalent(quote, S, K, T, r, q, kind)[0]
     q = dv.implied_carry(F, S, T, r, divs)
-    return dv.european_equivalent(quote, S, K, T, r, divs, q, kind)
+    return dv.european_equivalent(quote, S, K, T, r, divs, q, kind, backend=backend)
 
 
 def american_forward(
@@ -95,14 +97,15 @@ def american_forward(
     tol: float = 1e-12,
     max_iter: int = 20,
     divs: dv.Dividends | None = None,
+    backend: Backend = "numpy",
 ) -> float:
     D = np.exp(-r * T)
     near = np.argsort(np.abs(call_mid - put_mid))[: 2 * n]
     K, call_mid, put_mid = K[near], call_mid[near], put_mid[near]
     F = parity_forward(K, call_mid, put_mid, D, n)
     for _ in range(max_iter):
-        c = de_americanize(call_mid, S, K, T, r, F, "call", divs)
-        p = de_americanize(put_mid, S, K, T, r, F, "put", divs)
+        c = de_americanize(call_mid, S, K, T, r, F, "call", divs, backend)
+        p = de_americanize(put_mid, S, K, T, r, F, "put", divs, backend)
         prev, F = F, parity_forward(K, c, p, D, n)
         if abs(F - prev) <= tol * F:
             break
@@ -116,6 +119,7 @@ def smile(
     max_rel_spread: float = 0.5,
     american: bool = False,
     divs: dv.Dividends | None = None,
+    backend: Backend = "numpy",
 ) -> Smile:
     c = chain.select(chain.expiry == expiry)
     good = (c.bid > 0) & (c.ask > c.bid) & ((c.ask - c.bid) < max_rel_spread * c.mid)
@@ -132,7 +136,9 @@ def smile(
     else:
         D = float(np.exp(-r * T))
         if american:
-            F = american_forward(chain.spot, common, calls.mid[ic], puts.mid[ip], T, r, divs=divs)
+            F = american_forward(
+                chain.spot, common, calls.mid[ic], puts.mid[ip], T, r, divs=divs, backend=backend
+            )
         else:
             F = parity_forward(common, calls.mid[ic], puts.mid[ip], D)
 
@@ -143,7 +149,7 @@ def smile(
     if american:
         for kind, side in (("call", otm.is_call), ("put", ~otm.is_call)):
             quotes[:, side] = de_americanize(
-                quotes[:, side], chain.spot, K[side], T, r, F, kind, divs
+                quotes[:, side], chain.spot, K[side], T, r, F, kind, divs, backend
             )
 
     call_iv = implied_vol(quotes, F, K, T, r, r, "call")

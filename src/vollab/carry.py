@@ -9,6 +9,7 @@ from scipy.optimize import least_squares
 
 from vollab import dividends as dv
 from vollab.chains import Chain
+from vollab.core import Backend
 
 Rate = Callable[[np.ndarray], np.ndarray]
 
@@ -231,10 +232,18 @@ def forward_sd(spread: ArrayLike, r: float, T: float) -> float:
 
 
 def implied_forward(
-    S: float, s: Slice, r: float, divs: dv.Dividends, n: int = 200
-) -> tuple[float, float]:
-    q = dv.implied_borrow(S, s.K, s.call, s.put, s.T, r, divs, n, s.spread**-2.0)
-    return dv.forward(S, s.T, r, divs, q), forward_sd(s.spread, r, s.T)
+    S: float,
+    s: Slice,
+    r: float,
+    divs: dv.Dividends,
+    n: int = 200,
+    q0: float = 0.0,
+    width: float = 0.05,
+    backend: Backend = "numpy",
+) -> tuple[float, float, float]:
+    w = s.spread**-2.0
+    q = dv.implied_borrow(S, s.K, s.call, s.put, s.T, r, divs, n, w, backend, q0, width)
+    return dv.forward(S, s.T, r, divs, q), forward_sd(s.spread, r, s.T), q
 
 
 class ChainFit(NamedTuple):
@@ -258,15 +267,23 @@ def fit_chain(
     n: int = 200,
     tol: float = 1e-4,
     max_iter: int = 6,
+    backend: Backend = "numpy",
 ) -> ChainFit:
     t_div, D0, sd_D0 = _schedule(t_div, D0, sd_D0)
     if max_iter < 1:
         raise ValueError("max_iter must be at least 1")
     T = np.array([s.T for s in slices])
     D, spot = D0.copy(), S
+    q, width = np.zeros(len(slices)), 0.05
     for i in range(1, max_iter + 1):
         divs = dv.Dividends.of(t_div, D)
-        F, sd = np.array([implied_forward(spot, s, float(r(s.T)), divs, n) for s in slices]).T
+        F, sd, q = np.array(
+            [
+                implied_forward(spot, s, float(r(s.T)), divs, n, qi, width, backend)
+                for s, qi in zip(slices, q, strict=True)
+            ]
+        ).T
+        width = 0.005
         fit = fit_forwards(S, T, F, sd, r, t_div, D0, sd_D0, knots, sd_b, sd_S)
         new = D0.copy()
         new[t_div < T.max()] = fit.D
