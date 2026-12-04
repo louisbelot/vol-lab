@@ -288,9 +288,17 @@ def _vol_gap(S, K, call, put, T, r, divs, q, n, weights) -> float:
 
 def _root(g, a: float, b: float, step: float, xtol: float) -> float:
     ga, gb = g(a), g(b)
-    for _ in range(8):
-        if np.isnan(ga) or np.isnan(gb):
+    for _ in range(16):
+        if np.isnan(ga) and np.isnan(gb):
             raise ValueError("no strike has both a call and a put implied vol")
+        if np.isnan(ga):
+            a = 0.5 * (a + b)
+            ga = g(a)
+            continue
+        if np.isnan(gb):
+            b = 0.5 * (a + b)
+            gb = g(b)
+            continue
         if ga <= 0.0 <= gb:
             return brentq(g, a, b, xtol=xtol)
         if ga > 0.0:

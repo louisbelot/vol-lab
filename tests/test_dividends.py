@@ -262,3 +262,12 @@ def test_weights_ignore_a_bad_quote(chain):
     biased = dv.implied_borrow(SKEWED["S"], K, c, p, SKEWED["T"], SKEWED["r"], QUARTERLY)
     assert q == pytest.approx(0.007, abs=5e-5)
     assert abs(biased - 0.007) > 5e-4
+
+
+def test_root_pulls_an_endpoint_in_from_where_no_vol_exists():
+    def g(q):
+        return q - 0.01 if q > -0.03 else np.nan
+
+    assert dv._root(g, -0.05, 0.05, 0.1, 1e-12) == pytest.approx(0.01, abs=1e-12)
+    with pytest.raises(ValueError, match="both"):
+        dv._root(lambda q: np.nan, -0.05, 0.05, 0.1, 1e-12)
