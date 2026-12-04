@@ -5,6 +5,7 @@ import numpy as np
 import pytest
 
 from vollab import american, bs, chains, surface
+from vollab import dividends as dv
 
 T0 = datetime(2026, 1, 5, 15, 0, tzinfo=timezone.utc)
 
@@ -169,3 +170,14 @@ def test_american_smile_needs_a_rate():
     c, _, _ = synthetic_chain(american=True)
     with pytest.raises(ValueError, match="rate"):
         surface.smile(c, c.expiries()[0], american=True)
+
+
+def test_dividend_aware_forward_beats_a_flat_yield():
+    S, r, q, T, sigma = 100.0, 0.045, 0.002, 0.6, 0.25
+    d = dv.Dividends.of([0.05, 0.3, 0.55], 1.5)
+    K = np.arange(80.0, 121.0, 2.5)
+    c = dv.price(S, K, T, r, sigma, d, q, "call", n=200)
+    p = dv.price(S, K, T, r, sigma, d, q, "put", n=200)
+    F = dv.forward(S, T, r, d, q)
+    assert surface.american_forward(S, K, c, p, T, r, divs=d) == pytest.approx(F, abs=1e-8)
+    assert abs(surface.american_forward(S, K, c, p, T, r) - F) > 0.1
