@@ -38,6 +38,29 @@ def box_rate(
     return Box(float(-np.log(DF) / T), float(a / DF), float(np.sqrt(cov[1, 1]) / (DF * T)), len(K))
 
 
+def box_rates(
+    chain: Chain, min_T: float = 14 / 365, root: str | None = "SPXW"
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    if root is not None:
+        chain = chain.select(chain.root == root)
+    rows = []
+    for e in chain.expiries():
+        c = chain.select(chain.expiry == e)
+        T = float(c.T[0])
+        if T < min_T:
+            continue
+        c = c.select((c.bid > 0) & (c.ask > c.bid))
+        calls, puts = c.select(c.is_call), c.select(~c.is_call)
+        K, ic, ip = np.intersect1d(calls.strike, puts.strike, return_indices=True)
+        if len(K) < 3:
+            continue
+        spread = calls.ask[ic] - calls.bid[ic] + puts.ask[ip] - puts.bid[ip]
+        box = box_rate(K, calls.mid[ic], puts.mid[ip], T, spread**-2.0)
+        rows.append((T, box.r, box.sd_r))
+    T, r, sd = np.array(rows, dtype=float).reshape(-1, 3).T
+    return T, r, sd
+
+
 def _ns_basis(T: np.ndarray, tau: float) -> np.ndarray:
     x = np.maximum(T, 1e-12) / tau
     f1 = -np.expm1(-x) / x

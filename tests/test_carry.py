@@ -1,3 +1,4 @@
+from datetime import datetime, timezone
 from pathlib import Path
 
 import numpy as np
@@ -49,6 +50,39 @@ def test_box_rate_error_bar_covers_the_truth():
 def test_box_rate_needs_three_strikes():
     with pytest.raises(ValueError):
         cy.box_rate([90.0, 110.0], [12.0, 2.0], [2.0, 12.0], 0.5)
+
+
+def box_chain():
+    now = datetime(2026, 11, 13, 20, 0, tzinfo=timezone.utc)
+    t0 = np.datetime64("2026-11-13T20:00:00")
+    rows = []
+    for days, r, root in (
+        (5, 0.04, "SPXW"),
+        (40, 0.043, "SPXW"),
+        (130, 0.048, "SPXW"),
+        (40, 0.1, "SPX"),
+    ):
+        expiry = t0 + np.timedelta64(days * 86400, "s")
+        T = (expiry - t0).astype(float) / chains.SECONDS_PER_YEAR
+        K = np.arange(6000.0, 7000.0, 50.0)
+        for is_call in (True, False):
+            mid = bs.price(6700.0, K, T, r, 0.18, 0.012, "call" if is_call else "put")
+            for k, m in zip(K, mid, strict=True):
+                rows.append((expiry, is_call, k, m, root))
+    expiry, is_call, K, mid, root = (np.array(c) for c in zip(*rows, strict=True))
+    zero = np.zeros(len(K))
+    return chains.Chain(
+        "SPX", 6700.0, now, expiry, is_call, K, mid - 0.05, mid + 0.05, zero, zero, zero, root
+    )
+
+
+def test_box_rates_read_each_weekly_expiry_past_two_weeks():
+    T, r, sd = cy.box_rates(box_chain())
+    assert T * 365 == pytest.approx([40.0, 130.0])
+    assert r == pytest.approx([0.043, 0.048], abs=1e-10)
+    assert np.all(sd < 1e-8)
+    _, r_all, _ = cy.box_rates(box_chain(), min_T=0.0, root=None)
+    assert len(r_all) == 3
 
 
 def test_nelson_siegel_limits_and_exact_refit():
