@@ -6,8 +6,8 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 from vollab import carry as cy
+from vollab import core, surface
 from vollab import dividends as dv
-from vollab import surface
 from vollab.chains import NEW_YORK, SECONDS_PER_YEAR, load_snapshot, session_close
 from vollab.history import Payouts, fetch_dividends, project_dividends
 from vollab.rates import bill_curve
@@ -16,6 +16,7 @@ NAMES = sys.argv[1:] or ["KO", "XOM", "JNJ", "PG", "CVX", "PM", "MRK", "ABBV"]
 KNOTS = (0.0, 0.25, 0.5)
 TURN = (date(2026, 12, 23), date(2026, 12, 31))
 N = 150
+BACKEND = "cpp" if core.available() else "numpy"
 SESSION = np.datetime64("2026-11-13")
 BLUE, ORANGE, GREEN, RED, GRID, INK = (
     "#2a78d6",
@@ -57,20 +58,7 @@ def bp(x):
 
 def box_curve(pattern):
     spx = snapshot(pattern)
-    spx = spx.select(spx.root == "SPXW")
-    boxes = []
-    for e in spx.expiries():
-        c = spx.select(spx.expiry == e)
-        T = float(c.T[0])
-        if T < 14 / 365:
-            continue
-        c = c.select((c.bid > 0) & (c.ask > c.bid))
-        calls, puts = c.select(c.is_call), c.select(~c.is_call)
-        K, ic, ip = np.intersect1d(calls.strike, puts.strike, return_indices=True)
-        spread = calls.ask[ic] - calls.bid[ic] + puts.ask[ip] - puts.bid[ip]
-        box = cy.box_rate(K, calls.mid[ic], puts.mid[ip], T, spread**-2.0)
-        boxes.append((T, box.r, box.sd_r))
-    T, r, sd = np.array(boxes).T
+    T, r, sd = cy.box_rates(spx)
     now = np.datetime64(spx.time.replace(tzinfo=None), "s")
     turn = [(session_close(d) - now).astype(float) / SECONDS_PER_YEAR for d in TURN]
     steps = cy.fit_forward_curve(T, r, sd, [0.0, *turn, 0.25, 0.5])
@@ -113,6 +101,7 @@ for name in NAMES:
         sd_S=0.002 * S,
         n=N,
         max_iter=10,
+        backend=BACKEND,
     )
     f = out.fit
     on_bills = cy.fit_forwards(
@@ -153,7 +142,16 @@ ahead, _ = schedule("SPY", now, 850)
 t_div = years(ahead.date, now)
 D0 = ahead.amount
 spy_fit = cy.fit_chain(
-    spy.spot, slices, spy_box, t_div, D0, 0.1 * D0, KNOTS, sd_S=0.01 * spy.spot, max_iter=10
+    spy.spot,
+    slices,
+    spy_box,
+    t_div,
+    D0,
+    0.1 * D0,
+    KNOTS,
+    sd_S=0.01 * spy.spot,
+    max_iter=10,
+    backend=BACKEND,
 )
 g = spy_fit.fit
 g_bills = cy.fit_forwards(
@@ -177,7 +175,7 @@ flat, discrete = [], []
 for s in slices:
     r = float(spy_box(s.T))
     F_old = surface.american_forward(g.S, s.K, s.call, s.put, s.T, r)
-    F_new = surface.american_forward(g.S, s.K, s.call, s.put, s.T, r, divs=divs)
+    F_new = surface.american_forward(g.S, s.K, s.call, s.put, s.T, r, divs=divs, backend=BACKEND)
     flat.append(r - np.log(F_old / g.S) / s.T)
     discrete.append(dv.implied_carry(F_new, g.S, s.T, r, divs))
     print(
