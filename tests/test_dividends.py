@@ -264,6 +264,28 @@ def test_weights_ignore_a_bad_quote(chain):
     assert abs(biased - 0.007) > 5e-4
 
 
+def test_european_equivalent_strips_the_lattice_premium():
+    S, T, r, q, sigma = 100.0, 0.5, 0.045, 0.004, 0.3
+    K = np.array([85.0, 95.0, 100.0, 105.0, 115.0])
+    d = dv.Dividends.of([0.1, 0.35], 1.2)
+    for kind in ("call", "put"):
+        amer = dv.price(S, K, T, r, sigma, d, q, kind, n=200)
+        euro = dv.european_equivalent(amer, S, K, T, r, d, q, kind, n=200)
+        assert euro == pytest.approx(dv.european(S, K, T, r, sigma, d, q, kind), abs=2e-3)
+        assert np.all(euro <= amer + 1e-12)
+
+
+def test_european_equivalent_is_nan_below_intrinsic():
+    d = dv.Dividends.of([0.2], 1.0)
+    out = dv.european_equivalent([1.0, 32.0], 100.0, [80.0, 70.0], 0.5, 0.04, d, kind="call")
+    assert np.isnan(out[0]) and np.isfinite(out[1])
+
+
+def test_implied_carry_inverts_the_forward():
+    F = dv.forward(100.0, 0.8, 0.04, QUARTERLY, 0.0123)
+    assert dv.implied_carry(F, 100.0, 0.8, 0.04, QUARTERLY) == pytest.approx(0.0123, abs=1e-12)
+
+
 def test_root_pulls_an_endpoint_in_from_where_no_vol_exists():
     def g(q):
         return q - 0.01 if q > -0.03 else np.nan

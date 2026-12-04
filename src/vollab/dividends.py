@@ -355,3 +355,29 @@ def implied_dividend(
         return _vol_gap(S, K, call, put, T, r, Dividends(d.t, scale * d.D), q, n, weights)
 
     return _root(g, 0.5, 1.5, 0.5, 1e-7)
+
+
+def european_equivalent(
+    quote: ArrayLike,
+    S: float,
+    K: ArrayLike,
+    T: float,
+    r: float,
+    divs: Dividends,
+    q: float = 0.0,
+    kind: Kind = "call",
+    n: int = 200,
+) -> np.ndarray:
+    quote, K = np.broadcast_arrays(np.asarray(quote, dtype=float), np.asarray(K, dtype=float))
+    sigma = implied_vol(quote, S, K, T, r, divs, q, kind, n)
+    ok = np.isfinite(sigma)
+    out = np.full(quote.shape, np.nan)
+    if ok.any():
+        amer = price(S, K[ok], T, r, sigma[ok], divs, q, kind, n)
+        euro = price(S, K[ok], T, r, sigma[ok], divs, q, kind, n, american=False)
+        out[ok] = quote[ok] - (amer - euro)
+    return out
+
+
+def implied_carry(F: float, S: float, T: float, r: float, divs: Dividends) -> float:
+    return brentq(lambda q: forward(S, T, r, divs, q) - F, -2.0, 2.0, xtol=1e-14)
