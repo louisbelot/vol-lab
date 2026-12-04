@@ -3015,3 +3015,73 @@ Notes:
 Next: the turn in the rate curve belongs in every SPY fit (the SVI and rough Bergomi
 surfaces still discount at bills), a speedup of the lattice inversion (it is the whole
 runtime), and the per-name schedules from declared dividends where they are announced.
+
+## 2026-12-04: The dividend lattice in C++, warm-started inversion, SPY at box rates
+
+Built:
+
+- `cpp/src/spline.cpp`: not-a-knot cubic spline with the same boundary rows as scipy's
+  `CubicSpline`, solved by one tridiagonal sweep.
+- `cpp/src/divlattice.cpp`: `DividendLattice`, a port of `dividends.price` (event-aligned
+  grid, exact-martingale trinomial step, spline at each ex-date, 161-point lognormal
+  expectation across the dividend, American, European and Bermudan). The spline is read at
+  increasing points per node, so the interval lookup walks forward instead of searching.
+  Strikes run on `parallel_for`; inputs are checked before the threads start so a bad vol
+  throws on the calling thread.
+- `vl_dividend_lattice` in the C ABI (ABI 10), `core.dividend_lattice`, and
+  `backend`/`threads` on `dividends.price`. `core` imports `Heston` only for typing now,
+  which broke an import cycle once `dividends` needed `core`.
+- `implied_vol(guess=...)`: one run at the guess, one 1.2 Newton steps past it with a
+  Black-Scholes vega on the escrowed spot, the full range only for strikes that fail to
+  bracket, then Illinois. `implied_borrow` and `implied_dividend` keep the last vols as the
+  next guess; `_root` caches g so brentq does not price the bracket ends again.
+- `implied_borrow(q0, width)`, `fit_chain(backend)`: passes after the first start within
+  50 bp of the previous borrow. `backend` also goes through `surface.smile`,
+  `american_forward` and `de_americanize`.
+- `carry.box_rates(chain)`, moved out of the carry example.
+- `examples/lattice_speed.py`, `examples/spy_discount.py`, `docs/spy_discount.png`.
+
+Checks:
+
+- C++ against numpy: 1.5e-15 relative at worst over calls and puts, American, European
+  and Bermudan, 19 strikes; the dividend-bigger-than-the-stock case agrees too.
+- GoogleTest: the spline reproduces a cubic on uneven knots to 1e-12 and its error falls
+  by 13 to 19 when the knots double; the lattice converges to Black-Scholes without
+  dividends (2e-4 at 1,600 steps), satisfies parity with dividends to 2e-3 at 800, gives
+  Cosma et al.'s 7.180 / 18.526 / 34.033 to 1.5e-3, the call without dividends is never
+  exercised (1e-10), Bermudan sits strictly between European and American.
+- Warm starts land on the cold answer to 1e-7 from guesses of 0.05, 0.3, 2.5 and 9.0; a
+  guess 0.2 vol points off halves the lattice runs. The borrow from a narrow start 230 bp
+  away matches the default to 1e-7. `fit_chain` on cpp matches numpy to 1e-9 in F and
+  takes the same passes.
+
+Results:
+
+- Borrow solve on a six-strike chain: 130 lattice runs and 1,710 ms before, 60 runs and
+  785 ms on numpy, about 100 ms on one C++ thread, 46 ms on sixteen.
+- `examples/carry_term.py`: 41 minutes before, 77 seconds now, every printed number the
+  same (KO 0.715 +- 0.032, MRK 1.049 +- 0.122, SPY spot 732.256 +- 0.014, SPY borrow +0.2 /
+  -43.1 / -7.0 bp).
+- SPY 17 Nov close, smiles three ways. Box rates instead of bills raise ATM vol by 0.001
+  vol points at 8 days, 0.06 at 300 and 0.16 at 794 (a higher rate undiscounts the same
+  premium into more forward value, about dr T of it). Discrete dividends instead of a
+  yield change nothing before the 18 Dec ex-date, take 0.41 off the 18 Dec ATM vol, 0.12 to
+  0.15 off 60 to 100 days, and agree within 0.08 past 120. Forwards move 0.9 to 1.6 on the
+  seven expiries that fall on an ex-date. SVI RMSE is the same for all three (0.544 to
+  0.559 median).
+
+Notes:
+
+- The lattice port was checked against numpy rather than against a second derivation,
+  which only works because the numpy lattice already had its own checks (Cosma, LSM
+  interval, Gauss-Hermite European). Agreement to 1e-15 needs the same spline, boundary
+  rows included; a natural spline would differ by its interpolation error.
+- Most of the speedup is the C++ (8x on one thread). The warm start and the cache are
+  about 1.4x each, and the threads 2 to 3x for six to eight strikes; pricing calls and puts in
+  one call, or expiries in parallel, would be the next factor.
+- The 161-point expectation is the inner loop now (three dividends cost five times the
+  plain tree). Dropping the points past 6 sd would change prices around 1e-9, so it stays.
+
+Next: carry the box curve and the fitted dividends into the SPY SVI, eSSVI and rough
+Bergomi fits themselves (this run only compared smiles), warm starts inside
+`american_forward`, and declared dividends as tight priors where they are announced.
