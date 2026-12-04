@@ -8,6 +8,7 @@ from numpy.typing import ArrayLike
 from scipy.optimize import least_squares
 
 from vollab import dividends as dv
+from vollab.chains import Chain
 
 Rate = Callable[[np.ndarray], np.ndarray]
 
@@ -178,3 +179,87 @@ def fit_forwards(
         chi2,
         len(T),
     )
+
+
+class Slice(NamedTuple):
+    T: float
+    K: np.ndarray
+    call: np.ndarray
+    put: np.ndarray
+    spread: np.ndarray
+
+
+def forward_sd(spread: ArrayLike, r: float, T: float) -> float:
+    w = np.asarray(spread, dtype=float) ** -2.0
+    return float(np.exp(r * T) / np.sqrt(12.0 * w.sum()))
+
+
+def implied_forward(
+    S: float, s: Slice, r: float, divs: dv.Dividends, n: int = 200
+) -> tuple[float, float]:
+    q = dv.implied_borrow(S, s.K, s.call, s.put, s.T, r, divs, n, s.spread**-2.0)
+    return dv.forward(S, s.T, r, divs, q), forward_sd(s.spread, r, s.T)
+
+
+class ChainFit(NamedTuple):
+    fit: CarryFit
+    T: np.ndarray
+    F: np.ndarray
+    sd: np.ndarray
+    iterations: int
+
+
+def fit_chain(
+    S: float,
+    slices: Sequence[Slice],
+    r: Rate,
+    t_div: ArrayLike,
+    D0: ArrayLike,
+    sd_D0: ArrayLike,
+    knots: Sequence[float] = (0.0,),
+    sd_b: float = 0.02,
+    sd_S: float | None = None,
+    n: int = 200,
+    tol: float = 1e-4,
+    max_iter: int = 6,
+) -> ChainFit:
+    t_div, D0, sd_D0 = _schedule(t_div, D0, sd_D0)
+    if max_iter < 1:
+        raise ValueError("max_iter must be at least 1")
+    T = np.array([s.T for s in slices])
+    D, spot = D0.copy(), S
+    for i in range(1, max_iter + 1):
+        divs = dv.Dividends.of(t_div, D)
+        F, sd = np.array([implied_forward(spot, s, float(r(s.T)), divs, n) for s in slices]).T
+        fit = fit_forwards(S, T, F, sd, r, t_div, D0, sd_D0, knots, sd_b, sd_S)
+        new = D0.copy()
+        new[t_div < T.max()] = fit.D
+        step = max(np.max(np.abs(new - D), initial=0.0), abs(fit.S - spot))
+        D, spot = new, fit.S
+        if step <= tol or i == max_iter:
+            return ChainFit(fit, T, F, sd, i)
+
+
+def chain_slices(
+    chain: Chain,
+    min_T: float = 7 / 365,
+    max_T: float = 1.5,
+    m: int = 8,
+    max_rel_spread: float = 0.3,
+) -> list[Slice]:
+    out = []
+    for e in chain.expiries():
+        c = chain.select(chain.expiry == e)
+        T = float(c.T[0])
+        if not min_T <= T <= max_T:
+            continue
+        c = c.select((c.bid > 0) & (c.ask > c.bid) & (c.ask - c.bid < max_rel_spread * c.mid))
+        calls, puts = c.select(c.is_call), c.select(~c.is_call)
+        K, ic, ip = np.intersect1d(calls.strike, puts.strike, return_indices=True)
+        if len(K) < m:
+            continue
+        call, put = calls.mid[ic], puts.mid[ip]
+        spread = calls.ask[ic] - calls.bid[ic] + puts.ask[ip] - puts.bid[ip]
+        i = dv.near_forward(call, put, m)
+        out.append(Slice(T, K[i], call[i], put[i], spread[i]))
+    return out

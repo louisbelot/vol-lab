@@ -1,7 +1,9 @@
+from pathlib import Path
+
 import numpy as np
 import pytest
 
-from vollab import bs
+from vollab import bs, chains
 from vollab import carry as cy
 from vollab import dividends as dv
 
@@ -120,6 +122,22 @@ def test_bad_knots_raise():
         cy.fit_forwards(100.0, [0.5], [101.0], [0.1], CURVE, [0.2], 0.5, 0.1, (0.1, 0.5))
 
 
+def test_chain_fit_reads_carry_off_american_quotes():
+    S, sigma, r, q = 100.0, 0.25, 0.045, 0.006
+    t_div, D = np.array([0.15, 0.4]), np.array([0.9, 1.1])
+    divs = dv.Dividends.of(t_div, D)
+    slices = []
+    for T in (0.1, 0.3, 0.55):
+        K = np.array([94.0, 98.0, 100.0, 102.0, 106.0])
+        call = dv.price(S, K, T, r, sigma, divs, q, "call", n=120)
+        put = dv.price(S, K, T, r, sigma, divs, q, "put", n=120)
+        slices.append(cy.Slice(T, K, call, put, np.full(5, 0.02)))
+    out = cy.fit_chain(S, slices, flat(r), t_div, [1.0, 1.0], 0.5, n=120, sd_b=0.05)
+    assert out.fit.D == pytest.approx(D, abs=1e-4)
+    assert out.fit.b == pytest.approx([q], abs=1e-5)
+    assert out.iterations <= 5
+
+
 def test_free_spot_absorbs_a_stale_quote():
     F = cy.forwards(100.0, EXPIRIES, CURVE, T_DIV, D_TRUE, KNOTS, B_TRUE)
     sd = np.full(8, 1e-5)
@@ -129,3 +147,14 @@ def test_free_spot_absorbs_a_stale_quote():
     assert free.b == pytest.approx(B_TRUE, abs=1e-5)
     assert fixed.S == 100.7 and fixed.sd_S == 0.0
     assert fixed.b[0] > B_TRUE[0] + 0.05
+
+
+def test_chain_slices_take_strikes_nearest_the_forward():
+    c = chains.load_snapshot(Path(__file__).parent / "data" / "spy_sample.json")
+    slices = cy.chain_slices(c, min_T=0.0, m=6)
+    assert len(slices) == len(c.expiries())
+    for s in slices:
+        assert len(s.K) == 6 and np.all(np.diff(s.K) > 0)
+        assert np.all(s.spread > 0)
+        assert np.max(np.abs(s.call - s.put)) < 0.05 * c.spot
+    assert cy.chain_slices(c, min_T=10.0) == []
