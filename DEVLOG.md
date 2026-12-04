@@ -2875,3 +2875,74 @@ Next: the mixtures need their SPX skew back. Spot correlation per component (eac
 with its own spot loading through rho12 < 1), a three-factor OU model with a fast skew factor
 plus the mixture, and the mixed fit with k1 and k2 held at a fast and slow pair to see how much
 of the skew comes back. Then a data source for new SPX and VIX closes.
+
+## 2026-12-04: A fast skew factor on the OU mixture, and an analytic VIX gradient
+
+Built:
+
+- `nfactor.OUBergomi`: N independent OU factors (rates k, spot correlations rho in the unit
+  ball) and a mixture of lognormal terms with weights w and loading rows B. Exact OU
+  simulation per factor, `terminal`, `smile`, `smooth_iv` and the first-order `atm_skew`.
+- `nfactor.FastMixture`: the OU mixture times E(nu0 X0), a third factor with k0 = 50. Loading
+  rows (nu0, nu, 0) and (nu0, eta rho, eta rhobar), weights (chi, 1 - chi).
+- VIX law in N factors: rotate to the mean loading (else the top eigenvector of
+  sum A b b^T), tensor Gauss-Hermite on the other N - 1 axes folded into the weights, and the
+  two-sided convex cut along the inner axis found by Newton from both ends.
+- Pathwise SPX gradient through each term's weight and loading row, plus one column per spot
+  correlation.
+- `vix_grad`: futures and VIX implied vols differentiated under the cut,
+  dC = E[1{VIX > K} dVIX^2 / (2 VIX)], with the rotation held fixed, and
+  d sigma = (dC - N(d1) dF) / vega. Covers the loading parameters and the curve pieces.
+- `joint.fit_fast`: rates held, spot correlations through (rho0, c1, c2) so box bounds stay in
+  the unit ball, SPX and VIX Jacobians both exact.
+- `examples/spx_vix_fast.py`: OU mixture with rates free, with rates held at 8 and 0.35, and
+  the fast mixture, on 6 and 13 Nov.
+
+Checks:
+
+- nu0 = 0 against `OUMixture`: variance on the same factor values to 1e-14 relative, VIX calls
+  to 1e-14, first-order skew to 1e-13, MC smiles within 4 standard errors. The fast factor alone
+  against the one-factor `TwoFactorBergomi`: VIX to 1e-13, skew to 1e-13.
+- E[v_t] = xi(t) on 100,000 paths, E[VIX^2] = window mean of the curve to 1e-13, VIX calls
+  against 400,000 exact factor draws within 4 standard errors, 24-node outer grid against
+  48 x 48 with 96 inner nodes to 1e-12, calls under the floor equal F - K.
+- First-order skew against MC with small vols of vol within 5% (zero-parameter run on the same
+  seed subtracted), and the T -> 0 limit sum l_i rho_i / 4.
+- Pathwise SPX gradient against central differences on common random numbers: every
+  parameter to 1e-9, curve to 1e-7. VIX gradient: futures to 1e-11, vols to 3e-9, curve
+  pieces included, and the edge chi = 0 against a one-sided difference.
+- Synthetic fits recover nu, eta, nu0 and all three spot correlations to 1e-3 (cost below
+  1e-10) and the curve with every loading fixed.
+
+Speed (synthetic fit from the tests, nothing else running except one other session's example):
+
+- VIX law, 3 factors, 12 strikes: 0.50 s with 64-step bisection, 0.30 s with Newton.
+- One VIX gradient pass, 8 strikes: 0.53 s, against 3.3 s for the nine bumped laws.
+- Fit with rho and chi fixed: 20.7 s with bumps, 6.7 s analytic, 6 evaluations each. Every
+  parameter and the curve free: 99.7 s against 15.8 s, 13 evaluations each, same cost.
+
+Results (four SPX and three VIX expiries, rho3 >= 0.1):
+
+- 6 Nov: SPX RMSE 2.92 rates free (yesterday's number reproduced), 2.41 held, 1.54 fast. VIX
+  7.0 / 5.5 / 3.9, 14.4 / 4.0 / 2.0, 13.5 / 3.3 / 2.1. ATM skew at 7 / 31 days 0.88 / 0.49,
+  1.10 / 0.54, 1.94 / 0.95 against the market's 1.59 / 1.14. Fast fit: nu0 10.2, rho0 -0.70.
+- 13 Nov: SPX 2.88, 3.10, 2.91; VIX 21.3 / 4.7 / 7.4, 28.3 / 5.2 / 7.3, 26.7 / 4.5 / 6.3; skew at a
+  week 0.54, 0.59, 0.83 against 1.53. Fast fit: nu0 5.9, rho0 -0.32, and the same point when
+  started from the 6 Nov parameters.
+
+Notes:
+
+- On 6 Nov the fast factor gives the best SPX fit of any model here that also gets the 40 and
+  70 day VIX smiles within a few points. The 5-day VIX smile still misses by 13.5 points.
+- On 13 Nov the 5-day VIX expiry (21 to 28 points off under every classical fit) fights the
+  fast factor, and the fit settles for a weak one. nu sits on its bound of 10 and rho on -1 in
+  the fast fits, so the loading parameterization is too tight.
+- Folding the outer nodes into the weights makes the inner problem one-dimensional per node,
+  so the cut, the price and the gradient share one loop over strikes.
+- Cboe's delayed-quotes endpoint still answers 403 with a Cloudflare page. No free, keyless
+  source of SPX and VIX option closes turned up (DataShop and the EOD vendors are paid), so the
+  fits stay on the two cached sessions.
+
+Next: profile k0 over a grid (20 to 250) and free it, widen the loading bounds, put the same
+fast factor on the two-factor rough model as a control, and port the two-factor models onto
+`nfactor` so every Markov model shares one simulator and one VIX law.
