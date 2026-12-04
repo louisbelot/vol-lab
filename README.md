@@ -487,7 +487,9 @@ draws `docs/spx_vix_joint.png` in about 4.5 minutes with the C++ core.
 SPX and VIX on every close where both chains are cached and draws `docs/spx_vix_rough2.png`
 in about 35 minutes. `python examples/spx_vix_markov.py` puts classical one- and two-factor
 Bergomi, the two mixtures and the two-factor rough model on the same closes and draws
-`docs/spx_vix_markov.png` in about 90 minutes. `python examples/spy_rbergomi_vix.py` adds the VIX smiles to the SPY
+`docs/spx_vix_markov.png` in about 90 minutes. `python examples/spx_vix_fast.py` adds a
+fast skew factor to the OU mixture and draws `docs/spx_vix_fast.png` in about 40 minutes.
+`python examples/spy_rbergomi_vix.py` adds the VIX smiles to the SPY
 curve fit on 6 November and draws `docs/spy_rbergomi_vix.png` in about 2 minutes. The SPY
 ones take 50 to 80 seconds each, most of it de-Americanizing 5,000 strikes three times
 (bid, mid, ask).
@@ -3220,6 +3222,87 @@ runs both mean reversions to their lower bounds (k1 = 1, k2 = 0.01) and rho12 to
 turned itself into a single slow factor with loadings of both signs. On these two days, then,
 the classical mixtures match the rough one on VIX past the first expiry but not on SPX, which is
 the opposite of what one exponential does.
+
+### A fast skew factor on the OU mixture
+
+The mixtures above fix the VIX smile and lose the SPX skew. A Markov model can only produce
+short-dated skew through a factor that moves fast: under first order in the vols of vol the
+ATM skew is sum_i l_i rho_i (T / k_i + (e^{-k_i T} - 1) / k_i^2) / (2 T^2), which tends to
+sum_i l_i rho_i / 4 as T goes to 0 and falls like 1 / (k_i T) past 1 / k_i. A factor with
+k0 = 50 (a half-life of five days) can carry a steep skew for the first few weeks and, since
+VIX averages variance over 30 days, it reaches the VIX only through e^{-k0 (u - T)}, which
+has a window mean of about 0.24.
+
+`nfactor.OUBergomi` is the general form: N independent OU factors with rates k_i, spot
+correlations rho_i, and a mixture of M lognormal terms,
+
+    xi_t(t) sum_j w_j exp(B_j . X_t - 0.5 sum_i B_ji^2 (1 - e^{-2 k_i t}) / (2 k_i)).
+
+`nfactor.FastMixture` is the OU mixture from the previous section times E(nu0 X0): weights
+(chi, 1 - chi) and loading rows (nu0, nu, 0) and (nu0, eta rho, eta rhobar). With nu0 = 0 it
+is `OUMixture` again, and the tests hold it to that: the variance on the same factor values
+to 1e-14 relative, VIX calls to 1e-14, the first-order skew to 1e-13, and MC smiles within
+noise. With only the fast factor live it is the one-factor `TwoFactorBergomi`.
+
+The VIX law generalizes the two-sided cut. VIX^2 is sum_c A_c e^{b_c . Z} with Z standard
+normal in N dimensions. Rotate so one axis d is the mean loading (or the top eigenvector of
+sum A b b^T when the loadings disagree in sign), put a tensor Gauss-Hermite grid on the other
+N - 1 axes (24^2 = 576 nodes for three factors), and fold each outer node into the weights,
+A_c e^{b_c . Q z}. Along d the square of VIX is convex, so {VIX > K} is the line minus one
+interval, and Newton from either end converges monotonically to its edges (the bisection the
+two-factor code uses took 64 steps for the same thing; Newton cut the call from 0.50 to 0.30 s
+for 12 strikes). Against 400,000 exact factor draws the calls sit inside 4 standard errors,
+E[VIX^2] matches the window mean of the curve to 1e-13, and 48 x 48 outer and 96 inner nodes
+move nothing past 1e-12.
+
+Both sides of the fit have exact gradients. SPX is pathwise, as for the other Markov models,
+with the derivative of each term through its weight and loading row; every column matches
+central differences on common random numbers to 1e-9. On the VIX side the call is
+E[(VIX - K)^+], and the derivative is E[1{VIX > K} dVIX^2 / (2 VIX)] because the integrand
+vanishes on the cut. That is the same quadrature over the same exercise region, with
+dVIX^2 = sum_c e^{b_c . Z}(dA_c + A_c db_c . Z). The rotation is held fixed (any fixed basis
+gives the same expectation), so nothing has to be differentiated through the axis. Implied
+vols follow from d sigma = (dC - N(d1) dF) / vega, which holds for calls and puts alike.
+Against central differences: futures to 1e-11, implied vols to 3e-9, curve pieces included.
+One gradient pass costs 0.53 s for eight strikes and replaces nine bumped laws (3.3 s). On the
+synthetic fit in the tests that took a full fit from 20.7 to 6.7 s, and with every parameter
+and the curve free from 99.7 to 15.8 s, with the same 6 and 13 evaluations.
+
+`joint.fit_fast` holds the three rates and fits nu, eta, rho, chi, nu0, rho0 and the other
+two spot correlations through (c1, c2) in [-1, 1]: rho1 = c1 r1, rho2 = c2 r1 sqrt(1 - c1^2)
+with r1 = sqrt(1 - rho3_min^2 - rho0^2), so the box bounds of the optimizer can never leave
+the unit ball.
+
+`examples/spx_vix_fast.py` fits three models on the cached 6 and 13 Nov closes with the
+settings of the previous section (four SPX expiries, three VIX expiries, rho3 >= 0.1): the
+OU mixture with its rates free (yesterday's fit, reproduced to the digit), the same with the
+rates held at k1 = 8 and k2 = 0.35, and the fast mixture with k0 = 50, k1 = 8, k2 = 0.35.
+
+| | rates free, 6 Nov | held, 6 Nov | fast, 6 Nov | rates free, 13 Nov | held, 13 Nov | fast, 13 Nov |
+|---|---|---|---|---|---|---|
+| SPX vol RMSE | 2.92 | 2.41 | 1.54 | 2.88 | 3.10 | 2.91 |
+| VIX smile RMSE | 7.0 / 5.5 / 3.9 | 14.4 / 4.0 / 2.0 | 13.5 / 3.3 / 2.1 | 21.3 / 4.7 / 7.4 | 28.3 / 5.2 / 7.3 | 26.7 / 4.5 / 6.3 |
+| nu0, rho0 | | | 10.2, -0.70 | | | 5.9, -0.32 |
+| ATM skew, 7 / 31 / 112 days | 0.88 / 0.49 / 0.21 | 1.10 / 0.54 / 0.24 | 1.94 / 0.95 / 0.36 | 0.54 / 0.21 / 0.01 | 0.59 / 0.15 / 0.01 | 0.83 / 0.26 / 0.01 |
+| fit time | 343 s | 147 s | 474 s | 162 s | 99 s | 214 s |
+
+The market's skew was 1.59 / 1.14 / 0.63 on 6 Nov and 1.53 / 0.99 / 0.55 on 13 Nov.
+
+On 6 Nov the fast factor does what it was put there for. SPX RMSE halves to 1.54, against 2.40 for the
+mixed Bergomi model and 2.82 for the two-factor rough model on the same quotes, the 40
+and 70 day VIX smiles come within 2 to 3 vol points, and the skew goes from half the market's
+to 22% too steep at a week and 17% too flat at a month. The first VIX expiry (five days) is
+still 13.5 points off, against 2.2 for the rough model.
+
+On 13 Nov it barely moves. The fit puts rho0 at -0.32 and stops at the same point when
+started from the 6 Nov parameters, so it is the objective and not the optimizer: a steep
+fast factor raises the 5-day VIX smile's error faster than it lowers SPX's, and that expiry
+already misses by 21 to 28 points under every classical fit. The SPX smiles on 13 Nov are
+nearly straight lines in log strike out to the call side, and every one of these models
+curves up there (picture below). Several fits hit a bound: nu = 10 in all six, rho = -1 in
+the fast fits, so the loadings want more room than the parameterization gives.
+
+![fast skew factor fitted to SPX and VIX](docs/spx_vix_fast.png)
 
 ### Realized volatility from daily bars
 
