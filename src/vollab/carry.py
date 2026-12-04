@@ -1,9 +1,15 @@
 from __future__ import annotations
 
+from collections.abc import Callable, Sequence
 from typing import NamedTuple
 
 import numpy as np
 from numpy.typing import ArrayLike
+from scipy.optimize import least_squares
+
+from vollab import dividends as dv
+
+Rate = Callable[[np.ndarray], np.ndarray]
 
 
 class Box(NamedTuple):
@@ -54,3 +60,121 @@ def fit_nelson_siegel(T: ArrayLike, r: ArrayLike, sd: ArrayLike, tau: float = 1.
     X = _ns_basis(T, tau) / sd[:, None]
     beta, *_ = np.linalg.lstsq(X, r / sd, rcond=None)
     return NelsonSiegel(beta, tau, np.linalg.inv(X.T @ X))
+
+
+def exposure(t: ArrayLike, knots: ArrayLike) -> np.ndarray:
+    t, knots = np.atleast_1d(np.asarray(t, dtype=float)), np.asarray(knots, dtype=float)
+    hi = np.r_[knots[1:], np.inf]
+    return np.clip(t[:, None] - knots, 0.0, hi - knots)
+
+
+def _growth(T, r, t_div, knots, b):
+    C_T = r(T) * T - exposure(T, knots) @ b
+    C_j = r(t_div) * t_div - exposure(t_div, knots) @ b
+    live = t_div[None, :] < T[:, None]
+    return C_T, np.where(live, np.exp(C_T[:, None] - C_j[None, :]), 0.0)
+
+
+def forwards(
+    S: float, T: ArrayLike, r: Rate, t_div: ArrayLike, D: ArrayLike, knots: ArrayLike, b: ArrayLike
+) -> np.ndarray:
+    T, t_div = np.atleast_1d(np.asarray(T, dtype=float)), np.asarray(t_div, dtype=float)
+    C_T, G = _growth(T, r, t_div, knots, np.asarray(b, dtype=float))
+    return S * np.exp(C_T) - G @ np.asarray(D, dtype=float)
+
+
+def forward_jacobian(
+    S: float, T: ArrayLike, r: Rate, t_div: ArrayLike, D: ArrayLike, knots: ArrayLike, b: ArrayLike
+) -> np.ndarray:
+    T, t_div = np.atleast_1d(np.asarray(T, dtype=float)), np.asarray(t_div, dtype=float)
+    D = np.asarray(D, dtype=float)
+    C_T, G = _growth(T, r, t_div, knots, np.asarray(b, dtype=float))
+    L_T, L_j = exposure(T, knots), exposure(t_div, knots)
+    GD = G * D
+    d_b = -(S * np.exp(C_T) - GD.sum(axis=1))[:, None] * L_T - GD @ L_j
+    return np.c_[-G, d_b]
+
+
+def _schedule(t_div, D0, sd_D0):
+    return np.broadcast_arrays(*(np.asarray(a, dtype=float) for a in (t_div, D0, sd_D0)))
+
+
+class CarryFit(NamedTuple):
+    t_div: np.ndarray
+    D: np.ndarray
+    sd_D: np.ndarray
+    knots: np.ndarray
+    b: np.ndarray
+    sd_b: np.ndarray
+    S: float
+    sd_S: float
+    cov: np.ndarray
+    chi2: float
+    n: int
+
+    def borrow(self, T: ArrayLike) -> np.ndarray:
+        T = np.atleast_1d(np.asarray(T, dtype=float))
+        return exposure(T, self.knots) @ self.b / T
+
+    def dividends(self) -> dv.Dividends:
+        return dv.Dividends.of(self.t_div, self.D)
+
+
+def fit_forwards(
+    S: float,
+    T: ArrayLike,
+    F: ArrayLike,
+    sd: ArrayLike,
+    r: Rate,
+    t_div: ArrayLike,
+    D0: ArrayLike,
+    sd_D0: ArrayLike,
+    knots: Sequence[float] = (0.0,),
+    sd_b: float = 0.02,
+    sd_S: float | None = None,
+) -> CarryFit:
+    T, F, sd = (np.asarray(a, dtype=float) for a in (T, F, sd))
+    t_div, D0, sd_D0 = _schedule(t_div, D0, sd_D0)
+    knots = np.asarray(knots, dtype=float)
+    if knots[0] != 0.0 or np.any(np.diff(knots) <= 0.0):
+        raise ValueError("borrow knots must start at 0 and increase")
+    keep = t_div < T.max()
+    t_div, D0, sd_D0 = t_div[keep], D0[keep], sd_D0[keep]
+    J, nb = len(t_div), len(knots)
+    free = sd_S is not None
+    prior = np.r_[1.0 / sd_D0, np.full(nb, 1.0 / sd_b), [1.0 / sd_S] if free else []]
+
+    def unpack(x):
+        return x[:J], x[J : J + nb], x[-1] if free else S
+
+    def resid(x):
+        D, b, s = unpack(x)
+        model = (forwards(s, T, r, t_div, D, knots, b) - F) / sd
+        return np.r_[model, np.r_[D - D0, b, [s - S] if free else []] * prior]
+
+    def jac(x):
+        D, b, s = unpack(x)
+        top = forward_jacobian(s, T, r, t_div, D, knots, b)
+        if free:
+            top = np.c_[top, forwards(1.0, T, r, t_div, np.zeros(J), knots, b)]
+        return np.r_[top / sd[:, None], np.diag(prior)]
+
+    x0 = np.r_[D0, np.zeros(nb), [S] if free else []]
+    sol = least_squares(resid, x0, jac=jac, method="lm", xtol=1e-14)
+    cov = np.linalg.inv(sol.jac.T @ sol.jac)
+    se = np.sqrt(np.diag(cov))
+    D, b, s = unpack(sol.x)
+    chi2 = float(np.sum(sol.fun[: len(T)] ** 2))
+    return CarryFit(
+        t_div,
+        D,
+        se[:J],
+        knots,
+        b,
+        se[J : J + nb],
+        float(s),
+        se[-1] if free else 0.0,
+        cov,
+        chi2,
+        len(T),
+    )
