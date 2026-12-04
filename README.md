@@ -478,10 +478,14 @@ about 8 minutes in all.
 `python examples/implied_dividends.py` (about 2.5 minutes) fetches XOM and KO chains,
 their dividend history and the bill curve, prints the per-expiry carry table and draws
 `docs/dividends.png`; other tickers go on the command line.
-`python examples/carry_term.py` (about 40 minutes, nearly all of it lattice inversions)
+`python examples/carry_term.py` (77 seconds with the C++ core, 41 minutes without it)
 works from the cached 13 and 17 Nov snapshots: SPX box rates, joint carry fits on eight
 dividend payers and SPY, and `docs/carry.png`. It fetches dividend histories from Yahoo
 for names not already under `data/yahoo`.
+`python examples/lattice_speed.py` times the dividend lattice and the borrow inversion on
+both backends. `python examples/spy_discount.py` (about 2.5 minutes with the C++ core, the
+cached 18 Nov SPX and SPY snapshots) prints the table in "Discounting SPY at box rates" and
+draws `docs/spy_discount.png`.
 `python examples/aad_greeks.py` needs the C++ core, prints the Greek tables below and
 draws `docs/aad_greeks.png` in a few minutes.
 `python examples/vix_term.py` needs cached `_SPX` and `_VIX` snapshots
@@ -1621,8 +1625,9 @@ average's first two moments. E[A^2] for the continuous average is
 32-point Gauss-Legendre, so r = q needs no special case. It overprices every case, by
 0.1% at 10% vol and 2.6% at 50% vol over two years.
 
-**C++ core.** `cpp/` has six kernels behind a C ABI (`vl_heston_qe`,
-`vl_gbm_averages`, `vl_barrier_paths`, `vl_rbergomi`, `vl_mixed_otm`, `vl_pde_price`),
+**C++ core.** `cpp/` has seven kernels behind a C ABI (`vl_heston_qe`,
+`vl_gbm_averages`, `vl_barrier_paths`, `vl_rbergomi`, `vl_mixed_otm`, `vl_pde_price`,
+`vl_dividend_lattice`),
 compiled into one shared library and loaded with ctypes. The Windows Python is built
 with MSVC and the C++ with MinGW, and a plain C interface over numpy buffers is the one thing both sides
 agree on without a binding generator. The MinGW build links its runtime statically, so
@@ -3797,7 +3802,7 @@ its date, is within 1.3 cents everywhere.
 options, but listed single-stock options are American, and the forward depends on two
 unknowns that parity alone cannot separate: dividends and the stock borrow rate.
 `implied_vol` inverts the lattice for each strike (Illinois regula falsi on all strikes at
-once), and `implied_borrow` finds the continuous borrow b that makes the call and put vols
+once, or from a guess when one is given), and `implied_borrow` finds the continuous borrow b that makes the call and put vols
 agree on the strikes nearest the forward, given a dividend schedule. `implied_dividend`
 does the same for a common scale on every dividend before expiry, with b fixed. On a
 synthetic chain priced at 1,600 steps and inverted at 200, both come back within 2e-5 of
@@ -3888,6 +3893,74 @@ in at 0.715 +- 0.032 against the 0.53 actually paid on 1 December, with a front 
 1.05 +- 0.12 against 0.85. XOM's implied spot is 169.33 against a quote of 170.36 with a
 front borrow of +136 bp; both look like a stale stock quote rather than carry, but one
 snapshot cannot say which. Each name takes four to ten passes to settle to 1e-4.
+
+### A faster dividend lattice
+
+The carry fit spent nearly all of its 41 minutes inverting the lattice: `implied_borrow`
+is a root in b, each step of it inverts a call and a put vol per strike, and each of those
+is about ten lattice runs. Two changes, one in the algorithm and one in the code, bring the
+example down to 77 seconds with the same printed numbers to the last digit (KO's 30 Nov
+dividend 0.715 +- 0.032, SPY's implied spot 732.256 +- 0.014).
+
+Fewer lattice runs. Inside the borrow root the vols barely move from one b to the next, so
+`implied_vol` takes the previous answer as a guess: one lattice run there, one more a
+Newton step past the root (1.2 times the step a Black-Scholes vega on the escrowed spot
+asks for, so the pair brackets the root unless that vega is more than 20% off), and the
+usual Illinois iteration inside the bracket. A strike the step fails to bracket falls back
+to the full range. The outer root also used to price both ends of its bracket twice,
+because brentq evaluates the endpoints again; a cache on b fixes that. On a six-strike
+synthetic chain the borrow solve went from 130 lattice runs to 60, and `fit_chain` starts
+every pass after the first within 50 bp of the last pass's borrow.
+
+Cheaper lattice runs. `vl_dividend_lattice` is a port of `dividends.price` to C++: the same
+event-aligned grid, branch probabilities, not-a-knot cubic spline at each ex-date (a
+tridiagonal solve, written to match scipy's `CubicSpline` boundary rows) and 161-point
+expectation across the dividend. In that expectation the spline is evaluated at
+increasing points for each node, so the interval search is a pointer that only moves
+forward. Strikes run in parallel. It agrees with the numpy lattice to 1.5e-15 relative on
+calls, puts, Americans, Europeans and Bermudans, and passes the same checks in GoogleTest
+(Black-Scholes without dividends, parity with them, the Cosma et al. benchmark, Bermudan
+between European and American).
+
+`examples/lattice_speed.py` on this machine, while another job was using several cores:
+
+```
+8 strikes, 3 cash dividends, n = 200 steps
+backend   lattice, 1 thr     lattice, all     implied borrow
+numpy           29.02 ms         29.73 ms          1553.7 ms
+cpp              4.26 ms          1.39 ms            87.9 ms
+```
+
+On an idle machine an earlier run of the same comparison with six strikes gave 13.2 ms
+against 1.54 ms on one thread and 0.52 ms on sixteen, and the borrow solve 1,710 ms before
+both changes against 46 ms after.
+
+### Discounting SPY at box rates
+
+![spy discount](docs/spy_discount.png)
+
+The SPY surfaces in this repo are de-Americanized with Treasury bills and a continuous
+dividend yield. The box rates read off SPXW parity sit 40 to 65 bp above bills, and SPY
+pays quarterly cash dividends, so `examples/spy_discount.py` asks how much each of those
+two shortcuts moves the vols. It takes the 17 Nov close (18 Nov 01:04 UTC snapshot), fits
+the carry with `fit_chain` on the box curve to get the spot (732.256) and a dividend
+schedule, and builds every smile three ways: bills with a yield, box rates with a yield,
+box rates with the discrete dividends.
+
+The rate matters at the long end. ATM vol goes up by 0.001 vol points at 8 days, 0.02 at 100
+days, 0.06 at 300 days and 0.16 at 794 days; with the dividends switched on as well, the
+1-sd put wing ends up 0.13 higher at 395 days and 0.31 at 794. The quoted premium is the
+discounted payoff, so a rate higher by dr asks for about dr T more undiscounted value,
+around 1% of the price at two years, and the vol scales with it.
+
+Dividends matter at the short end. Up to 24 days, before the 18 Dec ex-date, nothing moves.
+The 18 Dec expiry, which is the ex-date, loses 0.41 vol points ATM and 0.33 on the put wing,
+the next two 0.23 and 0.15, and from 60 to 100 days the ATM vol is 0.12 to 0.15 lower. Past
+120 days the two treatments agree to within 0.08. The forward moves where the yield was
+worst: 0.9 to 1.6 dollars (12 to 22 bp) on the seven expiries that share a day with an
+ex-date, where a yield spreads a dividend the call holder collects by exercising the evening
+before. SVI fits the three versions equally well (median RMSE 0.556, 0.559 and 0.544 vol
+points), so the fit itself cannot say which treatment is right; the carry fit can.
 
 ### Stochastic rates: Heston-Hull-White
 
