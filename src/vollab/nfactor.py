@@ -9,6 +9,7 @@ from numpy.typing import ArrayLike
 from scipy.special import roots_hermitenorm
 
 from vollab import rbergomi as rb
+from vollab import rbergomi2 as r2f
 from vollab.bergomi2f import EDGE, _ou, _ou_cov, _ramp, _root
 from vollab.iv import implied_vol
 from vollab.mc import Seed
@@ -119,6 +120,18 @@ class FastMixture:
     def spot_corr(self) -> float:
         return self.ou.spot_corr
 
+    def loading_jac(self) -> tuple[np.ndarray, np.ndarray]:
+        rbar = self.rhobar
+        drb = -self.rho / rbar if rbar > 0.0 else 0.0
+        dw = np.zeros((2, 5))
+        dw[:, 3] = [1.0, -1.0]
+        dB = np.zeros((2, 3, 5))
+        dB[0, 1, 0] = 1.0
+        dB[1, 1:, 1] = self.rho, rbar
+        dB[1, 1:, 2] = self.eta, self.eta * drb
+        dB[:, 0, 4] = 1.0
+        return dw, dB
+
 
 Model = OUBergomi | FastMixture
 
@@ -189,6 +202,77 @@ def smooth_iv(
     p = terminal(m, T, n_steps, n_paths, antithetic=True, seed=seed)
     price = rb.conditional_otm(p, m.spot_corr, np.log(K))
     return rb.to_smile(K, T, price, np.zeros_like(price)).iv
+
+
+def _grad_batch(m: FastMixture, k: np.ndarray, T: float, n: int, n_paths: int, rng):
+    ou = m.ou
+    dt = T / n
+    dW, X = _draws(ou, T, n, n_paths, rng)
+    rng.standard_normal(dW.shape[1:])
+    X = X[:, :, :-1]
+    t = np.arange(n) * dt
+    xi = ou.forward_variance(t)
+    v = ou.factor_var(t)
+    dw, dB = m.loading_jac()
+    dM = np.tensordot(ou.rho, dW, axes=1)
+    r2 = ou.spot_corr**2
+    P = dw.shape[1]
+    price = np.zeros(len(k))
+    dP = np.zeros((len(k), P + len(ou.k)))
+    dX = np.zeros((len(k), n))
+    for sign in (1.0, -1.0):
+        sX = sign * X
+        E = ou.terms(t, sX)
+        a = xi * ou.w[:, None, None] * E
+        V = a.sum(axis=0)
+        dV = []
+        for p in range(P):
+            drift = np.tensordot(dB[:, :, p], sX, axes=(1, 0))
+            comp = v @ (ou.B * dB[:, :, p]).T
+            dV.append((xi * dw[:, p, None, None] * E + a * (drift - comp.T[:, None])).sum(axis=0))
+        sv = np.sqrt(V)
+        q = sign * dM / (2.0 * sv)
+        qv = V.sum(axis=1) * dt
+        x = sign * (sv * dM).sum(axis=1) - 0.5 * r2 * qv
+        w = (1.0 - r2) * qv
+        A = np.column_stack([(d * q).sum(axis=1) for d in dV])
+        Bq = np.column_stack([d.sum(axis=1) * dt for d in dV])
+        spot = np.column_stack([sign * (sv * d).sum(axis=1) for d in dW]) - qv[:, None] * ou.rho
+        dx = np.column_stack([A - 0.5 * r2 * Bq, spot])
+        dwv = np.column_stack([(1.0 - r2) * Bq, -2.0 * qv[:, None] * ou.rho])
+        Xx = V * q - 0.5 * r2 * V * dt
+        Xw = (1.0 - r2) * V * dt
+        for j, kj in enumerate(k):
+            pr, Dx, Dw = r2f.black_otm_sens(x, kj, w)
+            price[j] += pr.sum()
+            dP[j] += Dx @ dx + Dw @ dwv
+            dX[j] += Dx @ Xx + Dw @ Xw
+    return price, dP, dX
+
+
+def smooth_grad(
+    m: FastMixture,
+    K: ArrayLike,
+    T: float,
+    n_steps: int,
+    n_paths: int,
+    seed: Seed = None,
+    batch: int = 20_000,
+) -> r2f.SmileGrad:
+    K = np.atleast_1d(np.asarray(K, dtype=float))
+    k = np.log(K)
+    rng = np.random.default_rng(seed)
+    n = n_paths // 2
+    price = np.zeros(len(k))
+    dP = np.zeros((len(k), len(m.params)))
+    dX = np.zeros((len(k), n_steps))
+    for start in range(0, n, batch):
+        p, a, b = _grad_batch(m, k, T, n_steps, min(batch, n - start), rng)
+        price, dP, dX = price + p, dP + a, dX + b
+    price, dP, dX = price / (2 * n), dP / (2 * n), dX / (2 * n)
+    iv = rb.to_smile(K, T, price, np.zeros_like(price)).iv
+    vega = rb.vega(K, T, iv)[:, None]
+    return r2f.SmileGrad(iv, dP / vega, dX / vega)
 
 
 def atm_skew(m: Model, T: ArrayLike) -> np.ndarray:

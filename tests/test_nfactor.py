@@ -128,3 +128,31 @@ def test_atm_skew_is_first_order_in_the_vols_of_vol():
 def test_short_skew_limit():
     lr = M.ou.first_order() @ M.ou.rho
     assert nf.atm_skew(M, 1e-6) == pytest.approx(lr / 4, rel=1e-4)
+
+
+def test_smooth_grad_matches_iv():
+    g = nf.smooth_grad(M, STRIKES, 0.06, **GRAD)
+    assert g.iv == pytest.approx(nf.smooth_iv(M, STRIKES, 0.06, **GRAD), abs=1e-14)
+
+
+@pytest.mark.parametrize("name", M.params)
+def test_pathwise_gradient_matches_differences(name):
+    g = nf.smooth_grad(M, STRIKES, 0.06, **GRAD)
+    h = 1e-6
+    up = nf.smooth_iv(replace(M, **{name: getattr(M, name) + h}), STRIKES, 0.06, **GRAD)
+    dn = nf.smooth_iv(replace(M, **{name: getattr(M, name) - h}), STRIKES, 0.06, **GRAD)
+    j = M.params.index(name)
+    assert g.dparams[:, j] == pytest.approx((up - dn) / (2 * h), abs=1e-7)
+
+
+def test_curve_gradient_matches_differences():
+    T, n = 0.06, GRAD["n_steps"]
+    g = nf.smooth_grad(M, STRIKES, T, **GRAD)
+    t = np.arange(n) * (T / n)
+    first = t < CURVE.T[0]
+    h = 1e-6
+
+    def iv(f):
+        return nf.smooth_iv(replace(M, xi=CURVE.scaled([np.exp(f)])), STRIKES, T, **GRAD)
+
+    assert g.dlogxi[:, first].sum(axis=1) == pytest.approx((iv(h) - iv(-h)) / (2 * h), abs=1e-7)
