@@ -472,7 +472,6 @@ def fit_fast(
     n_paths: int = 20_000,
     seed: int = 0,
     rho3_min: float = 0.0,
-    h: float = 1e-6,
 ) -> FastFit:
     unknown = set(fixed) - set(FAST)
     if unknown:
@@ -487,8 +486,6 @@ def fit_fast(
     edge = 0.999 * np.sqrt(1.0 - rho3_min**2)
     lo = np.r_[[max(LO_F[n], -edge) if n == "rho0" else LO_F[n] for n in free], [-CURVE] * n_free]
     hi = np.r_[[min(HI_F[n], edge) if n == "rho0" else HI_F[n] for n in free], [CURVE] * n_free]
-    loads = [j for j, n in enumerate(free) if n in nf.FAST_PARAMS]
-    bumped_cols = loads + list(range(n_par, n_par + n_free))
 
     def params(x):
         return p0 | {n: float(v) for n, v in zip(free, x[:n_par], strict=True)}
@@ -510,8 +507,6 @@ def fit_fast(
         m = model(x)
         C = chain(params(x))
         knots = m.xi.T
-        step = np.where(x + h > hi, -h, h)
-        bumped = {j: model(x + step[j] * np.eye(len(x))[j]) for j in bumped_cols}
         out, rows = [], []
         for i, (K, T, iv, sc) in enumerate(data):
             g = nf.smooth_grad(m, K, T, n_steps, n_paths, seed=seed + i)
@@ -521,13 +516,20 @@ def fit_fast(
             J = np.column_stack([g.dparams @ C, g.dlogxi @ (piece[:, None] == np.arange(n_free))])
             out.append(sc * (np.where(ok, g.iv, 0.0) - iv))
             rows.append(np.where(ok[:, None], sc[:, None] * J, 0.0))
-        for q in picked:
-            r = vix_residuals(nf.vix_law(m, q[0].T), q, future_weight)
-            J = np.zeros((len(r), len(x)))
-            for j, b in bumped.items():
-                J[:, j] = (vix_residuals(nf.vix_law(b, q[0].T), q, future_weight) - r) / step[j]
-            out.append(r)
-            rows.append(J)
+        full = np.zeros((len(C) + n_free, len(x)))
+        full[: len(C), :n_par] = C
+        full[len(C) :, n_par:] = np.eye(n_free)
+        for s, ok, sc in picked:
+            g = nf.vix_grad(m, s.T, s.K[ok] / 100.0, n_free)
+            live = np.isfinite(g.iv)
+            out.append(
+                np.r_[
+                    sc * (np.where(live, g.iv, 0.0) - s.mid[ok]),
+                    future_weight * (100.0 * g.future / s.F - 1.0),
+                ]
+            )
+            J = np.where(live[:, None], sc[:, None] * g.div, 0.0)
+            rows.append(np.vstack([J, future_weight * 100.0 / s.F * g.dfuture]) @ full)
         return np.concatenate(out), np.vstack(rows)
 
     memo = {}
