@@ -63,7 +63,9 @@ pure Heston, and used to show how far barriers and the forward skew move on one 
 Cash dividends are priced exactly (a Gauss-Hermite recursion for Europeans, an event-aligned
 trinomial lattice for Americans and Bermudans, checked against a published benchmark and a
 Longstaff-Schwartz interval), and the same lattice backs out implied borrow and implied
-dividends from XOM and KO quotes.
+dividends from XOM and KO quotes. A joint carry fit reads per-ex-date dividends, a borrow
+curve and the spot itself off every expiry of a chain at once, discounting at the financing
+rate implied by SPX box spreads instead of bills.
 For long-dated options the short rate gets Hull-White dynamics under Heston: Grzelak and
 Oosterlee's H1-HW characteristic function, extended to a variance-rate correlation and
 checked against their published table, next to a full Monte Carlo of the three-factor model.
@@ -476,6 +478,10 @@ about 8 minutes in all.
 `python examples/implied_dividends.py` (about 2.5 minutes) fetches XOM and KO chains,
 their dividend history and the bill curve, prints the per-expiry carry table and draws
 `docs/dividends.png`; other tickers go on the command line.
+`python examples/carry_term.py` (about 40 minutes, nearly all of it lattice inversions)
+works from the cached 13 and 17 Nov snapshots: SPX box rates, joint carry fits on eight
+dividend payers and SPY, and `docs/carry.png`. It fetches dividend histories from Yahoo
+for names not already under `data/yahoo`.
 `python examples/aad_greeks.py` needs the C++ core, prints the Greek tables below and
 draws `docs/aad_greeks.png` in a few minutes.
 `python examples/vix_term.py` needs cached `_SPX` and `_VIX` snapshots
@@ -3817,6 +3823,71 @@ options market finances at, so without box spread quotes a 30 bp borrow and a 30
 basis look the same. The continuous-yield forward (the de-Americanizing used for the SPY
 surfaces) is off the dividend-aware forward by up to 0.30 on KO at 218 days, and plain
 European parity by up to 0.28 on XOM at 310 days.
+
+### Joint carry fit, box rates and the year-end turn
+
+![carry](docs/carry.png)
+
+The per-expiry numbers above leave three things tangled: dividends, borrow and the rate.
+`carry.py` separates them in two steps.
+
+**The rate.** For European options C - P = DF (F - K), so regressing C - P on K across
+strikes gives DF as minus the slope: a box spread, the rate at which the options market
+lends. `box_rate` runs that regression weighted by the inverse square of the combined
+spread and scales the error bar by the residual variance (400 noisy synthetic chains: z-scores
+with standard deviation inside 0.85 to 1.15). On the SPXW chain of 13 Nov (31 expiries from
+two weeks to ten months) the box rate sits 41 to 65 bp over the bill curve, which is in the
+range van Binsbergen, Diamond and Grotteria (2022, Risk-free interest rates) report for SPX
+boxes against Treasuries. A smooth Nelson-Siegel curve misses the short end by 20 to 35 bp,
+because the curve has a step in it: expiries up to 22 Dec price at about 4.3%, and the first
+one after the 24th jumps to 4.8%. That is the year-end turn, the premium for lending across
+31 December. `fit_forward_curve` fits piecewise-constant forward rates (linear least squares
+on r T) with a bucket for 23 to 31 Dec and gets 4.43% before it, 6.88% across it and 4.67%
+to 5.22% after, at half the chi-square of Nelson-Siegel (330 against 701). The fits below
+discount at that curve.
+
+**The forwards.** For each expiry, `implied_forward` finds the borrow that makes call and
+put lattice vols agree near the money and turns it into a forward. That forward barely
+depends on how carry is split, so `fit_forwards` then fits all of them at once:
+F(T) = S e^{C(T)} - sum over ex-dates t_j < T of D_j e^{C(T) - C(t_j)}, with C(t) the rate
+integral minus a piecewise-constant borrow integral. The unknowns are the dividends, the
+borrow per bucket (0 to 3 months, 3 to 6, past 6) and optionally the spot. Each dividend has
+a prior at the projected amount (25% sd), the borrow a 200 bp prior, and the problem goes to
+Levenberg-Marquardt with an analytic Jacobian (checked against central differences to
+1e-7). The covariance is the inverse Gauss-Newton Hessian: on 300 noisy synthetic sets the
+z-scores of every parameter have standard deviation between 0.8 and 1.2 and the mean
+chi-square is the expected N - p. Since the early-exercise premium depends on where the
+dividends sit, `fit_chain` puts the fitted dividends and spot back into the lattice and
+repeats. On a synthetic American chain priced by the same lattice the error shrinks about
+tenfold per pass and ends at 1e-5 on the dividends and 3e-7 on the borrow.
+
+The spot is free because a quoted spot is not always the one the options were priced off.
+Cboe's SPY snapshot from 01:04 UTC on 18 Nov carries an after-hours print of 737.42. The fit
+puts the spot at 732.256 +- 0.014, and the official close was 732.44. With the quoted spot,
+the gap shows up as a borrow of about 2,200 bp at 13 days, falling like 1/T.
+
+**SPY.** With box-rate discounting and discrete dividends the SPY borrow comes out at
++0.2 +- 3.1, -43 +- 7 and -7 +- 4 bp over the three buckets. The same forwards on bills give
+-55, -72 and -85 bp, which is the rate basis again. A continuous yield cannot do this: the
+flat yield implied per expiry jumps from 24 bp at 14 days to 196 bp at 31 days, because the
+18 December expiry is also an ex-date, and stays at 95 to 300 bp after. Worse, the
+de-Americanized forward under a flat yield is off the discrete one by 0.9 to 1.6 dollars
+at the seven expiries that share a day with a projected ex-date (every quarterly one from
+18 Dec 2026 to 15 Dec 2028) and by under 0.6 elsewhere. On those days an ITM call is
+exercised the evening before, and a yield spreads that dividend over the whole life. `surface.smile` and `american_forward` now take a `divs` schedule and
+de-Americanize with the lattice (American minus European on the same lattice and vol, so the
+discretization error cancels).
+
+**Single names.** On eight dividend payers from 13 Nov, the borrow past six months is +39,
++37, +5, +18, -12, -8, -22 and +7 bp (KO, XOM, JNJ, PG, CVX, PM, MRK, ABBV) on box rates,
+roughly centred on zero as it should be for names that are easy to borrow, and -20 to -80 bp
+on bills, negative for all eight. Most implied dividends are within one standard error of
+last quarter's amount. The exceptions sit at the short end: KO's 30 November dividend comes
+in at 0.715 +- 0.032 against the 0.53 actually paid on 1 December, with a front borrow of
+-55 bp next to it, the same pull that the per-expiry fit showed; MRK's December dividend is
+1.05 +- 0.12 against 0.85. XOM's implied spot is 169.33 against a quote of 170.36 with a
+front borrow of +136 bp; both look like a stale stock quote rather than carry, but one
+snapshot cannot say which. Each name takes four to ten passes to settle to 1e-4.
 
 ### Stochastic rates: Heston-Hull-White
 
