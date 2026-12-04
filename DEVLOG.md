@@ -2946,3 +2946,72 @@ Notes:
 Next: profile k0 over a grid (20 to 250) and free it, widen the loading bounds, put the same
 fast factor on the two-factor rough model as a control, and port the two-factor models onto
 `nfactor` so every Markov model shares one simulator and one VIX law.
+
+## 2026-12-04: Joint carry fit, SPX box rates and the year-end turn
+
+Built:
+
+- `carry.box_rate`: weighted regression of C - P on K for European chains, giving the
+  box-spread discount factor, the forward and an error bar scaled by the residual variance.
+- `carry.fit_nelson_siegel` (decay picked on a grid) and `carry.fit_forward_curve`,
+  piecewise-constant forwards fitted by linear least squares on r T, so a bucket can hold
+  the year-end turn.
+- `carry.forwards` / `forward_jacobian` / `fit_forwards`: the forward of every expiry as
+  S e^{C(T)} minus the dividends grown from their ex-dates, with C the rate integral minus a
+  piecewise-constant borrow. Unknowns are the per-ex-date dividends, the borrow per bucket
+  and optionally the spot, each with a Gaussian prior; Levenberg-Marquardt with the
+  analytic Jacobian, covariance from the Gauss-Newton Hessian.
+- `carry.fit_chain`: per-expiry lattice forwards (`implied_forward`), then the joint fit,
+  then the fitted dividends and spot go back into the lattice until both stop moving.
+  `chain_slices` picks the strikes nearest the forward per expiry.
+- `dividends.european_equivalent` (lattice American minus lattice European at the implied
+  vol) and `implied_carry`; `surface.smile` and `american_forward` take a `divs` schedule.
+- `dividends._root` pulls a bracket end back in when no strike inverts there, which used
+  to abort KO's 434-day expiry.
+- `examples/carry_term.py`, `docs/carry.png`.
+
+Checks:
+
+- Box rate exact on Black-Scholes quotes (1e-12); on 400 noisy chains the z-scores have
+  sd 0.85 to 1.15 and mean under 0.15.
+- Jacobian against central differences to 1e-7. Noiseless forwards return dividends and
+  borrow to 1e-5; a 0.7% stale spot comes back to 1e-5 when the spot is free and pushes the
+  first borrow bucket up by more than 500 bp when it is not. On 300 noisy sets every
+  parameter's z-score has sd 0.8 to 1.2 and the mean chi-square is N - p.
+- End to end on American quotes from the lattice (dividends 0.9 and 1.1, borrow 60 bp,
+  starting from a prior of 1.0 each): 1e-5 on the dividends, 3e-7 on the borrow, the error
+  falling about tenfold a pass.
+- `american_forward` with the schedule recovers a discrete-dividend lattice forward to 1e-8,
+  where the flat-yield version is 0.15 off.
+
+Results:
+
+- SPXW 13 Nov: box over bills by 41 to 65 bp. Expiries to 22 Dec price near 4.3%, from
+  24 Dec near 4.8%. Forwards 4.43% / 6.88% across 23 to 31 Dec / 4.67 to 5.22%; chi-square
+  330 against 701 for Nelson-Siegel.
+- SPY 17 Nov close (snapshot spot is an after-hours 737.42): implied spot 732.256 +- 0.014
+  against the 732.44 close. Borrow on box rates +0.2 / -43 / -7 bp over 0-3m / 3-6m / 6m+,
+  on bills -55 / -72 / -85. The flat yield jumps from 24 to 196 bp at the 18 Dec expiry,
+  and flat-yield forwards are off by 0.9 to 1.6 at the seven expiries that fall on ex-dates.
+- Eight payers on 13 Nov: borrow past six months -22 to +39 bp on box rates, -20 to -80 bp
+  on bills. KO's 30 Nov dividend implied at 0.715 +- 0.032 (paid 0.53 on 1 Dec), MRK's Dec
+  1.05 +- 0.12 against 0.85, JNJ's 24 Nov 1.46 +- 0.13 (paid 1.34). XOM: implied spot 0.6%
+  under the quote with +136 bp front borrow.
+- The example takes 41 minutes; nearly all of it is lattice inversion inside the passes.
+
+Notes:
+
+- The forward from parity hardly depends on how carry is split, so the expensive lattice
+  step only has to produce one number per expiry; the split happens in a cheap linear-ish
+  fit, and the lattice is only re-run because the early-exercise premium moves with the
+  dividend dates.
+- Dividend and borrow are separable only across expiries: an expiry with no ex-date in
+  between pins the borrow, each ex-date between two expiries pins one dividend. With one
+  expiry they are the same number, which is why the per-expiry table could not tell KO's
+  December dividend from borrow.
+- The spot and the front borrow trade off like 1/T, so the spot needs the shortest expiry;
+  a week out is enough on these chains (sd 1 to 30 cents).
+
+Next: the turn in the rate curve belongs in every SPY fit (the SVI and rough Bergomi
+surfaces still discount at bills), a speedup of the lattice inversion (it is the whole
+runtime), and the per-name schedules from declared dividends where they are announced.
