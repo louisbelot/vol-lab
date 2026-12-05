@@ -1,0 +1,39 @@
+#include <chrono>
+#include <cstdlib>
+#include <format>
+#include <iostream>
+#include <vector>
+
+#include "vl/lsv.hpp"
+#include "vl/parallel.hpp"
+
+int main(int argc, char** argv) {
+    const std::size_t n = argc > 1 ? std::strtoull(argv[1], nullptr, 10) : 200'000;
+    const int n_steps = argc > 2 ? std::atoi(argv[2]) : 1888;
+    const vl::Heston h{0.06, 8.6, 0.05, 2.2, -0.76};
+    const double T = 0.228;
+    const std::size_t nk = 801;
+    std::vector<double> t, lv;
+    for (int i = 0; i <= n_steps; ++i) t.push_back(T * i / n_steps);
+    for (int i = 0; i < n_steps; ++i)
+        for (std::size_t j = 0; j < nk; ++j) {
+            const double k = -0.5 + static_cast<double>(j) / static_cast<double>(nk - 1);
+            lv.push_back(0.03 * (1.0 - 1.5 * k + 12.0 * k * k));
+        }
+    const auto ns = static_cast<std::size_t>(n_steps);
+    for (auto reg : {vl::Regression::kernel, vl::Regression::conditional}) {
+        for (unsigned threads : {1u, 0u}) {
+            vl::LsvSpec spec{t, {{-0.5, 0.5, nk}, lv}};
+            spec.regression = reg;
+            spec.smooth = 0.1;
+            std::vector<double> lo(ns), hi(ns), values(ns * spec.n_lv);
+            const auto start = std::chrono::steady_clock::now();
+            vl::lsv_calibrate(h, spec, n, 1, threads, {lo, hi, values});
+            const std::chrono::duration<double> dt = std::chrono::steady_clock::now() - start;
+            const double per = 1e9 * dt.count() / (static_cast<double>(n) * n_steps);
+            std::cout << std::format("{:<12} threads {:>2}  {:6.2f} s  {:5.1f} ns per step\n",
+                                     reg == vl::Regression::kernel ? "kernel" : "conditional",
+                                     vl::resolve_threads(threads), dt.count(), per);
+        }
+    }
+}

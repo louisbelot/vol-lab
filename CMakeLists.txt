@@ -32,6 +32,12 @@ if(MINGW)
   target_link_options(vollab_core PRIVATE -static)
 endif()
 
+add_executable(bench_lsv cpp/bench/bench_lsv.cpp)
+target_link_libraries(bench_lsv PRIVATE vl)
+if(MINGW)
+  target_link_options(bench_lsv PRIVATE -static)
+endif()
+
 if(VL_TESTS)
   include(FetchContent)
   FetchContent_Declare(googletest
