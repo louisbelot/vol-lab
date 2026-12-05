@@ -2,6 +2,7 @@ from dataclasses import replace
 
 import numpy as np
 import pytest
+from scipy.special import kv
 
 from vollab import double_barrier as db
 from vollab import heston_mc, localvol, lsv, ssvi
@@ -124,3 +125,39 @@ def test_no_vol_of_vol_is_local_vol():
     sigma = localvol.spot_vol(SURF.w, 1.0, 0.0)
     p = db.pde(1.0, 1.0, 0.2, 1.15, T, 0.0, sigma, 0.0, "call", n_mon=N_STEPS, nt=4 * N_STEPS)
     assert abs(m - p.price) < 4.0 * se
+
+
+def smile_error(F, k):
+    K = np.exp(k)
+    kind = "put" if k < 0.0 else "call"
+    pay = np.maximum(K - F, 0.0) if k < 0.0 else np.maximum(F - K, 0.0)
+    beta = np.cov(pay, F)[0, 1] / F.var()
+    vol = implied_vol(pay.mean() - beta * (F.mean() - 1.0), 1.0, K, T, 0.0, 0.0, kind)
+    return vol - np.sqrt(SURF.w(k, T) / T)
+
+
+def test_gaussian_mean_matches_gig_posterior():
+    a, b = 3.0, 75.0
+    v = np.random.default_rng(9).gamma(a, 1.0 / b, 400_000)
+    k = np.array([-0.4, -0.2, -0.05, 0.1, 0.3])
+    got = lsv.gaussian_mean(np.zeros_like(v), np.sqrt(v), v, k)
+    z = np.sqrt(2.0 * b * k * k)
+    want = np.sqrt(k * k / (2.0 * b)) * kv(a + 0.5, z) / kv(a - 0.5, z)
+    np.testing.assert_allclose(got, want, rtol=5e-3)
+
+
+def test_conditional_estimator_reprices_the_smile():
+    lev = lsv.calibrate(
+        BASE, ssvi_lv, lsv.time_grid(T, N_STEPS), 40_000, seed=11, estimator="conditional"
+    )
+    F = np.exp(lsv.paths(BASE, lev, 200_000, every=N_STEPS, seed=12)[-1])
+    for k in (-0.15, 0.0, 0.1):
+        assert abs(smile_error(F, k)) < 3e-3
+
+
+def test_estimator_is_checked():
+    t = lsv.time_grid(T, 4)
+    with pytest.raises(ValueError):
+        lsv.calibrate(BASE, ssvi_lv, t, 100, estimator="binned")
+    with pytest.raises(ValueError):
+        lsv.calibrate(replace(BASE, rho=-1.0), ssvi_lv, t, 100, estimator="conditional")
