@@ -3088,3 +3088,80 @@ Notes:
 Next: carry the box curve and the fitted dividends into the SPY SVI, eSSVI and rough
 Bergomi fits themselves (this run only compared smiles), warm starts inside
 `american_forward`, and declared dividends as tight priors where they are announced.
+
+## 2026-12-04: Skew-stickiness ratio, exact and first order, and a profile of the fast rate
+
+Built:
+
+- `ssr.first_order(kernel, T)`: Bergomi's order-one SSR for a flat curve,
+  T int K / int (T - u) K, for any kernel.
+- `nfactor.ssr_first_order`: the same with the model's own forward variance curve. Inner
+  integrals int_t^T xi(u) e^(-k (u - t)) du exact on each linear segment of the curve, swept
+  backwards with `lfilter`, so a rate of 250 costs nothing extra.
+- `nfactor.Shocked` and `nfactor.shock`: the model started from a factor state h, which adds
+  h_i e^(-k_i t) to each factor path.
+- `nfactor.ssr`: the model's own SSR. beta is the derivative of the ATM implied vol along a
+  shock h = e rho (Cov(dX_i, d ln S) / Var(d ln S) = rho_i / sqrt(v0)), the skew a central
+  difference in log strike, both on common random numbers through the conditional estimator.
+  Two control variates on the same paths: the flat model (skew exactly 0) and the model with
+  loadings scaled by 1e-3, whose Monte Carlo first-order part is swapped for the analytic one.
+- `ssr.beta`: OLS of daily index changes on SPX log returns over a date window, with its
+  standard error. `ssr.smile_skew` and `ssr.skew_at` for the market skew at the index
+  maturities.
+- `examples/spx_ssr.py` (market SSR from VIX9D to VIX1Y against the SPX skew, both models
+  fitted on 6 and 13 Nov, 8 seeds each) and `examples/spx_vix_k0.py` (k0 at 20, 50, 100, 250).
+
+Checks:
+
+- Power law u^(H - 1/2): first-order SSR = H + 3/2 at every maturity to 1e-7 (H = 0.05 to
+  0.5). Exponential kernel: 2 at T -> 0, kT (1 - e^(-kT)) / (kT - 1 + e^(-kT)) at T = 100.
+- `ssr_first_order` against the kernel formula for the fast mixture and for Bergomi's
+  one-factor kernel to 1e-6; its skew against `atm_skew` on a flat curve to 1e-6; on a
+  rising curve, beta and skew against `dblquad` to 1e-6.
+- A shock on a single-term model equals the unshocked model on the curve
+  xi(u) exp(b . h e^(-k u)), same seed, to 1e-12. Zero shock changes nothing.
+- Exact SSR against first order at small vol of vol (scale 0.1 and 1 of a moderate
+  two-factor model) to 5e-3. Fast mixture: two seeds within 5%, first order within 6%.
+- `ssr.beta` recovers an exact linear relation to 1e-10 and a noisy one within 4 se on a
+  window of every other day.
+
+Findings on the estimator:
+
+- Without control variates, the skew from two seeds of 40,000 paths differs by 12% on the
+  moderate model, and the offset scales with the vol of vol (the sample skewness effect from
+  2 Dec). The first try at the fast mixture showed SSR 2.29 against 1.77 first order at a
+  week; that was this noise. With both control variates: 0.3% seed spread, under 3% on the
+  fast mixture. The first-order swap also removes the left-point bias of the first-order
+  term (2.5% on beta at 64 steps).
+- At the fitted nu = 10 the variance is so heavy-tailed that one seed of 25,000 to 200,000
+  paths still moves the 60-day skew by 30%, at any step count from 128 to 2048. beta is stable
+  to 2%. Hence 8 seeds of 50,000 paths and error bars in the example.
+
+Results:
+
+- Market SSR (beta / mean skew of 6, 13 and 17 Nov) at 9 / 30 / 93 / 184 / 365 days: 1.72 /
+  1.63 / 1.58 / 1.53 / 1.27 over one year, 1.76 / 1.68 / 1.74 / 1.70 / 1.60 over two, 1.23 /
+  1.24 / 1.39 / 1.39 / 1.32 over five; standard errors 0.03 to 0.08.
+- 6 Nov fast mixture, exact: 1.67 / 1.54 / 1.55 / 1.54 / 1.49 (first order 1.78 / 1.58 / 1.36 /
+  1.23 / 1.16). Two factors without the fast one: 1.96 / 2.05 / 2.11 / 1.85 / 1.56.
+- 13 Nov: 1.88 and 2.13 at 9 days; past 60 days the fitted skews are about 0, so no ratio.
+- k0 profile, cost at 20 / 50 / 100 / 250: 0.0093 / 0.0084 / 0.0083 / 0.0101 on 6 Nov and
+  0.0266 / 0.0263 / 0.0269 / 0.0287 on 13 Nov. SPX RMSE 2.14 / 1.54 / 1.72 / 2.12 and
+  3.10 / 2.91 / 2.67 / 3.53. nu0 reaches its bound of 20 at k0 = 100 on 6 Nov and at 250 on
+  both days.
+
+Notes:
+
+- The fast factor is what brings the model's SSR down from 2 to the market's 1.5 to 1.7 on
+  6 Nov; it was added for the short skew, so this is a second, independent check passing.
+- First order is fine to a month and then 0.2 to 0.65 too low at these vols of vol.
+- The market number depends on the window more than on the noise (1.6 to 1.75 for two years,
+  1.2 to 1.4 for five), and the indices are variance-swap vols, equal to ATM vol only at order
+  one. A daily ATM vol series would settle it; the cached chains are three closes.
+- k0 = 50 stays: the cost is flat from 50 to 100, worse at both ends, and the bound on nu0
+  binds above 100.
+
+Next: SSR for the rough and two-factor rough models (Friz and Gatheral's affine formula for
+the rough Heston check), a daily ATM vol series from the snapshot job so the market SSR uses
+ATM vols, and a lower-variance skew estimator for nu near 10 (conditional on the integrated
+variance, or QMC on the factor draws).
