@@ -31,7 +31,8 @@ int main(int argc, char** argv) {
             vl::lsv_calibrate(h, spec, n, 1, threads, {lo, hi, values});
             const std::chrono::duration<double> dt = std::chrono::steady_clock::now() - start;
             const double per = 1e9 * dt.count() / (static_cast<double>(n) * n_steps);
-            std::cout << std::format("{:<12} threads {:>2}  {:6.2f} s  {:5.1f} ns per step\n",
+            std::cout << std::format("{:<12} threads {:>2}  {:6.2f} s  "
+                                     "{:5.1f} ns per particle step\n",
                                      reg == vl::Regression::kernel ? "kernel" : "conditional",
                                      vl::resolve_threads(threads), dt.count(), per);
         }
