@@ -20,7 +20,7 @@ BLUE, ORANGE, PURPLE, GREEN, RED, GRID, INK = (
 )
 docs = Path(__file__).resolve().parent.parent / "docs"
 
-chain = chains.load_snapshot(chains.snapshots("SPY")[-1])
+chain = chains.load_snapshot(next(p for p in chains.snapshots("SPY") if "20261107" in p.name))
 curve = rates.bill_curve(chain.time.date())
 smiles = sorted(surface.surface(chain, rate=curve, american=True), key=lambda s: s.T)
 stamp = chain.time.strftime("%Y-%m-%d %H:%M UTC")
