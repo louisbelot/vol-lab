@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import partial
 from typing import Literal, NamedTuple
 
@@ -17,6 +17,7 @@ from vollab.bs import black_otm, norm_pdf
 from vollab.core import Backend, use_cpp
 from vollab.iv import implied_vol
 from vollab.mc import Seed
+from vollab.ssr import Exact
 from vollab.surface import Smile, delta_band, vol_weights
 from vollab.varswap import ForwardVariance
 
@@ -469,3 +470,72 @@ def calibrate_curve(
         out.nfev,
         out.njev,
     )
+
+
+def ssr_parts(m: RoughBergomi, T: float, n: int = 2048) -> tuple[float, float]:
+    a = m.H + 0.5
+    t = np.linspace(0.0, T, n + 1)
+    xi = m.forward_variance(0.5 * (t[1:] + t[:-1]))
+    w = xi.mean()
+    lag = np.maximum(t[None, :] - t[:, None], 0.0) ** a
+    inner = np.diff(lag, axis=1) @ xi / a
+    c = m.rho * m.eta * np.sqrt(2.0 * m.H)
+    beta = c * inner[0] / (2.0 * T * np.sqrt(w * m.forward_variance(0.0)))
+    skew = c * np.trapezoid(np.sqrt(m.forward_variance(t)) * inner, t) / (2.0 * w**1.5 * T * T)
+    return float(beta), float(skew)
+
+
+def ssr_first_order(m: RoughBergomi, T: ArrayLike, n: int = 2048) -> np.ndarray:
+    parts = [ssr_parts(m, t, n) for t in np.atleast_1d(np.asarray(T, dtype=float))]
+    return np.array([b / s for b, s in parts])
+
+
+def shock(m: RoughBergomi, e: float, dt: float) -> RoughBergomi:
+    a = m.H + 0.5
+    c = e * m.eta * np.sqrt(2.0 * m.H)
+
+    def xi(t):
+        t = np.asarray(t, dtype=float)
+        return m.forward_variance(t) * np.exp(c * ((t + dt) ** a - t**a) / (a * dt))
+
+    return replace(m, xi=xi)
+
+
+def smooth_iv(
+    m: RoughBergomi, K: ArrayLike, T: float, n_steps: int, n_paths: int, seed: Seed = None
+) -> np.ndarray:
+    K = np.atleast_1d(np.asarray(K, dtype=float))
+    p = terminal(m, T, n_steps, n_paths, antithetic=True, seed=seed)
+    price = conditional_otm(p, m.rho, np.log(K))
+    return to_smile(K, T, price, np.zeros_like(price)).iv
+
+
+def _mc_parts(m, cv, s0, T, dk, eps, mc):
+    dt = T / mc["n_steps"]
+    lo, atm, hi = smooth_iv(m, np.exp([-dk, 0.0, dk]), T, **mc)
+    up, dn = (smooth_iv(shock(m, e, dt), 1.0, T, **mc)[0] for e in (eps, -eps))
+    return np.array([m.rho * (up - dn) / (2 * eps * s0), (hi - lo - cv[2] + cv[0]) / (2 * dk), atm])
+
+
+def ssr(
+    m: RoughBergomi,
+    T: ArrayLike,
+    n_steps: int,
+    n_paths: int,
+    seed: int = 0,
+    eps: float = 1e-3,
+    width: float = 0.1,
+    small: float = 1e-3,
+) -> Exact:
+    flat, lin = replace(m, eta=0.0), replace(m, eta=small * m.eta)
+    s0 = float(np.sqrt(m.forward_variance(0.0)))
+    mc = dict(n_steps=n_steps, n_paths=n_paths, seed=seed)
+    rows = []
+    for t in np.atleast_1d(np.asarray(T, dtype=float)):
+        dk = width * s0 * np.sqrt(t)
+        cv = smooth_iv(flat, np.exp([-dk, 0.0, dk]), t, **mc)
+        full = _mc_parts(m, cv, s0, t, dk, eps, mc)
+        part = _mc_parts(lin, cv, s0, t, dk, eps, mc) / small
+        beta, skew = full[:2] - part[:2] + ssr_parts(m, t)
+        rows.append((beta / skew, beta, skew, full[2]))
+    return Exact(*map(np.array, zip(*rows, strict=True)))

@@ -7,6 +7,7 @@ from scipy.interpolate import CubicSpline
 
 from vollab import bergomi, calib, ssr, surface
 from vollab import nfactor as nf
+from vollab import rbergomi as rb
 from vollab import rough_heston as rh
 from vollab.heston import Heston
 from vollab.history import Series
@@ -278,3 +279,49 @@ def test_cutoff_refuses_a_blown_up_riccati():
     with pytest.raises(ValueError, match="above 1"):
         ssr.affine(m, [2.0])
 
+
+def rising(t):
+    return 0.03 + 0.02 * np.asarray(t, dtype=float)
+
+
+def test_rbergomi_first_order_flat_closed_forms():
+    m, T = rb.RoughBergomi(0.04, 1.9, 0.1, -0.9), 0.1
+    c = m.rho * m.eta * np.sqrt(2 * m.H) * T ** (m.H - 0.5) / (2 * (m.H + 0.5))
+    assert rb.ssr_parts(m, T) == pytest.approx((c, c / (m.H + 1.5)), rel=1e-5)
+    assert rb.ssr_first_order(m, [0.01, 1.0]) == pytest.approx(m.H + 1.5, rel=1e-5)
+
+
+def test_rbergomi_first_order_with_curve_against_quadrature():
+    m, T = rb.RoughBergomi(rising, 1.5, 0.1, -0.8), 0.5
+    a, c = m.H + 0.5, m.rho * m.eta * np.sqrt(2 * m.H)
+    w = quad(rising, 0.0, T)[0] / T
+
+    def inner(t):
+        return quad(rising, t, T, weight="alg", wvar=(a - 1.0, 0.0))[0] if t < T else 0.0
+
+    beta = c * inner(0.0) / (2 * T * np.sqrt(w * rising(0.0)))
+    skew = c * quad(lambda t: np.sqrt(rising(t)) * inner(t), 0.0, T, limit=200)[0]
+    assert rb.ssr_parts(m, T) == pytest.approx((beta, skew / (2 * w**1.5 * T * T)), rel=1e-5)
+
+
+def test_rbergomi_shock_cells_integrate_the_kernel():
+    m, T, n, e = rb.RoughBergomi(rising, 1.5, 0.1, -0.8), 0.5, 64, 1e-3
+    t = np.arange(n) * (T / n)
+    log = np.log(rb.shock(m, e, T / n).forward_variance(t) / rising(t))
+    a = m.H + 0.5
+    assert log.sum() * (T / n) == pytest.approx(e * m.eta * np.sqrt(2 * m.H) * T**a / a, rel=1e-12)
+    assert rb.shock(m, 0.0, T / n).forward_variance(t) == pytest.approx(rising(t), rel=1e-15)
+
+
+def test_rbergomi_exact_matches_first_order_at_small_eta():
+    m, T = rb.RoughBergomi(rising, 0.03, 0.1, -0.8), [0.1, 0.5]
+    out = rb.ssr(m, T, 64, 20_000, seed=1)
+    assert out.ratio == pytest.approx(rb.ssr_first_order(m, T), abs=2e-3)
+
+
+def test_rbergomi_exact_is_seed_stable():
+    m, T = rb.RoughBergomi(0.04, 1.0, 0.1, -0.8), [0.1, 0.5]
+    a, b = (rb.ssr(m, T, 64, 40_000, seed=s) for s in (1, 2))
+    assert a.ratio == pytest.approx(b.ratio, rel=0.05)
+    assert a.beta == pytest.approx(b.beta, rel=0.02)
+    assert a.atm == pytest.approx(b.atm, rel=1e-2)
