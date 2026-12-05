@@ -134,7 +134,28 @@ class FastMixture:
         return dw, dB
 
 
+@dataclass(frozen=True, eq=False)
+class Shocked(OUBergomi):
+    h: np.ndarray
+
+    def __post_init__(self):
+        super().__post_init__()
+        object.__setattr__(self, "h", np.asarray(self.h, dtype=float))
+        if self.h.shape != self.k.shape:
+            raise ValueError(f"shock must have shape {self.k.shape}, got {self.h.shape}")
+
+    def terms(self, t: ArrayLike, X: np.ndarray) -> np.ndarray:
+        t = np.asarray(t, dtype=float)
+        shift = self.h[:, None] * np.exp(-np.multiply.outer(self.k, t))
+        return super().terms(t, X + shift[:, None])
+
+
 Model = OUBergomi | FastMixture
+
+
+def shock(m: Model, h: ArrayLike) -> Shocked:
+    ou = m.ou
+    return Shocked(ou.xi, ou.w, ou.B, ou.k, ou.rho, h)
 
 
 def _draws(m: OUBergomi, T: float, n_steps: int, n_paths: int, rng: np.random.Generator):

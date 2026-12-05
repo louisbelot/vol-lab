@@ -1,8 +1,19 @@
 import numpy as np
 import pytest
 
+from vollab import nfactor as nf
 from vollab import ssr, surface
 from vollab.history import Series
+
+
+def fast(xi=0.04, **kw):
+    p = dict(nu=3.0, eta=1.0, rho=0.3, chi=0.5, nu0=6.0, k0=50.0, k1=8.0, k2=0.35)
+    p |= dict(rho0=-0.7, rho1=-0.5, rho2=-0.2) | kw
+    return nf.FastMixture(xi, **p)
+
+
+def two(scale=1.0, xi=0.04):
+    return nf.OUBergomi(xi, [1.0], [[0.3 * scale, 0.1 * scale]], [8.0, 0.35], [-0.6, -0.3])
 
 
 @pytest.mark.parametrize("H", [0.05, 0.1, 0.3, 0.5])
@@ -16,6 +27,32 @@ def test_exponential_limits():
     R = ssr.first_order(lambda u: np.exp(-k * u), [1e-5, 100.0])
     assert R[0] == pytest.approx(2.0, abs=1e-4)
     assert R[1] == pytest.approx(1000.0 / 999.0, rel=1e-9)
+
+
+def test_shock_on_one_term_is_a_new_curve():
+    m = two()
+    h = np.array([0.4, -0.3])
+    b = m.B[0]
+
+    def curve(u):
+        return 0.04 * np.exp(np.exp(-np.multiply.outer(np.asarray(u), m.k)) @ (b * h))
+
+    moved = nf.OUBergomi(curve, m.w, m.B, m.k, m.rho)
+    K = np.exp(np.linspace(-0.2, 0.1, 5))
+    a = nf.smooth_iv(nf.shock(m, h), K, 0.4, 32, 4000, seed=3)
+    assert a == pytest.approx(nf.smooth_iv(moved, K, 0.4, 32, 4000, seed=3), rel=1e-12)
+
+
+def test_zero_shock_changes_nothing():
+    m = fast()
+    K = np.exp([-0.05, 0.0, 0.05])
+    a = nf.smooth_iv(nf.shock(m, np.zeros(3)), K, 0.1, 32, 4000, seed=1)
+    assert a == pytest.approx(nf.smooth_iv(m, K, 0.1, 32, 4000, seed=1), rel=1e-14)
+
+
+def test_shock_shape_checked():
+    with pytest.raises(ValueError, match="shape"):
+        nf.shock(two(), [0.1])
 
 
 def series(d, x):
