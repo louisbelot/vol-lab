@@ -501,7 +501,9 @@ Bergomi, the two mixtures and the two-factor rough model on the same closes and 
 fast skew factor to the OU mixture and draws `docs/spx_vix_fast.png` in about 40 minutes.
 `python examples/spx_ssr.py` measures the skew-stickiness ratio of SPX and of the fitted
 models and draws `docs/spx_ssr.png` in about 35 minutes; `python examples/spx_vix_k0.py`
-profiles the fast factor's rate in about 40 minutes.
+profiles the fast factor's rate in about 40 minutes. `python examples/spx_ssr_rough.py` does
+the same for rough Heston and rough Bergomi and draws `docs/spx_ssr_rough.png` in about 12
+minutes.
 `python examples/spy_rbergomi_vix.py` adds the VIX smiles to the SPY
 curve fit on 6 November and draws `docs/spy_rbergomi_vix.png` in about 2 minutes. The SPY
 ones take 50 to 80 seconds each, most of it de-Americanizing 5,000 strikes three times
@@ -3425,6 +3427,103 @@ is flat between 50 and 100 on both days and rises at 250, where nu0 sits on its 
 a faster factor needs a larger loading to put the same skew in at a week, and the bound stops
 it. k0 = 50 stays. No k0 helps the 93-day skew (0.33 to 0.48 against 0.72); that is the slow
 factors' job.
+
+### SSR of rough Heston and rough Bergomi
+
+Friz and Gatheral ("Computing the SSR", 2024) write the SSR of any forward variance model
+through its characteristic function. With phi(u) = E[e^(iu X_T)], psi = log phi and the Lewis
+formula at the money, the ATM skew and the spot-vol beta are both integrals along u - i/2:
+
+    skew(T) = -sqrt(2 / (pi T)) e^(w/8) int_0^inf u Im phi(u - i/2) / (u^2 + 1/4) du
+    beta(T) = -rho sqrt(2 / (pi T)) e^(w/8) int_0^inf Re[D psi(u - i/2) phi(u - i/2)] / (u^2 + 1/4) du
+
+where w is the ATM total implied variance and D psi = int_0^T kappa(u) d psi / d xi(u) du is the
+derivative of the log characteristic function along the direction the forward variance curve
+moves when the spot moves. The ratio is R = rho int Re[D psi phi] / int u Im phi; the prefactors
+cancel. In an affine forward variance model (Gatheral and Keller-Ressel) psi = int_0^T xi(T - s)
+g(s) ds, so d psi / d xi(u) = g(T - u) and D psi = (kappa * g)(T). For rough Heston the kernel is
+kappa = nu t^(alpha - 1) E_(alpha, alpha)(-lambda t^alpha), the resolvent of the fractional
+integral with mean reversion, and the fractional Riccati solution h already in the code is
+exactly kappa * g / nu. So D psi = nu h(T), which the Adams scheme returns for free.
+
+`ssr.affine(m, T)` takes any model with an `exponents(u, T)` method returning (psi, D psi):
+`Heston` (closed form, D psi = nu D), `RoughHeston`, `RoughHestonXi` (any forward variance curve)
+and `LiftedHeston`. The u integrals use Gauss-Legendre on 32 geometric panels up to a cutoff
+found by doubling until |phi| is below 1e-13; a geometric first panel matters, because the ATM
+price integrand is a Lorentzian of width 1/2 at u = 0, and uniform panels gave a Heston ATM
+vol of 0.065 instead of 0.200 at T = 0.01. Any |phi(u - i/2)| above 1 (impossible for a
+martingale, since |E e^((iu + 1/2) X)| <= E e^(X/2) = 1) stops the call: that is how a blown-up
+Riccati solve shows itself. A maturity costs about 0.1 s at 200 Adams steps.
+
+Checks, all in `tests/test_ssr.py`:
+
+- Heston: beta against rho nu d sigma_ATM / d v0 from bumped COS prices (Bergomi's recipe,
+  independent of the SSR integrals) to 1e-5, the skew against strike bumps to 1e-5, the ATM vol
+  against the priced one to 1e-7. The short end is 2.
+- Rough Heston at H = 1/2 against the Heston closed form to 2e-6.
+- The resolvent identity D psi = int_0^T kappa(s) g(T - s) ds, with the Mittag-Leffler kernel and
+  an algebraic-weight quadrature on a spline of g, to 1e-5 at lambda = 2.
+- The rough skew against strike bumps of its own prices to 1e-4.
+- Short end: R - (H + 3/2) = 0.018, 0.011, 0.0043, 0.0017 at T = 1e-5, 1e-6, 1e-8, 1e-10 for
+  H = 0.1, nu = 0.3. The gap shrinks like T^(2H) (ratio 0.39 over two decades against
+  100^(-0.2) = 0.40), which is why 1e-4 still reads 1.63.
+- As nu -> 0 the ratio goes to `ssr.first_order` with the rough Heston kernel (H + 3/2 when
+  lambda = 0), within 2e-4 at nu = 0.001.
+- The lifted model's SSR converges to the rough one as factors are added: 0.093, 0.017, 0.004 off
+  at 9 days with 10, 40 and 160 factors.
+
+Rough Bergomi is not affine, so its SSR is the Monte Carlo of `nfactor.ssr` with a different
+shock. Its curve is xi_t(u) = xi_0(u) exp(eta sqrt(2H) int_0^t (u - s)^(H - 1/2) dW_s - ...),
+so a move e in W at time 0 multiplies xi(u) by exp(e eta sqrt(2H) u^(H - 1/2)) and
+
+    beta(T) = (rho / sqrt(xi(0))) d/de sigma_ATM(T; shocked curve) at e = 0
+
+`rbergomi.shock` builds that curve. The kernel is infinite at u = 0, so on the left-point grid
+the factor uses the cell average of u^(H - 1/2) over [t_i, t_i + dt]; the cells integrate the
+kernel exactly (tested to 1e-12). `rbergomi.ssr` keeps the two control variates of the OU case
+(eta = 0 for the skew, eta scaled by 1e-3 for the first-order part, swapped for
+`rbergomi.ssr_parts`, the analytic first-order beta and skew for any curve, with the
+(u - t)^(H - 1/2) inner integral done exactly cell by cell). On a flat curve the first order is
+H + 3/2 at every maturity and the skew is rho eta sqrt(2H) T^(H - 1/2) / (2 (H + 1/2) (H + 3/2)).
+At eta = 0.03 the Monte Carlo ratio matches first order to 2e-3; at eta = 1 two seeds of 40,000
+paths agree to 5% on the ratio and 2% on beta.
+
+`examples/spx_ssr_rough.py` fits both models to ten SPX expiries from 9 days to a year on each
+cached close (rough Heston with its forward variance curve by `calibrate_xi`, rough Bergomi with
+`calibrate_curve`), then computes the exact rough Heston SSR and 6 seeds of 50,000 paths and 256
+steps for rough Bergomi. The run takes about 12 minutes.
+
+| days | 9 | 30 | 93 | 184 | 365 |
+|---|---|---|---|---|---|
+| market SSR, 1 year | 1.72 | 1.63 | 1.58 | 1.53 | 1.27 |
+| market SSR, 2 years | 1.76 | 1.68 | 1.74 | 1.70 | 1.60 |
+| rough Heston, 6 Nov (H 0.32) | 1.82 | 1.83 | 1.80 | 1.71 | 1.57 |
+| rough Bergomi, 6 Nov (H 0.105) | 1.70 | 1.72 | 1.76 | 1.78 | 1.83 |
+| rough Heston, 13 Nov (H 0.45) | 1.87 | 2.09 | 2.02 | 1.90 | 1.69 |
+| rough Bergomi, 13 Nov (H 0.110) | 1.71 | 1.74 | 1.87 | 1.99 | 2.17 |
+| rough Heston, 17 Nov (H 0.25) | 1.73 | 1.81 | 1.85 | 1.79 | 1.70 |
+| rough Bergomi, 17 Nov (H 0.129) | 1.69 | 1.67 | 1.65 | 1.64 | 1.68 |
+| rough Bergomi first order, 17 Nov | 1.63 | 1.57 | 1.50 | 1.48 | 1.51 |
+
+Rough Bergomi standard errors are 0.02 to 0.11, growing with maturity. Rough Bergomi fits all
+three closes to 0.30 to 0.39 vol points with H between 0.105 and 0.129. Rough Heston is much
+less stable: H comes out at 0.32, 0.45 and 0.25, and its SSR follows H (2.0 to 2.1 from one to
+three months on 13 Nov, where the fit is nearly Markov). On 17 Nov rough Bergomi is flat at
+1.64 to 1.69 and within 0.1 of the 2-year market ratio at every maturity; on 6 and 13 Nov it
+rises with maturity, to 1.83 and 2.17 at a year, where the market falls. The exact ratio sits
+0.06 to 0.17 above first order on 17 Nov, the same sign as the 0.2 to 0.65 gap of the OU models
+at their much larger vol of vol.
+
+The right panel is Friz and Gatheral's point that the SSR depends on the forward variance curve
+and not only on the dynamics: the 17 Nov rough Heston parameters on a flat curve at the fitted
+one-year level, on a curve rising linearly from 0.6 to 1.4 times that level over the year, and
+on the mirror image. The rising curve lifts the 30 to 60 day ratio from 1.83 to 1.95, the
+falling one drops it to 1.77, and the fitted stepped curve makes the ratio wiggle between 1.72
+and 1.85 where its steps sit. A model fitted on two days with identical parameters and
+different curves would show different SSRs, so part of the day-to-day change in the table is
+the curve.
+
+![SSR in rough models](docs/spx_ssr_rough.png)
 
 ### Realized volatility from daily bars
 
