@@ -2,10 +2,11 @@ from dataclasses import replace
 
 import numpy as np
 import pytest
+from backends import needs_core
 from scipy.special import kv
 
+from vollab import core, heston_mc, localvol, lsv, ssvi
 from vollab import double_barrier as db
-from vollab import heston_mc, localvol, lsv, ssvi
 from vollab.heston import Heston
 from vollab.iv import implied_vol
 
@@ -161,3 +162,65 @@ def test_estimator_is_checked():
         lsv.calibrate(BASE, ssvi_lv, t, 100, estimator="binned")
     with pytest.raises(ValueError):
         lsv.calibrate(replace(BASE, rho=-1.0), ssvi_lv, t, 100, estimator="conditional")
+
+
+@needs_core
+def test_cpp_regressions_match_numpy():
+    rng = np.random.default_rng(13)
+    x = rng.normal(0.0, 0.1, 30_000)
+    y = 0.04 + x * x
+    s = rng.uniform(0.002, 0.02, len(x))
+    g = np.linspace(-0.25, 0.3, 31)
+    h = lsv.bandwidth(x)
+    np.testing.assert_allclose(
+        core.conditional_mean(x, y, g, h), lsv.conditional_mean(x, y, g, h), rtol=1e-12
+    )
+    np.testing.assert_allclose(
+        core.conditional_mean(x, y, g, 0.01, s), lsv.gaussian_mean(x, s, y, g, 0.01), rtol=1e-12
+    )
+
+
+@pytest.fixture(scope="module", params=["kernel", "conditional"])
+def cpp_fit(request):
+    if not core.available():
+        pytest.skip("C++ core not built")
+    t = lsv.time_grid(T, N_STEPS)
+    lev = lsv.calibrate(BASE, ssvi_lv, t, 100_000, seed=14, estimator=request.param, backend="cpp")
+    return lev, np.exp(lsv.paths(BASE, lev, 400_000, seed=15, backend="cpp"))
+
+
+@pytest.mark.parametrize("k", [-0.3, -0.15, 0.0, 0.1, 0.2])
+def test_cpp_reprices_the_smile(cpp_fit, k):
+    _, F = cpp_fit
+    assert abs(smile_error(F[-1], k)) < 2.5e-3
+
+
+def test_cpp_forward_is_a_martingale(cpp_fit):
+    _, F = cpp_fit
+    for i in (25, 50, 100):
+        assert abs(F[i].mean() - 1.0) < 4.0 * F[i].std() / np.sqrt(F.shape[1])
+
+
+@needs_core
+@pytest.mark.parametrize("estimator", ["kernel", "conditional"])
+def test_cpp_heston_target_gives_unit_leverage(estimator):
+    t = lsv.time_grid(T, N_STEPS)
+    lev = lsv.calibrate(HES, heston_lv, t, 100_000, seed=16, estimator=estimator, backend="cpp")
+    for i in (1, 25, 50, 99):
+        sd = np.sqrt(HES.v0 * lev.t[i])
+        np.testing.assert_allclose(lev(i, np.linspace(-1.5 * sd, 1.5 * sd, 21)), 1.0, atol=0.03)
+
+
+@needs_core
+def test_cpp_paths_price_like_numpy_paths(heston_fit):
+    m, se = up_and_out(np.exp(lsv.paths(HES, heston_fit, 200_000, seed=17, backend="cpp")), 1.15)
+    mn, sen = up_and_out(np.exp(lsv.paths(HES, heston_fit, 200_000, seed=18)), 1.15)
+    assert abs(m - mn) < 4.0 * np.hypot(se, sen)
+
+
+@needs_core
+def test_cpp_paths_keep_every_fixing(heston_fit):
+    full = lsv.paths(HES, heston_fit, 1000, seed=19, backend="cpp")
+    every = lsv.paths(HES, heston_fit, 1000, every=4, seed=19, backend="cpp")
+    np.testing.assert_array_equal(every, full[::4])
+    assert np.all(full[0] == 0.0)

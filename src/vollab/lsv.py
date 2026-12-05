@@ -7,6 +7,8 @@ from typing import Literal
 import numpy as np
 from numpy.typing import ArrayLike
 
+from vollab import core
+from vollab.core import Backend
 from vollab.heston import Heston
 from vollab.heston_mc import qe_variance
 from vollab.mc import Seed
@@ -129,6 +131,10 @@ def calibrate(
     seed: Seed = None,
     estimator: Estimator = "kernel",
     smooth: float = 0.1,
+    backend: Backend = "numpy",
+    threads: int = 0,
+    k_lim: float | None = None,
+    n_k: int = 801,
 ) -> Leverage:
     t = np.asarray(t, dtype=float)
     if t[0] != 0.0 or np.any(np.diff(t) <= 0.0):
@@ -138,6 +144,10 @@ def calibrate(
     cond = estimator == "conditional"
     if cond and abs(h.rho) >= 1.0:
         raise ValueError("the conditional estimator needs |rho| < 1")
+    if core.use_cpp(backend):
+        return _calibrate_cpp(
+            h, lv, t, n_paths, n_grid, n_lv, kappa, seed, cond, smooth, threads, k_lim, n_k
+        )
     rng = np.random.default_rng(seed)
     x = np.zeros(n_paths)
     v = np.full(n_paths, h.v0)
@@ -156,6 +166,42 @@ def calibrate(
     return Leverage(t, tuple(grids), tuple(values))
 
 
+def _finite(k: np.ndarray, row: np.ndarray) -> np.ndarray:
+    ok = np.isfinite(row) & (row >= 0.0)
+    if not ok.any():
+        raise ValueError("local variance is not finite anywhere on the strike table")
+    return row if ok.all() else np.interp(k, k[ok], row[ok])
+
+
+def _calibrate_cpp(h, lv, t, n_paths, n_grid, n_lv, kappa, seed, cond, smooth, threads, k_lim, n_k):
+    if k_lim is None:
+        k_lim = max(8.0 * np.sqrt(max(h.v0, h.theta) * t[-1]), 0.25)
+    k = np.linspace(-k_lim, k_lim, n_k)
+    with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
+        table = np.array([_finite(k, lv(tm, k)) for tm in 0.5 * (t[:-1] + t[1:])])
+    lo, hi, L = core.lsv_calibrate(
+        h,
+        t,
+        (-k_lim, k_lim),
+        table,
+        n_paths,
+        n_grid,
+        n_lv,
+        kappa,
+        1e-3,
+        cond,
+        smooth,
+        seed,
+        threads,
+    )
+    grids, values = [], []
+    for a, b, row in zip(lo, hi, L, strict=True):
+        degenerate = a == b
+        grids.append(np.array([a]) if degenerate else np.linspace(a, b, n_lv))
+        values.append(row[:1] if degenerate else row)
+    return Leverage(t, tuple(grids), tuple(values))
+
+
 def paths(
     h: Heston,
     lev: Leverage,
@@ -163,12 +209,23 @@ def paths(
     n_steps: int | None = None,
     every: int = 1,
     seed: Seed = None,
+    backend: Backend = "numpy",
+    threads: int = 0,
 ) -> np.ndarray:
     n_steps = lev.n_steps if n_steps is None else n_steps
     if n_steps > lev.n_steps:
         raise ValueError(f"leverage covers {lev.n_steps} steps, asked for {n_steps}")
     if n_steps % every:
         raise ValueError(f"{n_steps} steps do not split into blocks of {every}")
+    if core.use_cpp(backend):
+        grids, vals = lev.grids[:n_steps], lev.values[:n_steps]
+        n = max(len(g) for g in grids)
+        lo = np.array([g[0] for g in grids])
+        hi = np.array([g[-1] for g in grids])
+        L = np.array(
+            [np.interp(np.linspace(g[0], g[-1], n), g, y) for g, y in zip(grids, vals, strict=True)]
+        )
+        return core.lsv_paths(h, lev.t[: n_steps + 1], lo, hi, L, n_paths, every, seed, threads)
     rng = np.random.default_rng(seed)
     out = np.zeros((n_steps // every + 1, n_paths))
     x = out[0].copy()
