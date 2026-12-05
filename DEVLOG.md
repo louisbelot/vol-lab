@@ -3233,3 +3233,94 @@ Next: the SSR of the two-factor rough model (not Markov in the curve, so the sho
 into both Volterra drivers), a lower-variance skew estimator (QMC on the Brownian draws or
 conditioning on integrated variance), and the market SSR from daily ATM vols once the snapshot
 job has enough closes.
+
+## 2026-12-05: LSV particle calibration in the C++ core, and Muguruza's kernel-free estimator
+
+Built:
+
+- `cpp/src/lsv.cpp`: the Guyon and Henry-Labordere particle calibration of Heston-based LSV.
+  One `std::barrier` cycle per time step: threads regress V on X over their chunks of 4,096
+  particles, the completion function sums the chunk accumulators and builds the leverage
+  row on 401 points, then threads move their particles (QE variance, central scheme for X)
+  and gather chunk statistics and tail candidates for the next step. `lsv_paths` reprices
+  with a stored leverage and keeps every n-th step. `conditional_mean` exposes the
+  regression on its own.
+- Two regressions behind one scatter loop: the quartic kernel, and the conditional Gaussian
+  estimator of Muguruza (2019) with an optional width floor sqrt(s^2 + h0^2).
+- `cpp/bench/bench_lsv.cpp`: ns per particle step on a synthetic SPY-like case.
+- C API `vl_conditional_mean`, `vl_lsv_calibrate`, `vl_lsv_paths` (ABI 11) and the ctypes
+  wrappers in `core.py`.
+- `lsv.py`: `estimator="kernel" | "conditional"` and `smooth` on `calibrate`, the numpy
+  `gaussian_mean`, `move` returning the conditional mean and width of each particle, and
+  `backend="cpp"` on `calibrate` and `paths`. The cpp path tabulates the local variance at
+  every step midpoint on 801 strikes and fills cells where it is not finite (Heston's
+  Fourier local variance underflows far out) from the nearest finite strikes.
+- `examples/spy_lsv_fast.py` and `docs/spy_lsv_fast.png`. `examples/spy_lsv.py` now loads the
+  7 November snapshot by name: the newest cached snapshot (18 November) has an expiry with
+  fewer than five usable strikes and the SVI fit raised.
+
+Checks:
+
+- C++: both regressions against brute force to 1e-13, NaN where no particle is in reach,
+  clamped grid lookups, leverage exact (1e-12) when the variance is deterministic, Black-
+  Scholes marginals from a flat local vol under a vol-of-vol 0.8 base for both estimators,
+  identical bits for 1 and 5 threads, an exact Gaussian for constant leverage, and input
+  validation. 15 new tests.
+- Python: C++ regressions equal numpy to 1e-12; the conditional estimator against the
+  generalized inverse Gaussian posterior (V ~ Gamma(3, 75), X | V ~ N(0, V), mean
+  sqrt(b / a) K_{p+1}(sqrt(ab)) / K_p(sqrt(ab))) to 0.5% at five strikes; numpy and C++
+  calibrations both reprice the SSVI smile within 0.25 vol points with a martingale forward;
+  a Heston target gives leverage within 0.03 of 1 for both estimators; C++ and numpy paths
+  price the same up-and-out within 4 standard errors. 20 new tests.
+- Tail quantiles: a debug build compared every step's grid bounds with a full sort; lower
+  bounds matched exactly, upper ones to 1e-15 (rounding of the mirrored position), and the
+  exact fallback ran only on the first steps.
+
+Found along the way:
+
+- Muguruza's estimator is unbiased in numerator and denominator, but the weights are 1/s with
+  s proportional to sqrt(vbar). With a vol of vol of 0.8 (Feller ratio 0.22) a flat 20% local
+  vol came back 1.26 vol points low at the money; at vol of vol 0.3 (Feller satisfied) it was
+  within 0.01. Particles near zero variance have spikes so narrow that a typical sample
+  misses them, so E[V | X] comes out high and the leverage low. A floor of 0.1 h on the width
+  (h the kernel bandwidth) removes it: 0.04 at the money at 100 steps over six months against
+  0.02 for the kernel, with the same wing errors for both (+0.27 at the 85% put, -0.15 at the
+  115% call). The floor is a Gaussian kernel applied to the conditional density, the
+  Rao-Blackwellized version of a Gaussian kernel regression.
+- The first C++ version ran at 57.3 ns per particle step on one thread (kernel) and 103
+  (conditional). Ziggurat normals in the QE draw instead of `ndtri`: 55.1. `nth_element`
+  instead of `partial_sort_copy` for the chunk tails: 51.6. Then filtering tail candidates
+  against the previous step's 0.2% quantiles, a stored reciprocal in the grid lookups, two
+  fewer divisions in the QE step and `sqrt` instead of `std::hypot`: 34.1 and 65.9. On 16
+  threads the SPY-like case went from 3.0 s to 1.8 s in the benchmark.
+- A first timing at one thread split the remaining work as 28% regression, 22% tail
+  selection and 50% particle moves.
+
+Results (SPY 83-day expiry, 7 November snapshot, 32 steps a day, 1,888 steps, 200,000
+particles, Heston base v0 0.060, kappa 8.6, theta 0.050, xi 2.20, rho -0.76, Feller 0.18):
+
+- Calibration: numpy 65.0 s; C++ kernel 12.7 s on one thread, 2.7 s on 16; conditional 21.5 s
+  and 3.9 s. A rerun while the test suite used the CPU: 78.2, 15.8, 3.0, 27.3 and 4.5 s.
+- Vanillas at 90/95/100/104% strikes, mean of six calibrations: kernel -0.002 / +0.003 /
+  -0.009 / -0.060 vol points, conditional -0.033 / -0.028 / -0.035 / -0.052, conditional
+  without the floor -0.849 / -0.919 / -1.019 / -1.147.
+- Up-and-out call K = S, U = 1.08 S, daily fixings, mean (sd) over six calibrations at 25k,
+  50k, 100k, 200k, 400k particles: kernel 15.360 (0.117), 15.324 (0.074), 15.278 (0.049),
+  15.217 (0.044), 15.194 (0.033); conditional 15.116 (0.130), 15.126 (0.077), 15.125
+  (0.055), 15.097 (0.045), 15.106 (0.036); no floor 16.173 at 200k.
+
+Notes:
+
+- The kernel's barrier price still moves at 400,000 particles, consistent with an O(h^2)
+  bias and h proportional to n^(-1/5). The conditional price is flat from 25,000. The
+  seed-to-seed spread is the same for both, so the gain is in bias.
+- Results do not depend on the thread count because each chunk owns its stream and its
+  accumulators, and the completion function reduces them in chunk order.
+- The QE draw in C++ uses a ziggurat normal for the quadratic branch and a uniform only for
+  the exponential branch. Same law as numpy's inverse-CDF draw, different numbers, so C++ and
+  numpy agree in distribution, not path by path.
+
+Next: LSV on a rough Bergomi base (the conditional estimator only needs the one-step
+Gaussian, so it carries over), the mixing fraction fitted to one-touch prices, and a
+bandwidth for the floor chosen from the conditional widths at each step instead of a fixed
+tenth of the kernel's.
