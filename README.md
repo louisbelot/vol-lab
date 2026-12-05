@@ -475,6 +475,9 @@ about 8 minutes in all.
 `python examples/lsv_mixing.py` (about 7 minutes) and `python examples/spy_lsv.py`
 (about 10 minutes, a cached SPY snapshot) print the LSV tables below and draw
 `docs/lsv_mixing.png` and `docs/spy_lsv.png`.
+`python examples/spy_lsv_fast.py` needs the C++ core and the 7 November SPY snapshot; it
+times the calibration, prices the barrier over 66 calibrations and draws
+`docs/spy_lsv_fast.png` (about 10 minutes).
 `python examples/implied_dividends.py` (about 2.5 minutes) fetches XOM and KO chains,
 their dividend history and the bill curve, prints the per-expiry carry table and draws
 `docs/dividends.png`; other tickers go on the command line.
@@ -3951,7 +3954,78 @@ above every calibrated model because its smile is wrong at the put strike. The c
 mixing fraction is a view on forward skew, and the market quotes no vanilla that settles
 it; FX desks set it from quoted one-touches and double no-touches.
 
-One calibration with 200,000 particles over 1,888 steps takes 40 to 70 seconds in numpy.
+One calibration with 200,000 particles over 1,888 steps takes 40 to 70 seconds in numpy
+and 2.7 seconds in the C++ core.
+
+### LSV in the C++ core, and a conditional estimator for E[V | X]
+
+![SPY LSV, kernel against conditional](docs/spy_lsv_fast.png)
+
+The particle calibration also runs in the C++ core (`cpp/src/lsv.cpp`), through
+`lsv.calibrate(..., backend="cpp")` and `lsv.paths(..., backend="cpp")`. Each step has two
+phases separated by a `std::barrier`. First every thread regresses V on X over its own
+chunks of 4,096 particles, and the barrier's completion function sums the chunk
+accumulators and builds the leverage row. Then the threads move their particles and collect
+what the next step needs: mean and variance per chunk (merged with Chan's pairwise update),
+and the particles beyond the previous step's 0.2% quantiles, from which the 0.1% quantiles
+that bound the regression grid are selected exactly. If too few particles cross a
+threshold, that step falls back to a selection over all of them. Each chunk owns its random
+stream and the accumulators are summed in chunk order, so one thread and five threads give
+the same bits (a test checks it). The local variance comes in as a table, one row per step
+on a uniform strike grid, so the C++ side never calls back into Python.
+
+On the 83-day SPY expiry from the 7 November snapshot at 32 steps a day (1,888 steps), with
+200,000 particles:
+
+| | kernel | conditional |
+|---|---|---|
+| numpy | 65.0 s | |
+| C++, 1 thread | 12.7 s | 21.5 s |
+| C++, 16 threads | 2.7 s | 3.9 s |
+
+`build/bench_lsv` times the same loop on a synthetic surface. The first working version
+took 57.3 ns per particle step on one thread for the kernel and 103 ns for the conditional
+estimator. Drawing the QE normal from the ziggurat instead of inverting a uniform took the
+kernel to 55.1, and `nth_element` instead of `partial_sort_copy` for the chunk tails to
+51.6. The threshold filter above, a stored reciprocal in the grid lookups, fewer divisions
+in the QE step and `sqrt(s * s + h * h)` instead of `std::hypot` then brought it to 34.1
+(conditional: 65.9).
+
+The kernel is the part with a free parameter. Muguruza (2019, "Not so particular about
+calibration") removes it. Given the variance path over one step, the log-spot increment of
+the scheme is Gaussian,
+
+    X(t + dt) = mu + s Z,   mu = X(t) - 1/2 L^2 vbar dt + L rho dW_v,
+                            s = L sqrt((1 - rho^2) vbar dt),
+
+with dW_v backed out of the QE variance step. The density of X(t + dt) is then the average
+of the particles' Gaussian densities, and
+
+    E[V | X = k] = sum_i V_i phi((k - mu_i) / s_i) / s_i  /  sum_i phi((k - mu_i) / s_i) / s_i
+
+has an unbiased numerator and denominator and no bandwidth. A test draws V from a gamma law
+and X given V from N(0, V), where V given X = k is generalized inverse Gaussian with a
+closed-form mean, and the estimator matches it to 0.5%. With Feller satisfied it reprices a
+flat local vol as well as the kernel does.
+
+It fails on SPY. The fitted Heston base has a Feller ratio 2 kappa theta / xi^2 of 0.18, so
+many particles sit near zero variance with a tiny s, and the weights 1/s are heavy-tailed.
+The sums are right on average, but a typical sample misses the spikes, overstates
+E[V | X] and understates the leverage: the vanillas come out 0.85 to 1.15 vol points low
+(green, right). Flooring the width at sqrt(s^2 + (0.1 h)^2), with h the kernel bandwidth,
+fixes it. That floor is a Gaussian kernel of width 0.1 h applied to the conditional density
+instead of to the particles, so the estimator keeps the conditioning and takes on a tenth
+of the kernel's smoothing. `estimator="conditional"` uses it by default (`smooth=0.1`;
+`smooth=0` is Muguruza's estimator).
+
+With the floor, both estimators reprice the 90% to 104% strikes within 0.07 vol points at
+200,000 particles. The difference shows in the barrier (left). The kernel's up-and-out call
+moves from 15.36 at 25,000 particles to 15.19 at 400,000, as its O(h^2) bias shrinks with
+h proportional to n^(-1/5). The conditional estimator prices it between 15.10 and 15.13 at
+every size. The spread across calibration seeds is about the same for both (0.117 and 0.130
+dollars at 25,000 particles, 0.033 and 0.036 at 400,000). What the conditioning removes is
+the drift: its price does not move with the particle count, and the kernel's is still moving
+toward it at 400,000.
 
 ### Discrete dividends and implied borrow
 
