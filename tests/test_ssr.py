@@ -1,10 +1,16 @@
+from dataclasses import astuple, replace
+
 import numpy as np
 import pytest
 from scipy.integrate import dblquad, quad
+from scipy.interpolate import CubicSpline
 
-from vollab import bergomi, ssr, surface
+from vollab import bergomi, calib, ssr, surface
 from vollab import nfactor as nf
+from vollab import rough_heston as rh
+from vollab.heston import Heston
 from vollab.history import Series
+from vollab.varswap import ForwardVariance
 
 
 def fast(xi=0.04, **kw):
@@ -169,3 +175,106 @@ def test_skew_at_interpolates_power_law():
     T = np.array([0.02, 0.08, 0.32])
     smiles = [smile(t, -0.2 * t**-0.4) for t in T[::-1]]
     assert ssr.skew_at(smiles, [0.04, 0.16]) == pytest.approx(-0.2 * np.array([0.04, 0.16]) ** -0.4)
+
+
+HESTON = Heston(0.04, 1.5, 0.06, 0.6, -0.7)
+
+
+def rough(nu=0.3, lam=0.3, H=0.1, n=200):
+    return rh.RoughHeston(0.04, lam, 0.04, nu, -0.7, H, n)
+
+
+def test_affine_heston_against_bumped_prices():
+    T, k, e = 0.5, 1e-4, 1e-5
+    out = ssr.affine(HESTON, [T])
+    v = calib.model_vols(HESTON, 1.0, np.exp([-k, 0.0, k]), T)
+    up, dn = (calib.model_vols(replace(HESTON, v0=HESTON.v0 + d), 1.0, [1.0], T) for d in (e, -e))
+    assert out.atm[0] == pytest.approx(v[1], rel=1e-7)
+    assert out.skew[0] == pytest.approx((v[2] - v[0]) / (2 * k), rel=1e-5)
+    assert out.beta[0] == pytest.approx(HESTON.rho * HESTON.xi * (up - dn)[0] / (2 * e), rel=1e-5)
+
+
+def test_affine_quadrature_converged():
+    T = [0.01, 2.0]
+    base = ssr.affine(HESTON, T).ratio
+    for panels, order in ((64, 16), (32, 32)):
+        assert ssr.affine(HESTON, T, panels, order).ratio == pytest.approx(base, rel=1e-10)
+
+
+def test_affine_heston_short_end_is_two():
+    assert ssr.affine(HESTON, [1e-4]).ratio[0] == pytest.approx(2.0, abs=2e-3)
+
+
+def test_rough_at_one_half_is_heston():
+    m = rh.RoughHeston(*astuple(HESTON)[:4], HESTON.rho, 0.5, 400)
+    T = [0.1, 1.0]
+    assert ssr.affine(m, T).ratio == pytest.approx(ssr.affine(HESTON, T).ratio, rel=2e-6)
+
+
+def test_rough_skew_against_bumped_strikes():
+    m, T, k = rough(n=400), 0.25, 1e-3
+    v = calib.model_vols(m, 1.0, np.exp([-k, 0.0, k]), T)
+    out = ssr.affine(m, [T])
+    assert out.atm[0] == pytest.approx(v[1], rel=1e-7)
+    assert out.skew[0] == pytest.approx((v[2] - v[0]) / (2 * k), rel=1e-4)
+
+
+def test_rough_shock_is_the_resolvent_convolution():
+    m, T = rough(nu=0.4, lam=2.0, n=800), 0.5
+    a = np.array([1.0, 5.0, 20.0]) - 0.5j
+    h, f = rh.fractional_adams(a, T, m.alpha, m.lam, m.nu, m.rho, m.n_steps)
+    tau = np.linspace(0.0, T, m.n_steps + 1)
+    dpsi = m.exponents(a, T)[1]
+
+    def conv(g, part):
+        def f(s):
+            return m.nu * rh.mittag_leffler(-m.lam * s**m.alpha, m.alpha, m.alpha) * part(g(T - s))
+
+        return quad(f, 0.0, T, weight="alg", wvar=(m.alpha - 1.0, 0.0), limit=200)[0]
+
+    for i in range(len(a)):
+        g = CubicSpline(tau, f[i] + m.lam * h[i])
+        parts = [conv(g, p) for p in (np.real, np.imag)]
+        assert complex(*parts) == pytest.approx(dpsi[i], rel=1e-5)
+
+
+def test_rough_short_end_tends_to_h_plus_three_halves():
+    m = rough()
+    gap = ssr.affine(m, [1e-6, 1e-8, 1e-10]).ratio - (m.H + 1.5)
+    assert np.all(gap > 0) and gap[-1] < 2e-3
+    assert gap[1] / gap[0] == pytest.approx(100.0 ** (-2 * m.H), rel=0.05)
+
+
+@pytest.mark.parametrize("lam", [0.0, 2.0])
+def test_rough_small_vol_of_vol_is_first_order(lam):
+    T = [0.1, 1.0]
+    a = 0.6
+    first = ssr.first_order(lambda u: u ** (a - 1) * rh.mittag_leffler(-lam * u**a, a, a), T)
+    gaps = [np.abs(ssr.affine(rough(nu, lam), T).ratio - first).max() for nu in (0.1, 0.001)]
+    assert gaps[0] > 5e-3
+    assert gaps[1] < 2e-4
+
+
+def test_rough_xi_with_flat_curve_matches_rough():
+    m = rough(lam=0.0)
+    flat = rh.RoughHestonXi(ForwardVariance(np.array([5.0]), np.array([0.2])), 0.0, 0.3, -0.7, 0.1)
+    T = [0.05, 1.0]
+    assert ssr.affine(flat, T).ratio == pytest.approx(ssr.affine(m, T).ratio, rel=1e-6)
+
+
+def test_lift_ssr_converges_to_rough():
+    m, T = rough(), [0.05, 1.0]
+    want = ssr.affine(m, T).ratio
+    errs = [
+        np.abs(ssr.affine(rh.LiftedHeston.from_rough(m, n), T).ratio - want).max()
+        for n in (10, 40, 160)
+    ]
+    assert errs[0] > errs[1] > errs[2]
+    assert errs[2] < 1e-2
+
+
+def test_cutoff_refuses_a_blown_up_riccati():
+    m = rh.LiftedHeston.from_rough(rough(), 10, n_steps=4)
+    with pytest.raises(ValueError, match="above 1"):
+        ssr.affine(m, [2.0])
+
