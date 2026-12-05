@@ -3165,3 +3165,71 @@ Next: SSR for the rough and two-factor rough models (Friz and Gatheral's affine 
 the rough Heston check), a daily ATM vol series from the snapshot job so the market SSR uses
 ATM vols, and a lower-variance skew estimator for nu near 10 (conditional on the integrated
 variance, or QMC on the factor draws).
+
+## 2026-12-05: Exact SSR for affine models, rough Bergomi by Monte Carlo
+
+Built:
+
+- `exponents(u, T)` on `Heston`, `RoughHeston`, `RoughHestonXi` and `LiftedHeston`: the log
+  characteristic function and its derivative along the forward variance shock, D psi. For
+  Heston that is nu D; for the rough and lifted models it is nu h(T), the Riccati solution the
+  Adams and lifted schemes already compute, because h = kappa * g / nu with kappa the
+  Mittag-Leffler resolvent kernel. `cf` is now exp of the first part.
+- `ssr.affine`: Friz and Gatheral's characteristic-function SSR, returning ratio, beta, skew
+  and ATM vol. Gauss-Legendre on 32 geometric panels in u, cutoff by doubling until |phi| is
+  below 1e-13, and a hard stop if |phi(u - i/2)| exceeds 1.
+- `rbergomi.ssr_parts` and `ssr_first_order`: analytic first-order beta and skew of rough
+  Bergomi on any curve, the singular inner integral exact cell by cell.
+- `rbergomi.shock` and `rbergomi.ssr`: the exact Monte Carlo SSR. A move in W at time 0
+  multiplies xi(u) by exp(e eta sqrt(2H) u^(H - 1/2)); the cell average of the kernel stands in
+  for its value on the left-point grid. Same two control variates as `nfactor.ssr`.
+- `examples/spx_ssr_rough.py` and `docs/spx_ssr_rough.png`.
+
+Checks:
+
+- Heston beta against rho nu d sigma / d v0 from bumped COS prices, skew against strike bumps,
+  both to 1e-5. Rough Heston at H = 1/2 equals Heston to 2e-6.
+- Resolvent identity (kappa * g)(T) = nu h(T) by quadrature with the Mittag-Leffler kernel,
+  1e-5 at lambda = 2. Rough skew against strike bumps to 1e-4.
+- Short end of rough Heston: gap to H + 3/2 of 0.018 at T = 1e-5 down to 0.0017 at 1e-10,
+  shrinking like T^(2H). nu -> 0 gives `ssr.first_order` of the resolvent kernel within 2e-4.
+  Lifted Heston converges to it (0.093, 0.017, 0.004 at 10, 40, 160 factors).
+- Rough Bergomi first order: H + 3/2 flat, closed-form skew to 1e-5, a rising curve against
+  nested quadrature to 1e-5, shock cells integrate the kernel to 1e-12, Monte Carlo at
+  eta = 0.03 equals first order to 2e-3, two seeds at eta = 1 within 5%.
+
+Found along the way:
+
+- Uniform Gauss-Legendre panels on [0, cutoff] resolve the skew and beta integrals but not the
+  ATM price: its integrand is a Lorentzian of width 1/2 at u = 0, and the ATM vol at T = 0.01
+  came out 0.065 instead of 0.200 while the ratio was right (the prefactor cancels). Geometric
+  panels fixed it.
+- A lifted model with too few steps produces a Riccati solution that is enormous but finite,
+  with a hugely negative real part, so the cutoff test passed on garbage. |phi(u - i/2)| <= 1
+  holds for any martingale, so that is now the check.
+- The rough Heston short end converges to H + 3/2 slowly: 1.63 at T = 1e-4 for H = 0.1.
+
+Results (6 / 13 / 17 Nov, maturities 9 / 30 / 93 / 184 / 365 days):
+
+- Rough Heston: 1.82 / 1.83 / 1.80 / 1.71 / 1.57, 1.87 / 2.09 / 2.02 / 1.90 / 1.69,
+  1.73 / 1.81 / 1.85 / 1.79 / 1.70, with fitted H 0.32, 0.45 and 0.25. The fit does not pin H.
+- Rough Bergomi (H 0.105 to 0.129, 0.30 to 0.39 vol points): 1.70 / 1.72 / 1.76 / 1.78 / 1.83,
+  1.71 / 1.74 / 1.87 / 1.99 / 2.17, 1.69 / 1.67 / 1.65 / 1.64 / 1.68, standard errors 0.02 to
+  0.11. On 17 Nov it is within 0.1 of the 2-year market ratio everywhere.
+- Exact rough Bergomi sits 0.06 to 0.17 above its first order on 17 Nov.
+- Same 17 Nov rough Heston parameters on other curves: flat 1.83 at 30 to 60 days, rising
+  (0.6 to 1.4 times the level over a year) 1.95, falling 1.77. The fitted stepped curve makes
+  the ratio wiggle between 1.72 and 1.85.
+
+Notes:
+
+- The ratio formula only needs the two integrals int Re[D psi phi] / (u^2 + 1/4) and
+  int u Im phi / (u^2 + 1/4); the e^(w/8) and sqrt(2 / (pi T)) cancel. Beta and skew are kept
+  separately anyway, since the tests check each against bumps.
+- The rough Bergomi skew is still the noisy part: 6% to 8% between seeds at eta = 1.5 and
+  20,000 paths.
+
+Next: the SSR of the two-factor rough model (not Markov in the curve, so the shock has to go
+into both Volterra drivers), a lower-variance skew estimator (QMC on the Brownian draws or
+conditioning on integrated variance), and the market SSR from daily ATM vols once the snapshot
+job has enough closes.
