@@ -7,6 +7,7 @@
 
 #include "vl/divlattice.hpp"
 #include "vl/greeks.hpp"
+#include "vl/lsv.hpp"
 #include "vl/mc.hpp"
 #include "vl/normal.hpp"
 #include "vl/parallel.hpp"
@@ -41,7 +42,7 @@ std::size_t count(int64_t n) {
 
 extern "C" {
 
-int vl_abi_version(void) { return 10; }
+int vl_abi_version(void) { return 11; }
 
 const char* vl_last_error(void) { return last_error.c_str(); }
 
@@ -182,4 +183,52 @@ int vl_dividend_lattice(double S, double T, double r, double q, int call, const 
         vl::DividendLattice(o).price({K, m}, {sigma, m}, {out, m}, threads_arg(threads));
     });
 }
+int vl_conditional_mean(const double* x, const double* y, const double* s, int64_t n, double h,
+                        double lo, double hi, int64_t n_grid, int threads, double* out) {
+    return guarded([&] {
+        const auto m = count(n), g = count(n_grid);
+        const std::span<const double> width = s ? std::span(s, m) : std::span<const double>();
+        vl::conditional_mean(std::span(x, m), std::span(y, m), width, h, {lo, hi, g},
+                             std::span(out, g), threads_arg(threads));
+    });
+}
+
+int vl_lsv_calibrate(double v0, double kappa, double theta, double xi, double rho,
+                     const double* t, int n_steps, double k_lo, double k_hi, int n_k,
+                     const double* lv, int n_grid, int n_lv, double bw, double tail,
+                     int conditional, double smooth, uint64_t seed, int threads, int64_t n_paths,
+                     double* lo, double* hi, double* values) {
+    return guarded([&] {
+        if (n_steps < 1 || n_k < 2 || n_grid < 2 || n_lv < 2)
+            throw std::invalid_argument("bad grid sizes");
+        const auto ns = static_cast<std::size_t>(n_steps), nk = static_cast<std::size_t>(n_k);
+        const auto nl = static_cast<std::size_t>(n_lv);
+        vl::LsvSpec spec{std::span(t, ns + 1), {{k_lo, k_hi, nk}, std::span(lv, ns * nk)}};
+        spec.n_grid = static_cast<std::size_t>(n_grid);
+        spec.n_lv = nl;
+        spec.kappa = bw;
+        spec.tail = tail;
+        spec.smooth = smooth;
+        spec.regression = conditional ? vl::Regression::conditional : vl::Regression::kernel;
+        vl::lsv_calibrate({v0, kappa, theta, xi, rho}, spec, count(n_paths), seed,
+                          threads_arg(threads),
+                          {std::span(lo, ns), std::span(hi, ns), std::span(values, ns * nl)});
+    });
+}
+
+int vl_lsv_paths(double v0, double kappa, double theta, double xi, double rho, const double* t,
+                 int n_steps, const double* lo, const double* hi, const double* values, int n_lv,
+                 int every, uint64_t seed, int threads, int64_t n_paths, double* out) {
+    return guarded([&] {
+        if (n_steps < 1 || n_lv < 1 || every < 1) throw std::invalid_argument("bad grid sizes");
+        const auto ns = static_cast<std::size_t>(n_steps), nl = static_cast<std::size_t>(n_lv);
+        const auto n = count(n_paths);
+        const vl::LeverageIn lev{std::span(t, ns + 1), std::span(lo, ns), std::span(hi, ns),
+                                 std::span(values, ns * nl), nl};
+        const std::size_t rows = ns / static_cast<std::size_t>(every) + 1;
+        vl::lsv_paths({v0, kappa, theta, xi, rho}, lev, n_steps, every, seed, threads_arg(threads),
+                      n, std::span(out, rows * n));
+    });
+}
+
 }

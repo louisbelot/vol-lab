@@ -65,6 +65,21 @@ VL_API int vl_dividend_lattice(double S, double T, double r, double q, int call,
                                const double* exercise, int64_t n_ex, int n, const double* K,
                                const double* sigma, int64_t n_k, int threads, double* out);
 
+VL_API int vl_conditional_mean(const double* x, const double* y, const double* s, int64_t n,
+                               double h, double lo, double hi, int64_t n_grid, int threads,
+                               double* out);
+
+VL_API int vl_lsv_calibrate(double v0, double kappa, double theta, double xi, double rho,
+                            const double* t, int n_steps, double k_lo, double k_hi, int n_k,
+                            const double* lv, int n_grid, int n_lv, double bw, double tail,
+                            int conditional, double smooth, uint64_t seed, int threads,
+                            int64_t n_paths, double* lo, double* hi, double* values);
+
+VL_API int vl_lsv_paths(double v0, double kappa, double theta, double xi, double rho,
+                        const double* t, int n_steps, const double* lo, const double* hi,
+                        const double* values, int n_lv, int every, uint64_t seed, int threads,
+                        int64_t n_paths, double* out);
+
 #ifdef __cplusplus
 }
 #endif
