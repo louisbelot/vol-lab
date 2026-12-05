@@ -6,6 +6,8 @@ from typing import ClassVar, NamedTuple
 
 import numpy as np
 from numpy.typing import ArrayLike
+from scipy.integrate import trapezoid
+from scipy.signal import lfilter
 from scipy.special import ndtr, roots_hermitenorm
 
 from vollab import rbergomi as rb
@@ -302,6 +304,69 @@ def atm_skew(m: Model, T: ArrayLike) -> np.ndarray:
     T = np.asarray(T, dtype=float)
     lr = ou.first_order() * ou.rho
     return sum(c * _ramp(k, T) for c, k in zip(lr, ou.k, strict=True)) / (2 * T * T)
+
+
+def _first(ou: OUBergomi, T: float, n: int) -> tuple[float, float]:
+    u = np.linspace(0.0, T, n + 1)
+    h = T / n
+    xi = ou.forward_variance(u)
+    var = trapezoid(xi, u) / T
+    level = ramp = 0.0
+    for c, k in zip(ou.first_order() * ou.rho, ou.k, strict=True):
+        a = np.exp(-k * h)
+        A = -np.expm1(-k * h) / k
+        seg = xi[:-1] * A + np.diff(xi) * (A - h * a) / (k * h)
+        inner = np.r_[lfilter([1.0], [1.0, -a], seg[::-1])[::-1], 0.0]
+        level += c * inner[0]
+        ramp += c * trapezoid(np.sqrt(xi) * inner, u)
+    beta = level / (2 * T * np.sqrt(var * xi[0]))
+    return beta, ramp / (2 * var**1.5 * T * T)
+
+
+def ssr_first_order(m: Model, T: ArrayLike, n: int = 4096) -> np.ndarray:
+    ou = m.ou
+    parts = [_first(ou, t, n) for t in np.atleast_1d(np.asarray(T, dtype=float))]
+    return np.array([b / s for b, s in parts])
+
+
+class Ssr(NamedTuple):
+    ratio: np.ndarray
+    beta: np.ndarray
+    skew: np.ndarray
+    atm: np.ndarray
+
+
+def _mc_parts(ou, cv, s0, t, dk, eps, mc):
+    K = np.exp([-dk, 0.0, dk])
+    lo, atm, hi = smooth_iv(ou, K, t, **mc)
+    up, dn = (smooth_iv(shock(ou, e * ou.rho), 1.0, t, **mc)[0] for e in (eps, -eps))
+    return np.array([(up - dn) / (2 * eps * s0), (hi - lo - cv[2] + cv[0]) / (2 * dk), atm])
+
+
+def ssr(
+    m: Model,
+    T: ArrayLike,
+    n_steps: int,
+    n_paths: int,
+    seed: int = 0,
+    eps: float = 1e-3,
+    width: float = 0.1,
+    small: float = 1e-3,
+) -> Ssr:
+    ou = m.ou
+    flat = OUBergomi(ou.xi, ou.w, np.zeros_like(ou.B), ou.k, ou.rho)
+    lin = OUBergomi(ou.xi, ou.w, small * ou.B, ou.k, ou.rho)
+    s0 = float(np.sqrt(ou.forward_variance(0.0)))
+    mc = dict(n_steps=n_steps, n_paths=n_paths, seed=seed)
+    rows = []
+    for t in np.atleast_1d(np.asarray(T, dtype=float)):
+        dk = width * s0 * np.sqrt(t)
+        cv = smooth_iv(flat, np.exp([-dk, 0.0, dk]), t, **mc)
+        full = _mc_parts(ou, cv, s0, t, dk, eps, mc)
+        part = _mc_parts(lin, cv, s0, t, dk, eps, mc) / small
+        beta, skew = full[:2] - part[:2] + _first(ou, t, 4096)
+        rows.append((beta / skew, beta, skew, full[2]))
+    return Ssr(*map(np.array, zip(*rows, strict=True)))
 
 
 class VixLaw(NamedTuple):

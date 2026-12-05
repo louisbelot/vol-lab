@@ -1,8 +1,9 @@
 import numpy as np
 import pytest
+from scipy.integrate import dblquad, quad
 
+from vollab import bergomi, ssr, surface
 from vollab import nfactor as nf
-from vollab import ssr, surface
 from vollab.history import Series
 
 
@@ -29,6 +30,50 @@ def test_exponential_limits():
     assert R[1] == pytest.approx(1000.0 / 999.0, rel=1e-9)
 
 
+def test_kernel_bergomi_one_factor_matches_closed_form():
+    K = bergomi.OneFactor(eta=1.5, H=0.1)
+    m = nf.OUBergomi(0.04, [1.0], [[K(0.0)]], [K.decay], [-0.8])
+    T = np.array([0.02, 0.1, 0.5, 1.5])
+    assert nf.ssr_first_order(m, T) == pytest.approx(ssr.first_order(K, T), rel=1e-6)
+
+
+def test_first_order_flat_matches_kernel_formula():
+    m = fast().ou
+    lr = m.first_order() * m.rho
+
+    def kappa(u):
+        return float(np.sum(lr * np.exp(-m.k * u)))
+
+    T = np.array([0.01, 0.08, 0.5, 1.0])
+    assert nf.ssr_first_order(m, T) == pytest.approx(ssr.first_order(kappa, T), rel=1e-6)
+
+
+def test_first_order_skew_matches_atm_skew_on_flat_curve():
+    m = fast()
+    T = np.array([0.02, 0.25, 1.0])
+    skew = np.array([nf._first(m.ou, t, 4096)[1] for t in T])
+    assert skew == pytest.approx(nf.atm_skew(m, T), rel=1e-6)
+
+
+def test_first_order_with_curve_against_double_quadrature():
+    def xi(u):
+        return 0.02 + 0.03 * (1 - np.exp(-2.0 * np.asarray(u)))
+
+    m = two(xi=xi)
+    lr = m.first_order() * m.rho
+
+    def kappa(u):
+        return float(np.sum(lr * np.exp(-m.k * u)))
+
+    T = 0.7
+    var = quad(xi, 0.0, T)[0] / T
+    level = quad(lambda u: xi(u) * kappa(u), 0.0, T, epsrel=1e-12)[0]
+    ramp = dblquad(lambda u, t: np.sqrt(xi(t)) * xi(u) * kappa(u - t), 0.0, T, lambda t: t, T)[0]
+    beta = level / (2 * T * np.sqrt(var * xi(0.0)))
+    skew = ramp / (2 * var**1.5 * T * T)
+    assert nf._first(m, T, 4096) == pytest.approx((beta, skew), rel=1e-6)
+
+
 def test_shock_on_one_term_is_a_new_curve():
     m = two()
     h = np.array([0.4, -0.3])
@@ -53,6 +98,26 @@ def test_zero_shock_changes_nothing():
 def test_shock_shape_checked():
     with pytest.raises(ValueError, match="shape"):
         nf.shock(two(), [0.1])
+
+
+@pytest.mark.parametrize("scale", [0.1, 1.0])
+def test_exact_matches_first_order_at_small_vol_of_vol(scale):
+    m = two(scale)
+    r = nf.ssr(m, [0.1, 0.5], 64, 20_000, seed=0)
+    assert r.ratio == pytest.approx(nf.ssr_first_order(m, [0.1, 0.5]), rel=5e-3 * scale + 1e-3)
+
+
+def test_exact_is_seed_stable_and_near_first_order_on_fast_factor():
+    m = fast()
+    a, b = (nf.ssr(m, 0.1, 64, 20_000, seed=s) for s in (0, 1))
+    assert a.ratio == pytest.approx(b.ratio, rel=0.05)
+    assert a.ratio == pytest.approx(nf.ssr_first_order(m, 0.1), rel=0.06)
+    assert a.skew < 0.0 and a.beta < 0.0
+
+
+def test_exact_atm_close_to_root_mean_variance():
+    r = nf.ssr(two(), 0.25, 32, 10_000, seed=0)
+    assert r.atm == pytest.approx(0.2, abs=2e-3)
 
 
 def series(d, x):
