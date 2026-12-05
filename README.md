@@ -499,6 +499,9 @@ in about 35 minutes. `python examples/spx_vix_markov.py` puts classical one- and
 Bergomi, the two mixtures and the two-factor rough model on the same closes and draws
 `docs/spx_vix_markov.png` in about 90 minutes. `python examples/spx_vix_fast.py` adds a
 fast skew factor to the OU mixture and draws `docs/spx_vix_fast.png` in about 40 minutes.
+`python examples/spx_ssr.py` measures the skew-stickiness ratio of SPX and of the fitted
+models and draws `docs/spx_ssr.png` in about 35 minutes; `python examples/spx_vix_k0.py`
+profiles the fast factor's rate in about 40 minutes.
 `python examples/spy_rbergomi_vix.py` adds the VIX smiles to the SPY
 curve fit on 6 November and draws `docs/spy_rbergomi_vix.png` in about 2 minutes. The SPY
 ones take 50 to 80 seconds each, most of it de-Americanizing 5,000 strikes three times
@@ -3314,6 +3317,114 @@ curves up there (picture below). Several fits hit a bound: nu = 10 in all six, r
 the fast fits, so the loadings want more room than the parameterization gives.
 
 ![fast skew factor fitted to SPX and VIX](docs/spx_vix_fast.png)
+
+### Skew-stickiness ratio
+
+A model that fits today's smile can still move it the wrong way tomorrow. Bergomi's
+skew-stickiness ratio measures that: regress the daily change of the ATM implied vol of a
+fixed maturity T on the daily log return, beta(T) = E[d sigma_ATM d ln S] / E[(d ln S)^2],
+and divide by the ATM skew S(T) = d sigma / d ln K. R = 1 means the smile is sticky in
+strike, R = 0 sticky in moneyness. Bergomi reports values around 1.5 for index options from
+a month to a few years.
+
+`ssr.first_order(kernel, T)` is the order-one answer for a forward variance model
+d xi^u = xi^u sum_i omega_i K_i(u - t) dW_i with a flat curve, where only
+kappa(u) = sum_i omega_i rho_i K_i(u) matters:
+
+    R(T) = T int_0^T kappa(u) du / int_0^T (T - u) kappa(u) du
+
+An exponential kernel gives 2 as T -> 0 and 1 as T -> infinity, a power law u^(H - 1/2) gives
+H + 3/2 at every maturity (the short-end limit Friz and Gatheral prove in "Computing the SSR"
+and Fukasawa in "On the skew stickiness ratio"). `nfactor.ssr_first_order` does the same for
+any curve: the inner integrals int_t^T xi(u) e^(-k (u - t)) du are integrated exactly on each
+segment of a piecewise-linear curve and swept backwards with one `lfilter` call per factor,
+so a fast factor with k0 = 250 costs the same as a slow one.
+
+`nfactor.ssr` drops the order-one approximation. Fukasawa points out that the usual
+derivation replaces the ATM vol by the root mean forward variance; here the ATM vol is the
+model's own. For the N-factor OU models the state is the factor vector X, and
+Cov(dX_i, d ln S) / Var(d ln S) = rho_i / sqrt(v0), so
+
+    beta(T) = (1 / sqrt(v0)) d/de sigma_ATM(T; X0 = e rho) at e = 0
+
+`nfactor.Shocked` starts the factors at X0 = h, which adds h_i e^(-k_i t) to each factor path
+and leaves the noise alone. The derivative is a central difference on common random numbers
+through the conditional (mixing) estimator, so it is smooth and stable to a few parts in a
+thousand. The skew is the hard part: its Monte Carlo estimate carries an offset from the
+sample's own skewness that scales with the vol of vol, 12% between two seeds of 40,000 paths
+on a moderate two-factor model. Two control variates fix that. The flat model (all loadings
+zero) on the same paths has skew exactly 0. The same model with every loading scaled by
+1e-3, divided by 1e-3, is the Monte Carlo's own first-order part, which is replaced by the
+analytic one. That also removes the left-point discretization bias of the first-order term
+(2.5% on beta at 64 steps). The seed spread drops to 0.3% on the moderate model and under 3%
+on the fast mixture.
+
+The market side needs a time series of ATM vols, which the cached chains don't have.
+`ssr.beta` regresses daily changes of Cboe's VIX9D, VIX, VIX3M, VIX6M and VIX1Y (9 to 365
+days, in vol units) on daily SPX log returns, and `ssr.skew_at` interpolates the SPX ATM skew
+(the linear coefficient of a quadratic fit on the 25 to 75 delta band) in log-log to the same
+maturities, averaged over the three cached closes (6, 13 and 17 Nov). The indices are
+variance-swap vols, not ATM vols; at order one in vol of vol both move with the root mean
+forward variance, so their beta is the same. `examples/spx_ssr.py` prints:
+
+| days | 9 | 30 | 93 | 184 | 365 |
+|---|---|---|---|---|---|
+| SPX ATM skew, mean of 3 closes | -1.46 | -1.06 | -0.65 | -0.48 | -0.33 |
+| beta, 1 year to 17 Nov | -2.51 | -1.73 | -1.03 | -0.73 | -0.42 |
+| beta, 2 years | -2.56 | -1.79 | -1.13 | -0.81 | -0.53 |
+| beta, 5 years | -1.80 | -1.32 | -0.90 | -0.67 | -0.43 |
+| market SSR, 1 year | 1.72 | 1.63 | 1.58 | 1.53 | 1.27 |
+| market SSR, 2 years | 1.76 | 1.68 | 1.74 | 1.70 | 1.60 |
+| market SSR, 5 years | 1.23 | 1.24 | 1.39 | 1.39 | 1.32 |
+
+Regression standard errors are 0.03 to 0.08 on the ratio. The window matters more than the
+noise: the last two years give 1.6 to 1.75 at every maturity, five years give 1.2 to 1.4,
+and both sit on either side of Bergomi's 1.5. The ratio uses this November's skew for every
+window, so the 5-year row mixes skew and beta from different regimes.
+
+The models are the fast mixture and the OU mixture with rates 8 and 0.35 (the fast mixture
+with nu0 = 0), fitted to SPX and VIX on 6 and 13 Nov as in the previous section, then 8 seeds
+of 50,000 paths and 256 steps at each maturity:
+
+| days | 9 | 30 | 93 | 184 | 365 |
+|---|---|---|---|---|---|
+| fast, 6 Nov, exact | 1.67 | 1.54 | 1.55 | 1.54 | 1.49 |
+| fast, 6 Nov, first order | 1.78 | 1.58 | 1.36 | 1.23 | 1.16 |
+| two factors, 6 Nov, exact | 1.96 | 2.05 | 2.11 | 1.85 | 1.56 |
+| two factors, 6 Nov, first order | 1.94 | 1.79 | 1.46 | 1.27 | 1.18 |
+| fast, 13 Nov, exact | 1.88 | 2.15 | | | |
+| two factors, 13 Nov, exact | 2.13 | 3.20 | | | |
+
+On 6 Nov the fast mixture's exact SSR is flat at 1.5 to 1.7 from 9 days to a year, 0.1 to 0.2
+under the 2-year market numbers and within 0.1 of the 1-year ones out to six months. The
+two-factor model without the fast factor sits at 2 out to three months: its ATM vol moves
+twice as far as a sticky-strike smile would move it. First order gets the short end right
+and is 0.2 to 0.65 too low past three months for both models; with nu = 10 (on its bound in
+every fit) the order-one expansion is well outside its range. On 13 Nov the fitted skews
+vanish past 60 days (-0.04 at 93 days against -0.61 in the market that day), so the ratio
+there is noise over noise; the table leaves it out and the chart only draws a ratio where the
+model's skew is at least 4 standard errors from 0. At 9 days the two models give 1.9 and 2.1.
+
+![skew-stickiness ratio](docs/spx_ssr.png)
+
+The k0 = 50 of the fast factor was a guess. `examples/spx_vix_k0.py` profiles it: refit
+everything else at k0 = 20, 50, 100 and 250, warm-starting each from the previous fit.
+
+| k0 | 20 | 50 | 100 | 250 |
+|---|---|---|---|---|
+| 6 Nov cost | 0.0093 | 0.0084 | 0.0083 | 0.0101 |
+| 6 Nov SPX vol RMSE | 2.14 | 1.54 | 1.72 | 2.12 |
+| 6 Nov nu0 | 2.96 | 10.24 | 20.00 | 20.00 |
+| 6 Nov ATM skew 7 / 31 / 93 days | 1.23 / 0.64 / 0.32 | 1.94 / 0.94 / 0.45 | 2.48 / 1.06 / 0.48 | 1.67 / 0.69 / 0.33 |
+| 13 Nov cost | 0.0266 | 0.0263 | 0.0269 | 0.0287 |
+| 13 Nov SPX vol RMSE | 3.10 | 2.91 | 2.67 | 3.53 |
+| 13 Nov nu0 | 2.15 | 5.88 | 14.76 | 20.00 |
+
+Market skew was 1.59 / 1.14 / 0.72 on 6 Nov and 1.53 / 0.99 / 0.61 on 13 Nov. The objective
+is flat between 50 and 100 on both days and rises at 250, where nu0 sits on its bound of 20:
+a faster factor needs a larger loading to put the same skew in at a week, and the bound stops
+it. k0 = 50 stays. No k0 helps the 93-day skew (0.33 to 0.48 against 0.72); that is the slow
+factors' job.
 
 ### Realized volatility from daily bars
 
