@@ -32,9 +32,12 @@ class Heston:
         D = (b - d) / xi**2 * (1.0 - e) / (1.0 - g * e)
         return C, D
 
-    def cf(self, u: ArrayLike, T: float) -> np.ndarray:
+    def exponents(self, u: ArrayLike, T: float) -> tuple[np.ndarray, np.ndarray]:
         C, D = self.cd(u, T)
-        return np.exp(C + D * self.v0)
+        return C + D * self.v0, self.xi * D
+
+    def cf(self, u: ArrayLike, T: float) -> np.ndarray:
+        return np.exp(self.exponents(u, T)[0])
 
     def integrated_variance(self, T: float) -> float:
         return self.theta * T + (self.v0 - self.theta) * -np.expm1(-self.kappa * T) / self.kappa

@@ -86,12 +86,15 @@ class RoughHeston:
     def alpha(self) -> float:
         return self.H + 0.5
 
-    def cf(self, u: ArrayLike, T: float) -> np.ndarray:
+    def exponents(self, u: ArrayLike, T: float) -> tuple[np.ndarray, np.ndarray]:
         u = np.asarray(u, dtype=complex)
         h, f = fractional_adams(u.ravel(), T, self.alpha, self.lam, self.nu, self.rho, self.n_steps)
         dt = T / self.n_steps
         log = self.lam * self.theta * np.trapezoid(h, dx=dt) + self.v0 * np.trapezoid(f, dx=dt)
-        return np.exp(log).reshape(u.shape)
+        return log.reshape(u.shape), (self.nu * h[:, -1]).reshape(u.shape)
+
+    def cf(self, u: ArrayLike, T: float) -> np.ndarray:
+        return np.exp(self.exponents(u, T)[0])
 
     def mean_variance(self, t: ArrayLike) -> np.ndarray:
         t = np.asarray(t, dtype=float)
@@ -140,7 +143,7 @@ class RoughHestonXi:
 
     alpha = RoughHeston.alpha
 
-    def cf(self, u: ArrayLike, T: float) -> np.ndarray:
+    def exponents(self, u: ArrayLike, T: float) -> tuple[np.ndarray, np.ndarray]:
         u = np.asarray(u, dtype=complex)
         h, f = fractional_adams(u.ravel(), T, self.alpha, self.lam, self.nu, self.rho, self.n_steps)
         dt = T / self.n_steps
@@ -148,8 +151,10 @@ class RoughHestonXi:
         edges = np.r_[0.0, self.xi.T[self.xi.T < T], T]
         xi = self.xi(0.5 * (edges[1:] + edges[:-1]))
         at = interp_rows(C, T - edges, dt)
-        return np.exp((at[:, :-1] - at[:, 1:]) @ xi).reshape(u.shape)
+        log = (at[:, :-1] - at[:, 1:]) @ xi
+        return log.reshape(u.shape), (self.nu * h[:, -1]).reshape(u.shape)
 
+    cf = RoughHeston.cf
     price = RoughHeston.price
 
 
@@ -264,7 +269,7 @@ class LiftedHeston:
         ramp = np.where(self.x > 0, -np.expm1(-self.x * t) / np.where(self.x > 0, self.x, 1.0), t)
         return self.v0 + self.lam * self.theta * (self.c * ramp).sum(-1)
 
-    def riccati(self, u: ArrayLike, T: float) -> np.ndarray:
+    def riccati(self, u: ArrayLike, T: float) -> tuple[np.ndarray, np.ndarray]:
         u = np.atleast_1d(np.asarray(u, dtype=complex))
         dt = T / self.n_steps
         z = self.x * dt
@@ -281,14 +286,16 @@ class LiftedHeston:
             a = decay * psi + phi1 * f
             psi = a + phi2 * (rhs(a @ self.c[:, None]) - f)
             out[:, k + 1] = rhs(psi @ self.c[:, None])[:, 0]
-        return out
+        return out, psi @ self.c
 
-    def cf(self, u: ArrayLike, T: float) -> np.ndarray:
+    def exponents(self, u: ArrayLike, T: float) -> tuple[np.ndarray, np.ndarray]:
         u = np.asarray(u, dtype=complex)
-        f = self.riccati(u.ravel(), T)
+        f, h = self.riccati(u.ravel(), T)
         g = self.g0(T - np.linspace(0.0, T, self.n_steps + 1))
         log = np.trapezoid(f * g, dx=T / self.n_steps)
-        return np.exp(log).reshape(u.shape)
+        return log.reshape(u.shape), (self.nu * h).reshape(u.shape)
+
+    cf = RoughHeston.cf
 
     price = RoughHeston.price
 
