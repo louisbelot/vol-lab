@@ -3488,3 +3488,68 @@ each fraction, now cheap to read off a fused pass), a barrier target that is arb
 assumption), Silverman 0.4 as the default once it is checked on the SPY smile and barriers,
 and the regression pass itself as the next thing to speed up (binning the Gaussian weights
 instead of one exponential per particle and grid point in its window).
+
+## 2026-12-06: L1-optimal lift kernels, the norm that fits each model, the lift inside the SPY fit
+
+Built:
+
+- `rough_heston.kernel_l1`: the exact L1 error of an exponential sum against the fractional
+  kernel, relative to int_0^T K. Sign changes of K minus the sum are bracketed on a
+  log-spaced grid of 2000 points over 14 decades and bisected (55 vectorized steps), and the
+  error is the sum of absolute increments of the closed-form antiderivative between them.
+  The gradient in (c, x) needs only the sign of each piece, because the integrand vanishes
+  where the crossings move.
+- `kernel_fit(H, n, T, "l1")`: BFGS on that value and gradient in log coordinates, fitted on
+  [0, 1] and rescaled (c T^(H - 1/2), x / T). The node-growing multistart of the L2 fit moved
+  into `grow` and serves both.
+- `LiftedHeston.steps` and `simulate(..., exact=True)`: factors stepped as OU processes given
+  the start-of-step variance, with the factor increments and dW drawn jointly from their
+  Gaussian law through an eigen root of the (n + 1)-square step covariance. The implicit
+  Euler step stays the default and keeps its random stream.
+- `rlsv.lift(H, n, T, norm)` so the rough Bergomi lift can use either kernel.
+- `LiftedHestonXi`: the lift on a forward variance curve, using that the lifted h is the
+  kernel convolved with F(h), so the El Euch-Rosenbaum xi form carries over. `riccati` now
+  returns h on the whole grid.
+- `kernel_table(n, norm)`: unit-interval nodes fitted on 40 values of H in [0.01, 0.4] and
+  interpolated in H by a cubic spline on log c and log x; cached per (n, norm).
+- `rough_pade.calibrate(..., lift=n, norm=...)`: the same 7-parameter fit with the lift as
+  the pricer, H capped at 0.4.
+- `examples/lift_norms.py` and `docs/lift_norms.png`; `examples/spy_rough_lift.py`.
+
+Checks:
+
+- L1 error against adaptive quadrature split at the crossings: 1e-9 relative. Gradient
+  against central differences to 1e-8. The [0, 0.01] fit is the [0, 1] fit rescaled to
+  1e-12. The 3-node fit is at least as good as 8 random BFGS starts. Each fit beats the
+  other in its own norm at 1, 2, 4 and 6 nodes, and the L1 error about halves or better per
+  added node (0.164, 0.057, 0.024, 0.011, 0.0056 for 1 to 5 nodes at H = 0.1).
+- Bayer and Breneis Table 3 (H = 0.1, T = 0.01, 301 strikes): the L2 column matches to the
+  third digit for all ten n, L1 within 1% for n = 1 to 6 and 8 (7.308 vs 7.348, 0.304 vs 0.306,
+  0.068 vs 0.069, 0.019 vs 0.019), and worse at 7, 9, 10 (0.035, 0.011, 0.006 against 0.029,
+  0.008, 0.004). Four of the cases are a test at 2%.
+- Over 25 expiries in [0.04, 1] with nodes on [0, 1], L1 wins from six nodes (0.44% vs
+  0.63%) and loses at two and four.
+- Rough Bergomi barriers at three months, daily monitoring, one million paths, reference
+  from the exact Cholesky law of (Y, W) on the grid: eight L2 factors within 1.7 se on every
+  product, eight L1 factors 20 se off on the down-and-out put (-7.6 bp). The test pins the
+  mechanism: the L2 lift's Var(Y_T) is at least twice as close to T^(2H) at 2, 4 and 8
+  factors.
+- Exact lift step: with nu = 0.05 and 12 steps a year, calls are within 0.5 se of Fourier on
+  400k paths where implicit Euler is 4.6 se rich. With the Table 3 parameters at one year both
+  schemes are biased by the variance floor (V < 0 on 41% of path-steps at 200 steps).
+- `LiftedHestonXi` with a flat curve matches `LiftedHeston` to 3e-6 at 200 steps and the gap
+  falls 8-fold at 800; six L1 nodes are within 1e-4 vol of the Adams `RoughHestonXi`. The
+  kernel table is within 1e-10 of the L1 optimum off the grid. The lifted calibration
+  recovers a 3-factor lift's seven parameters from synthetic smiles to 2e-3.
+- SPY, 8 expiries, exponential xi: Pade fit 0.55 RMSE at H = 0.28; L1 lifts with 2, 3, 4
+  factors give H = 0.221, 0.261, 0.275 and agree with the rough model at their own
+  parameters to 0.87, 0.21, 0.07 vol points. A 3-factor L2 lift fits as well (0.57) but at
+  H = 0.06, lam = 0.39, where the rough model misses it by 0.97. At 100 Riccati steps the
+  lift costs 5.4 ms per characteristic function against 4.4 ms for the rational form.
+
+Next: the rational pricer inside the joint fit with Merton jumps across seven sessions,
+a positivity-preserving weak scheme for the lifted Heston Monte Carlo (Bayer and Breneis,
+Efficient option pricing in the rough Heston model using weak simulation schemes, 2024) so
+barriers under rough Heston can be priced on the L1 lift, the L1 kernel inside the SSR and
+rough LSV code paths where the model is affine, and a direct BL2-style comparison (L2 with
+a penalty on fast nodes), which Bayer and Breneis report beats both pure norms.
