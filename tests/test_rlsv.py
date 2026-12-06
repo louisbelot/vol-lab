@@ -247,3 +247,14 @@ def test_pivoted_cholesky_stops_at_the_rank():
     np.testing.assert_allclose(R @ R.T, C, atol=1e-12)
     with pytest.raises(ValueError):
         rlsv.pivoted_cholesky(-np.eye(2))
+
+
+@needs_core
+def test_cpp_watched_calibration_is_the_paths_with_its_seed(lf):
+    kw = dict(seed=18, estimator="conditional", lf=lf, backend="cpp")
+    lev = rlsv.calibrate(BASE, ssvi_lv, T, 20, 5000, monitor=5, **kw)
+    kw.pop("estimator")
+    p = rlsv.paths(BASE, lev, 5000, every=5, **kw)
+    np.testing.assert_array_equal(lev.extremes.end, p[-1])
+    np.testing.assert_array_equal(lev.extremes.low, p[1:].min(axis=0))
+    np.testing.assert_array_equal(lev.extremes.high, p[1:].max(axis=0))

@@ -250,16 +250,18 @@ void check_times(std::span<const double> t) {
 }
 
 struct ChunkStats {
-    double n = 0.0, mean = 0.0, m2 = 0.0, sum_v = 0.0;
+    double n = 0.0, mean = 0.0, m2 = 0.0, sum_v = 0.0, sum_s2 = 0.0;
 };
 
-ChunkStats chunk_stats(std::span<const double> x, std::span<const double> v) {
+ChunkStats chunk_stats(std::span<const double> x, std::span<const double> v,
+                       std::span<const double> s) {
     ChunkStats st;
     st.n = static_cast<double>(x.size());
     for (double a : x) st.mean += a;
     st.mean /= st.n;
     for (double a : x) st.m2 += (a - st.mean) * (a - st.mean);
     for (double a : v) st.sum_v += a;
+    for (double a : s) st.sum_s2 += a * a;
     return st;
 }
 
@@ -269,6 +271,7 @@ void combine(ChunkStats& a, const ChunkStats& b) {
     a.m2 += b.m2 + d * d * a.n * b.n / n;
     a.n = n;
     a.sum_v += b.sum_v;
+    a.sum_s2 += b.sum_s2;
 }
 
 }
@@ -306,7 +309,7 @@ namespace {
 
 template <class Model>
 void calibrate(const Model& model, const LsvSpec& spec, std::size_t n_paths, std::uint64_t seed,
-               unsigned threads, const LeverageOut& out) {
+               unsigned threads, const LeverageOut& out, const Watch& watch) {
     const bool cond = spec.regression == Regression::conditional;
     if (cond && !(std::fabs(model.rho()) < 1.0))
         throw std::invalid_argument("the conditional estimator needs |rho| < 1");
@@ -320,6 +323,12 @@ void calibrate(const Model& model, const LsvSpec& spec, std::size_t n_paths, std
         !(spec.tail > 0.0 && spec.tail < 0.5) || !(spec.smooth >= 0.0))
         throw std::invalid_argument("bad regression settings");
     if (n_paths < 2) throw std::invalid_argument("need at least two particles");
+    const bool watching = !watch.end.empty();
+    if (watching && (watch.end.size() != n_paths || watch.low.size() != n_paths ||
+                     watch.high.size() != n_paths))
+        throw std::invalid_argument("watch arrays must hold one value per particle");
+    if (watching && (watch.every < 1 || n_steps % watch.every))
+        throw std::invalid_argument("steps must split into whole fixing blocks");
     if (out.lo.size() != n_steps || out.hi.size() != n_steps ||
         out.values.size() != n_steps * spec.n_lv)
         throw std::invalid_argument("output arrays do not match the time grid");
@@ -344,7 +353,11 @@ void calibrate(const Model& model, const LsvSpec& spec, std::size_t n_paths, std
     kept_ev.reserve(m);
     std::vector<double> lev(nl);
     UniformGrid coarse{0.0, 0.0, m}, fine{0.0, 0.0, nl};
-    double bw = 0.0, mean_v = model.v0();
+    double bw = 0.0, width_floor = 0.0, mean_v = model.v0();
+    if (watching) {
+        std::fill(watch.low.begin(), watch.low.end(), std::numeric_limits<double>::infinity());
+        std::fill(watch.high.begin(), watch.high.end(), -std::numeric_limits<double>::infinity());
+    }
     std::size_t step = 0;
     bool degenerate = true, building = true, failed = false;
 
@@ -364,7 +377,7 @@ void calibrate(const Model& model, const LsvSpec& spec, std::size_t n_paths, std
         }
         n_low[c] = a;
         n_high[c] = b;
-        stats[c] = chunk_stats(xs, vs);
+        stats[c] = chunk_stats(xs, vs, cond ? span_of(sd, c) : std::span<double>());
     };
 
     auto gather = [&](const std::vector<double>& src, const std::vector<std::size_t>& count,
@@ -404,6 +417,8 @@ void calibrate(const Model& model, const LsvSpec& spec, std::size_t n_paths, std
         for (std::size_t c = 1; c < nc; ++c) combine(all, stats[c]);
         mean_v = all.sum_v / Nd;
         bw = spec.kappa * std::sqrt(all.m2 / Nd) * std::pow(Nd, -0.2);
+        width_floor = spec.smooth *
+                (spec.floor == Floor::width ? std::sqrt(all.sum_s2 / Nd) : bw);
         degenerate = !(bw > 0.0);
         if (degenerate) return;
         gather(low, n_low, i_q + 2);
@@ -481,12 +496,14 @@ void calibrate(const Model& model, const LsvSpec& spec, std::size_t n_paths, std
                         cond ? std::span<const double>(sd).subspan(first, len)
                              : std::span<const double>();
                     accumulate(centre, std::span<const double>(v).subspan(first, len), width,
-                               cond ? spec.smooth * bw : bw, coarse, a, a + m);
+                               cond ? width_floor : bw, coarse, a, a + m);
                 }
             }
             sync.arrive_and_wait();
             if (failed) return;
             const auto move = model.stepper(i, spec.t[i + 1] - spec.t[i]);
+            const bool fix = watching && (i + 1) % watch.every == 0;
+            const double drift = watch.carry * spec.t[i + 1];
             for (std::size_t c = w; c < nc; c += W) {
                 Xoshiro256& g = rng[c];
                 const Lookup L(fine, lev);
@@ -498,6 +515,10 @@ void calibrate(const Model& model, const LsvSpec& spec, std::size_t n_paths, std
                     if (cond) {
                         mu[p] = r.mu;
                         sd[p] = r.sd;
+                    }
+                    if (fix) {
+                        watch.low[p] = std::min(watch.low[p], r.x + drift);
+                        watch.high[p] = std::max(watch.high[p], r.x + drift);
                     }
                 }
                 chunk_pass(c);
@@ -513,6 +534,8 @@ void calibrate(const Model& model, const LsvSpec& spec, std::size_t n_paths, std
         worker(0);
     }
     if (failed) throw std::domain_error("no particle reached the regression grid");
+    if (watching)
+        for (std::size_t p = 0; p < N; ++p) watch.end[p] = x[p] + watch.carry * spec.t.back();
 }
 
 template <class Model>
@@ -556,9 +579,10 @@ void simulate(const Model& model, const LeverageIn& lev, int n_steps, int every,
 }
 
 void lsv_calibrate(const Heston& h, const LsvSpec& spec, std::size_t n_paths,
-                   std::uint64_t seed, unsigned threads, const LeverageOut& out) {
+                   std::uint64_t seed, unsigned threads, const LeverageOut& out,
+                   const Watch& watch) {
     check_times(spec.t);
-    calibrate(HestonModel(h), spec, n_paths, seed, threads, out);
+    calibrate(HestonModel(h), spec, n_paths, seed, threads, out, watch);
 }
 
 void lsv_paths(const Heston& h, const LeverageIn& lev, int n_steps, int every,
@@ -567,9 +591,10 @@ void lsv_paths(const Heston& h, const LeverageIn& lev, int n_steps, int every,
 }
 
 void rlsv_calibrate(const LiftedBergomi& m, const LsvSpec& spec, std::size_t n_paths,
-                    std::uint64_t seed, unsigned threads, const LeverageOut& out) {
+                    std::uint64_t seed, unsigned threads, const LeverageOut& out,
+                    const Watch& watch) {
     check_times(spec.t);
-    calibrate(LiftedModel(m, spec.t), spec, n_paths, seed, threads, out);
+    calibrate(LiftedModel(m, spec.t), spec, n_paths, seed, threads, out, watch);
 }
 
 void rlsv_paths(const LiftedBergomi& m, const LeverageIn& lev, int n_steps, int every,

@@ -25,6 +25,8 @@ void conditional_mean(std::span<const double> x, std::span<const double> y,
 
 enum class Regression { kernel, conditional };
 
+enum class Floor { silverman, width };
+
 struct LocalVarTable {
     UniformGrid k;
     std::span<const double> values;
@@ -36,14 +38,22 @@ struct LsvSpec {
     std::size_t n_grid = 81, n_lv = 401;
     double kappa = 1.5, tail = 1e-3, smooth = 0.0;
     Regression regression = Regression::kernel;
+    Floor floor = Floor::silverman;
 };
 
 struct LeverageOut {
     std::span<double> lo, hi, values;
 };
 
+struct Watch {
+    std::span<double> end, low, high;
+    std::size_t every = 1;
+    double carry = 0.0;
+};
+
 void lsv_calibrate(const Heston& h, const LsvSpec& spec, std::size_t n_paths,
-                   std::uint64_t seed, unsigned threads, const LeverageOut& out);
+                   std::uint64_t seed, unsigned threads, const LeverageOut& out,
+                   const Watch& watch = {});
 
 struct LeverageIn {
     std::span<const double> t, lo, hi, values;
@@ -59,7 +69,8 @@ struct LiftedBergomi {
 };
 
 void rlsv_calibrate(const LiftedBergomi& m, const LsvSpec& spec, std::size_t n_paths,
-                    std::uint64_t seed, unsigned threads, const LeverageOut& out);
+                    std::uint64_t seed, unsigned threads, const LeverageOut& out,
+                    const Watch& watch = {});
 
 void rlsv_paths(const LiftedBergomi& m, const LeverageIn& lev, int n_steps, int every,
                 std::uint64_t seed, unsigned threads, std::size_t n_paths, std::span<double> out);

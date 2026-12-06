@@ -40,7 +40,7 @@ std::size_t count(int64_t n) {
 
 vl::LsvSpec lsv_spec(const double* t, int n_steps, double k_lo, double k_hi, int n_k,
                      const double* lv, int n_grid, int n_lv, double bw, double tail,
-                     int conditional, double smooth) {
+                     int conditional, double smooth, int floor_rule) {
     if (n_steps < 1 || n_k < 2 || n_grid < 2 || n_lv < 2)
         throw std::invalid_argument("bad grid sizes");
     const auto ns = static_cast<std::size_t>(n_steps), nk = static_cast<std::size_t>(n_k);
@@ -51,7 +51,18 @@ vl::LsvSpec lsv_spec(const double* t, int n_steps, double k_lo, double k_hi, int
     spec.tail = tail;
     spec.smooth = smooth;
     spec.regression = conditional ? vl::Regression::conditional : vl::Regression::kernel;
+    spec.floor = floor_rule ? vl::Floor::width : vl::Floor::silverman;
     return spec;
+}
+
+vl::Watch watch(int64_t n_paths, int every, double carry, double* end, double* low,
+                double* high) {
+    if (!end && !low && !high) return {};
+    if (!end || !low || !high) throw std::invalid_argument("watch needs all three arrays");
+    if (every < 1) throw std::invalid_argument("bad fixing interval");
+    const auto n = count(n_paths);
+    return {std::span(end, n), std::span(low, n), std::span(high, n),
+            static_cast<std::size_t>(every), carry};
 }
 
 vl::LeverageOut leverage_out(const vl::LsvSpec& spec, double* lo, double* hi, double* values) {
@@ -79,7 +90,7 @@ vl::LiftedBergomi lifted(const double* drift, int n_factors, const double* c, co
 
 extern "C" {
 
-int vl_abi_version(void) { return 12; }
+int vl_abi_version(void) { return 13; }
 
 const char* vl_last_error(void) { return last_error.c_str(); }
 
@@ -233,13 +244,15 @@ int vl_conditional_mean(const double* x, const double* y, const double* s, int64
 int vl_lsv_calibrate(double v0, double kappa, double theta, double xi, double rho,
                      const double* t, int n_steps, double k_lo, double k_hi, int n_k,
                      const double* lv, int n_grid, int n_lv, double bw, double tail,
-                     int conditional, double smooth, uint64_t seed, int threads, int64_t n_paths,
-                     double* lo, double* hi, double* values) {
+                     int conditional, double smooth, int floor_rule, uint64_t seed, int threads,
+                     int64_t n_paths, double* lo, double* hi, double* values, int every,
+                     double carry, double* x_end, double* x_low, double* x_high) {
     return guarded([&] {
         const vl::LsvSpec spec = lsv_spec(t, n_steps, k_lo, k_hi, n_k, lv, n_grid, n_lv, bw, tail,
-                                          conditional, smooth);
+                                          conditional, smooth, floor_rule);
         vl::lsv_calibrate({v0, kappa, theta, xi, rho}, spec, count(n_paths), seed,
-                          threads_arg(threads), leverage_out(spec, lo, hi, values));
+                          threads_arg(threads), leverage_out(spec, lo, hi, values),
+                          watch(n_paths, every, carry, x_end, x_low, x_high));
     });
 }
 
@@ -259,14 +272,16 @@ int vl_rlsv_calibrate(const double* drift, int n_factors, const double* c,
                       const double* decay, const double* root, double eta, double rho,
                       const double* t, int n_steps, double k_lo, double k_hi, int n_k,
                       const double* lv, int n_grid, int n_lv, double bw, double tail,
-                      int conditional, double smooth, uint64_t seed, int threads,
-                      int64_t n_paths, double* lo, double* hi, double* values) {
+                      int conditional, double smooth, int floor_rule, uint64_t seed,
+                      int threads, int64_t n_paths, double* lo, double* hi, double* values,
+                      int every, double carry, double* x_end, double* x_low, double* x_high) {
     return guarded([&] {
         const vl::LsvSpec spec = lsv_spec(t, n_steps, k_lo, k_hi, n_k, lv, n_grid, n_lv, bw, tail,
-                                          conditional, smooth);
+                                          conditional, smooth, floor_rule);
         vl::rlsv_calibrate(lifted(drift, n_factors, c, decay, root, eta, rho, n_steps), spec,
                            count(n_paths), seed, threads_arg(threads),
-                           leverage_out(spec, lo, hi, values));
+                           leverage_out(spec, lo, hi, values),
+                           watch(n_paths, every, carry, x_end, x_low, x_high));
     });
 }
 

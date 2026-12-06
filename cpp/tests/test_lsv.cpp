@@ -201,6 +201,33 @@ TEST(Lsv, ConditionalNeedsAFloorWhenFellerFails) {
     EXPECT_NEAR(good.mean, bs, 4.0 * good.se + 2e-4);
 }
 
+TEST(Lsv, WidthFloorAlsoFixesFeller) {
+    Table tab = flat_table(0.5, 100, 0.2, vl::Regression::conditional);
+    tab.spec.floor = vl::Floor::width;
+    const Price p = atm_call(kBase, tab, 200'000);
+    EXPECT_NEAR(p.mean, black_call(1.0, 0.2 * std::sqrt(0.5)), 4.0 * p.se + 2e-4);
+}
+
+TEST_P(Estimators, WatchedParticlesArePathsWithTheSameSeed) {
+    const Table tab = flat_table(0.25, 24, 0.2, GetParam());
+    const std::size_t n = 10'000, every = 4, rows = 24 / every + 1;
+    Lev lev(24, tab.spec.n_lv);
+    std::vector<double> end(n), low(n), high(n);
+    vl::lsv_calibrate(kBase, tab.spec, n, 11, 3, lev.out(), {end, low, high, every});
+    std::vector<double> x(rows * n);
+    vl::lsv_paths(kBase, lev.in(tab.t), 24, static_cast<int>(every), 11, 2, n, x);
+    for (std::size_t p = 0; p < n; ++p) {
+        double lo = x[n + p], hi = x[n + p];
+        for (std::size_t r = 2; r < rows; ++r) {
+            lo = std::min(lo, x[r * n + p]);
+            hi = std::max(hi, x[r * n + p]);
+        }
+        ASSERT_EQ(end[p], x[(rows - 1) * n + p]) << p;
+        ASSERT_EQ(low[p], lo) << p;
+        ASSERT_EQ(high[p], hi) << p;
+    }
+}
+
 INSTANTIATE_TEST_SUITE_P(Lsv, Estimators,
                          ::testing::Values(vl::Regression::kernel, vl::Regression::conditional));
 
@@ -241,8 +268,14 @@ TEST(Lsv, RejectsBadInput) {
                  std::invalid_argument);
     tab.spec.lv.values = std::span(tab.lv).first(20);
     EXPECT_THROW(vl::lsv_calibrate(kBase, tab.spec, 100, 1, 1, lev.out()), std::invalid_argument);
-    tab.t[3] = tab.t[2];
     tab.spec.lv.values = tab.lv;
+    std::vector<double> e(100), l(100), u(99);
+    EXPECT_THROW(vl::lsv_calibrate(kBase, tab.spec, 100, 1, 1, lev.out(), {e, l, u, 1}),
+                 std::invalid_argument);
+    u.resize(100);
+    EXPECT_THROW(vl::lsv_calibrate(kBase, tab.spec, 100, 1, 1, lev.out(), {e, l, u, 3}),
+                 std::invalid_argument);
+    tab.t[3] = tab.t[2];
     EXPECT_THROW(vl::lsv_calibrate(kBase, tab.spec, 100, 1, 1, lev.out()), std::invalid_argument);
     std::vector<double> x(4 * 10);
     const std::vector<double> t{0.0, 0.1, 0.2, 0.3};

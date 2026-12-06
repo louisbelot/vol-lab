@@ -14,7 +14,7 @@ if TYPE_CHECKING:
 
 Backend = Literal["numpy", "cpp"]
 
-ABI = 12
+ABI = 13
 _LIBS = {"win32": "libvollab_core.dll", "darwin": "libvollab_core.dylib"}
 _F64 = np.ctypeslib.ndpointer(np.float64, flags="C_CONTIGUOUS")
 
@@ -69,12 +69,13 @@ def _lib() -> ctypes.CDLL | None:
     lib.vl_dividend_lattice.argtypes = [d] * 4 + [i, _F64, _F64, i64, i, _F64, i64, i]
     lib.vl_dividend_lattice.argtypes += [_F64, _F64, i64, i, _F64]
     lib.vl_conditional_mean.argtypes = [_F64, _F64, ctypes.c_void_p, i64, d, d, d, i64, i, _F64]
-    lib.vl_lsv_calibrate.argtypes = [d] * 5 + [_F64, i, d, d, i, _F64, i, i, d, d, i, d, u64, i]
-    lib.vl_lsv_calibrate.argtypes += [i64, _F64, _F64, _F64]
+    watch = [i64, _F64, _F64, _F64, i, d] + [ctypes.c_void_p] * 3
+    lib.vl_lsv_calibrate.argtypes = [d] * 5 + [_F64, i, d, d, i, _F64, i, i, d, d, i, d, i, u64, i]
+    lib.vl_lsv_calibrate.argtypes += watch
     lib.vl_lsv_paths.argtypes = [d] * 5 + [_F64, i, _F64, _F64, _F64, i, i, u64, i, i64, _F64]
     lift = [_F64, i, _F64, _F64, _F64, d, d]
-    lib.vl_rlsv_calibrate.argtypes = lift + [_F64, i, d, d, i, _F64, i, i, d, d, i, d, u64, i]
-    lib.vl_rlsv_calibrate.argtypes += [i64, _F64, _F64, _F64]
+    lib.vl_rlsv_calibrate.argtypes = lift + [_F64, i, d, d, i, _F64, i, i, d, d, i, d, i, u64, i]
+    lib.vl_rlsv_calibrate.argtypes += watch
     lib.vl_rlsv_paths.argtypes = lift + [_F64, i, _F64, _F64, _F64, i, i, u64, i, i64, _F64]
     return lib
 
@@ -396,6 +397,24 @@ def conditional_mean(
     return out
 
 
+Floor = Literal["silverman", "width"]
+_FLOORS = {"silverman": 0, "width": 1}
+
+
+class Calibrated(NamedTuple):
+    lo: np.ndarray
+    hi: np.ndarray
+    values: np.ndarray
+    watch: np.ndarray | None
+
+
+def _watch(n_paths: int, monitor: int | None, carry: float) -> tuple[np.ndarray | None, tuple]:
+    if monitor is None:
+        return None, (0, 0.0, None, None, None)
+    w = np.empty((3, n_paths))
+    return w, (monitor, carry, *(row.ctypes.data for row in w))
+
+
 def lsv_calibrate(
     h: Heston,
     t: np.ndarray,
@@ -410,7 +429,10 @@ def lsv_calibrate(
     smooth: float = 0.0,
     seed: int | np.random.Generator | None = None,
     threads: int = 0,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    floor: Floor = "silverman",
+    monitor: int | None = None,
+    carry: float = 0.0,
+) -> Calibrated:
     lib = _require()
     t = np.ascontiguousarray(t, dtype=np.float64)
     lv = np.ascontiguousarray(lv, dtype=np.float64)
@@ -418,9 +440,10 @@ def lsv_calibrate(
     lo, hi, values = np.empty(n), np.empty(n), np.empty((n, n_lv))
     params = (h.v0, h.kappa, h.theta, h.xi, h.rho)
     grid = (t, n, k[0], k[1], lv.shape[-1], lv.ravel(), n_grid, n_lv, kappa, tail)
-    run = (conditional, smooth, seed64(seed), threads, n_paths)
-    _check(lib, lib.vl_lsv_calibrate(*params, *grid, *run, lo, hi, values.ravel()))
-    return lo, hi, values
+    run = (conditional, smooth, _FLOORS[floor], seed64(seed), threads, n_paths)
+    watch, ptrs = _watch(n_paths, monitor, carry)
+    _check(lib, lib.vl_lsv_calibrate(*params, *grid, *run, lo, hi, values.ravel(), *ptrs))
+    return Calibrated(lo, hi, values, watch)
 
 
 def lsv_paths(
@@ -474,16 +497,20 @@ def rlsv_calibrate(
     smooth: float = 0.0,
     seed: int | np.random.Generator | None = None,
     threads: int = 0,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    floor: Floor = "silverman",
+    monitor: int | None = None,
+    carry: float = 0.0,
+) -> Calibrated:
     lib = _require()
     t = np.ascontiguousarray(t, dtype=np.float64)
     lv = np.ascontiguousarray(lv, dtype=np.float64)
     n = len(t) - 1
     lo, hi, values = np.empty(n), np.empty(n), np.empty((n, n_lv))
     grid = (t, n, k[0], k[1], lv.shape[-1], lv.ravel(), n_grid, n_lv, kappa, tail)
-    run = (conditional, smooth, seed64(seed), threads, n_paths)
-    _check(lib, lib.vl_rlsv_calibrate(*_lift_args(m), *grid, *run, lo, hi, values.ravel()))
-    return lo, hi, values
+    run = (conditional, smooth, _FLOORS[floor], seed64(seed), threads, n_paths)
+    watch, ptrs = _watch(n_paths, monitor, carry)
+    _check(lib, lib.vl_rlsv_calibrate(*_lift_args(m), *grid, *run, lo, hi, values.ravel(), *ptrs))
+    return Calibrated(lo, hi, values, watch)
 
 
 def rlsv_paths(

@@ -10,8 +10,8 @@ from scipy.special import gamma
 
 from vollab import core, lsv, rough_heston
 from vollab import rbergomi as rb
-from vollab.core import Backend
-from vollab.lsv import Estimator, Leverage, LocalVariance
+from vollab.core import Backend, Floor
+from vollab.lsv import Estimator, Leverage, LocalVariance, Watcher
 from vollab.mc import Seed
 from vollab.rbergomi import RoughBergomi
 
@@ -190,17 +190,22 @@ def calibrate(
     threads: int = 0,
     k_lim: float | None = None,
     n_k: int = 801,
+    floor: Floor = "silverman",
+    monitor: int | None = None,
+    carry: float = 0.0,
 ) -> Leverage:
     cond = _check(n_steps, estimator, m.rho)
+    lsv.check_floor(floor)
     t = lsv.time_grid(T, n_steps)
+    watcher = Watcher(t, n_paths, monitor, carry)
     if _cpp(backend, lf):
         a = lift_arrays(m, lf, T, n_steps)
         if k_lim is None:
             k_lim = max(8.0 * np.sqrt(a.drift.max() * T), 0.25)
         table = lsv.lv_table(lv, t, k_lim, n_k)
-        run = (n_grid, n_lv, kappa, 1e-3, cond, smooth, seed, threads)
-        lo, hi, L = core.rlsv_calibrate(a, t, (-k_lim, k_lim), table, n_paths, *run)
-        return lsv.from_uniform(t, lo, hi, L)
+        run = (n_grid, n_lv, kappa, 1e-3, cond, smooth, seed, threads, floor, monitor, carry)
+        lo, hi, L, watch = core.rlsv_calibrate(a, t, (-k_lim, k_lim), table, n_paths, *run)
+        return lsv.from_uniform(t, lo, hi, L, lsv.extremes(watch))
     rng = np.random.default_rng(seed)
     dt = T / n_steps
     x = np.zeros(n_paths)
@@ -209,15 +214,25 @@ def calibrate(
     for i, (v, dw) in enumerate(variance_paths(m, lf, T, n_steps, n_paths, rng)):
         tm = 0.5 * (t[i] + t[i + 1])
         grid, L = lsv.leverage_slice(
-            x, v, lambda k, tm=tm: lv(tm, k), n_grid, n_lv, kappa, mu=mu, s=sd, smooth=smooth
+            x,
+            v,
+            lambda k, tm=tm: lv(tm, k),
+            n_grid,
+            n_lv,
+            kappa,
+            mu=mu,
+            s=sd,
+            smooth=smooth,
+            floor=floor,
         )
         grids.append(grid)
         values.append(L)
         z = rng.standard_normal(n_paths)
         x, mu, sd = move(m.rho, x, v, dw, np.interp(x, grid, L), dt, z)
+        watcher.see(i, x)
         if not cond:
             mu = None
-    return Leverage(t, tuple(grids), tuple(values))
+    return Leverage(t, tuple(grids), tuple(values), watcher.done(x))
 
 
 def paths(

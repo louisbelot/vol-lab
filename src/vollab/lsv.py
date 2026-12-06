@@ -2,13 +2,13 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Literal
+from typing import Literal, NamedTuple
 
 import numpy as np
 from numpy.typing import ArrayLike
 
 from vollab import core
-from vollab.core import Backend
+from vollab.core import Backend, Floor
 from vollab.heston import Heston
 from vollab.heston_mc import qe_variance
 from vollab.mc import Seed
@@ -17,11 +17,18 @@ LocalVariance = Callable[[float, np.ndarray], np.ndarray]
 Estimator = Literal["kernel", "conditional"]
 
 
+class Extremes(NamedTuple):
+    end: np.ndarray
+    low: np.ndarray
+    high: np.ndarray
+
+
 @dataclass(frozen=True)
 class Leverage:
     t: np.ndarray
     grids: tuple[np.ndarray, ...]
     values: tuple[np.ndarray, ...]
+    extremes: Extremes | None = None
 
     @property
     def n_steps(self) -> int:
@@ -75,6 +82,7 @@ def leverage_slice(
     mu: np.ndarray | None = None,
     s: np.ndarray | None = None,
     smooth: float = 0.0,
+    floor: Floor = "silverman",
 ) -> tuple[np.ndarray, np.ndarray]:
     h = bandwidth(x, kappa)
     if h == 0.0:
@@ -85,10 +93,44 @@ def leverage_slice(
     if mu is None:
         ev = conditional_mean(x, v, coarse, h)
     else:
-        ev = gaussian_mean(mu, s, v, coarse, smooth * h)
+        ev = gaussian_mean(mu, s, v, coarse, smooth * width_floor(s, h, floor))
     keep = np.isfinite(ev) & (ev > 0.0)
     fine = np.linspace(lo, hi, n_lv)
     return fine, np.sqrt(lv(fine) / np.interp(fine, coarse[keep], ev[keep]))
+
+
+def check_floor(floor: Floor) -> None:
+    if floor not in ("silverman", "width"):
+        raise ValueError(f"floor must be 'silverman' or 'width', got {floor!r}")
+
+
+def width_floor(s: np.ndarray, h: float, floor: Floor) -> float:
+    return h if floor == "silverman" else float(np.sqrt(np.mean(s * s)))
+
+
+class Watcher:
+    def __init__(self, t: np.ndarray, n_paths: int, monitor: int | None, carry: float = 0.0):
+        n_steps = len(t) - 1
+        if monitor is not None and (monitor < 1 or n_steps % monitor):
+            raise ValueError(f"{n_steps} steps do not split into fixing blocks of {monitor}")
+        self.every = monitor
+        self.drift = carry * np.asarray(t)
+        self.low = np.full(n_paths, np.inf)
+        self.high = np.full(n_paths, -np.inf)
+
+    def see(self, i: int, x: np.ndarray) -> None:
+        if self.every is not None and (i + 1) % self.every == 0:
+            np.minimum(self.low, x + self.drift[i + 1], out=self.low)
+            np.maximum(self.high, x + self.drift[i + 1], out=self.high)
+
+    def done(self, x: np.ndarray) -> Extremes | None:
+        if self.every is None:
+            return None
+        return Extremes(x + self.drift[-1], self.low, self.high)
+
+
+def extremes(watch: np.ndarray | None) -> Extremes | None:
+    return None if watch is None else Extremes(*watch)
 
 
 def move(
@@ -135,6 +177,9 @@ def calibrate(
     threads: int = 0,
     k_lim: float | None = None,
     n_k: int = 801,
+    floor: Floor = "silverman",
+    monitor: int | None = None,
+    carry: float = 0.0,
 ) -> Leverage:
     t = np.asarray(t, dtype=float)
     if t[0] != 0.0 or np.any(np.diff(t) <= 0.0):
@@ -144,26 +189,41 @@ def calibrate(
     cond = estimator == "conditional"
     if cond and abs(h.rho) >= 1.0:
         raise ValueError("the conditional estimator needs |rho| < 1")
+    check_floor(floor)
+    watcher = Watcher(t, n_paths, monitor, carry)
     if core.use_cpp(backend):
-        return _calibrate_cpp(
-            h, lv, t, n_paths, n_grid, n_lv, kappa, seed, cond, smooth, threads, k_lim, n_k
-        )
+        if k_lim is None:
+            k_lim = max(8.0 * np.sqrt(max(h.v0, h.theta) * t[-1]), 0.25)
+        table = lv_table(lv, t, k_lim, n_k)
+        run = (n_grid, n_lv, kappa, 1e-3, cond, smooth, seed, threads, floor, monitor, carry)
+        lo, hi, L, watch = core.lsv_calibrate(h, t, (-k_lim, k_lim), table, n_paths, *run)
+        return from_uniform(t, lo, hi, L, extremes(watch))
     rng = np.random.default_rng(seed)
     x = np.zeros(n_paths)
     v = np.full(n_paths, h.v0)
     mu = sd = None
     grids, values = [], []
-    for t0, t1 in zip(t[:-1], t[1:], strict=True):
+    for i, (t0, t1) in enumerate(zip(t[:-1], t[1:], strict=True)):
         tm = 0.5 * (t0 + t1)
         grid, L = leverage_slice(
-            x, v, lambda k, tm=tm: lv(tm, k), n_grid, n_lv, kappa, mu=mu, s=sd, smooth=smooth
+            x,
+            v,
+            lambda k, tm=tm: lv(tm, k),
+            n_grid,
+            n_lv,
+            kappa,
+            mu=mu,
+            s=sd,
+            smooth=smooth,
+            floor=floor,
         )
         grids.append(grid)
         values.append(L)
         x, v, mu, sd = move(h, x, v, np.interp(x, grid, L), t1 - t0, rng)
+        watcher.see(i, x)
         if not cond:
             mu = None
-    return Leverage(t, tuple(grids), tuple(values))
+    return Leverage(t, tuple(grids), tuple(values), watcher.done(x))
 
 
 def _finite(k: np.ndarray, row: np.ndarray) -> np.ndarray:
@@ -179,13 +239,15 @@ def lv_table(lv: LocalVariance, t: np.ndarray, k_lim: float, n_k: int) -> np.nda
         return np.array([_finite(k, lv(tm, k)) for tm in 0.5 * (t[:-1] + t[1:])])
 
 
-def from_uniform(t: np.ndarray, lo: np.ndarray, hi: np.ndarray, L: np.ndarray) -> Leverage:
+def from_uniform(
+    t: np.ndarray, lo: np.ndarray, hi: np.ndarray, L: np.ndarray, ext: Extremes | None = None
+) -> Leverage:
     grids, values = [], []
     for a, b, row in zip(lo, hi, L, strict=True):
         degenerate = a == b
         grids.append(np.array([a]) if degenerate else np.linspace(a, b, L.shape[1]))
         values.append(row[:1] if degenerate else row)
-    return Leverage(t, tuple(grids), tuple(values))
+    return Leverage(t, tuple(grids), tuple(values), ext)
 
 
 def to_uniform(lev: Leverage, n_steps: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -197,28 +259,6 @@ def to_uniform(lev: Leverage, n_steps: int) -> tuple[np.ndarray, np.ndarray, np.
         [np.interp(np.linspace(g[0], g[-1], n), g, y) for g, y in zip(grids, vals, strict=True)]
     )
     return lo, hi, L
-
-
-def _calibrate_cpp(h, lv, t, n_paths, n_grid, n_lv, kappa, seed, cond, smooth, threads, k_lim, n_k):
-    if k_lim is None:
-        k_lim = max(8.0 * np.sqrt(max(h.v0, h.theta) * t[-1]), 0.25)
-    table = lv_table(lv, t, k_lim, n_k)
-    lo, hi, L = core.lsv_calibrate(
-        h,
-        t,
-        (-k_lim, k_lim),
-        table,
-        n_paths,
-        n_grid,
-        n_lv,
-        kappa,
-        1e-3,
-        cond,
-        smooth,
-        seed,
-        threads,
-    )
-    return from_uniform(t, lo, hi, L)
 
 
 def paths(

@@ -202,10 +202,14 @@ def test_cpp_forward_is_a_martingale(cpp_fit):
 
 
 @needs_core
-@pytest.mark.parametrize("estimator", ["kernel", "conditional"])
-def test_cpp_heston_target_gives_unit_leverage(estimator):
+@pytest.mark.parametrize(
+    "estimator, floor",
+    [("kernel", "silverman"), ("conditional", "silverman"), ("conditional", "width")],
+)
+def test_cpp_heston_target_gives_unit_leverage(estimator, floor):
     t = lsv.time_grid(T, N_STEPS)
-    lev = lsv.calibrate(HES, heston_lv, t, 100_000, seed=16, estimator=estimator, backend="cpp")
+    kw = dict(seed=16, estimator=estimator, floor=floor, backend="cpp")
+    lev = lsv.calibrate(HES, heston_lv, t, 100_000, **kw)
     for i in (1, 25, 50, 99):
         sd = np.sqrt(HES.v0 * lev.t[i])
         np.testing.assert_allclose(lev(i, np.linspace(-1.5 * sd, 1.5 * sd, 21)), 1.0, atol=0.03)
@@ -224,3 +228,65 @@ def test_cpp_paths_keep_every_fixing(heston_fit):
     every = lsv.paths(HES, heston_fit, 1000, every=4, seed=19, backend="cpp")
     np.testing.assert_array_equal(every, full[::4])
     assert np.all(full[0] == 0.0)
+
+
+def extremes_of(paths):
+    return paths[-1], paths[1:].min(axis=0), paths[1:].max(axis=0)
+
+
+@pytest.mark.parametrize("backend", ["numpy", "cpp"])
+def test_watched_calibration_is_the_paths_with_its_seed(backend):
+    if backend == "cpp" and not core.available():
+        pytest.skip("C++ core not built")
+    t = lsv.time_grid(0.25, 24)
+    kw = dict(seed=20, estimator="conditional", backend=backend)
+    lev = lsv.calibrate(BASE, ssvi_lv, t, 5000, monitor=4, **kw)
+    p = lsv.paths(BASE, lev, 5000, every=4, seed=20, backend=backend)
+    for got, want in zip(lev.extremes, extremes_of(p), strict=True):
+        np.testing.assert_array_equal(got, want)
+
+
+@pytest.mark.parametrize("backend", ["numpy", "cpp"])
+def test_carry_moves_the_watch_onto_the_spot(backend):
+    if backend == "cpp" and not core.available():
+        pytest.skip("C++ core not built")
+    t = lsv.time_grid(0.25, 8)
+    kw = dict(seed=25, backend=backend, monitor=8)
+    a = lsv.calibrate(BASE, ssvi_lv, t, 2000, **kw).extremes
+    b = lsv.calibrate(BASE, ssvi_lv, t, 2000, carry=0.3, **kw).extremes
+    np.testing.assert_allclose(b.end, a.end + 0.075, rtol=0, atol=1e-15)
+    np.testing.assert_array_equal(b.low, b.end)
+    np.testing.assert_array_equal(b.high, b.end)
+
+
+def test_monitor_must_split_the_grid():
+    with pytest.raises(ValueError):
+        lsv.calibrate(BASE, ssvi_lv, lsv.time_grid(T, 10), 100, monitor=3)
+    assert lsv.calibrate(BASE, ssvi_lv, lsv.time_grid(T, 10), 100).extremes is None
+
+
+def test_floor_is_checked():
+    with pytest.raises(ValueError):
+        lsv.calibrate(BASE, ssvi_lv, lsv.time_grid(T, 4), 100, floor="median")
+
+
+def test_width_floor_is_the_rms_conditional_width():
+    rng = np.random.default_rng(24)
+    mu, s = rng.normal(0.0, 0.1, 2000), rng.uniform(0.0, 0.02, 2000)
+    v = 0.04 + mu * mu
+    grid, L = lsv.leverage_slice(
+        mu, v, lambda k: 0.04 + 0 * k, n_grid=11, n_lv=11, mu=mu, s=s, smooth=0.5, floor="width"
+    )
+    ev = lsv.gaussian_mean(mu, s, v, grid, 0.5 * np.sqrt(np.mean(s * s)))
+    np.testing.assert_allclose(L, np.sqrt(0.04 / ev), rtol=1e-12)
+
+
+@needs_core
+def test_fused_price_matches_fresh_paths():
+    t = lsv.time_grid(T, N_STEPS)
+    kw = dict(estimator="conditional", backend="cpp")
+    lev = lsv.calibrate(HES, heston_lv, t, 200_000, seed=22, monitor=1, **kw)
+    end, low, high = lev.extremes
+    fused = (high < np.log(1.15)) * np.maximum(np.exp(end) - 1.0, 0.0)
+    m, se = up_and_out(np.exp(lsv.paths(HES, lev, 200_000, seed=23, backend="cpp")), 1.15)
+    assert abs(fused.mean() - m) < 4.0 * np.hypot(se, fused.std() / np.sqrt(len(fused)))

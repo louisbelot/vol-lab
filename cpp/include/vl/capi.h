@@ -72,8 +72,10 @@ VL_API int vl_conditional_mean(const double* x, const double* y, const double* s
 VL_API int vl_lsv_calibrate(double v0, double kappa, double theta, double xi, double rho,
                             const double* t, int n_steps, double k_lo, double k_hi, int n_k,
                             const double* lv, int n_grid, int n_lv, double bw, double tail,
-                            int conditional, double smooth, uint64_t seed, int threads,
-                            int64_t n_paths, double* lo, double* hi, double* values);
+                            int conditional, double smooth, int floor_rule, uint64_t seed,
+                            int threads, int64_t n_paths, double* lo, double* hi,
+                            double* values, int every, double carry, double* x_end,
+                            double* x_low, double* x_high);
 
 VL_API int vl_lsv_paths(double v0, double kappa, double theta, double xi, double rho,
                         const double* t, int n_steps, const double* lo, const double* hi,
@@ -84,8 +86,10 @@ VL_API int vl_rlsv_calibrate(const double* drift, int n_factors, const double* c
                              const double* decay, const double* root, double eta, double rho,
                              const double* t, int n_steps, double k_lo, double k_hi, int n_k,
                              const double* lv, int n_grid, int n_lv, double bw, double tail,
-                             int conditional, double smooth, uint64_t seed, int threads,
-                             int64_t n_paths, double* lo, double* hi, double* values);
+                             int conditional, double smooth, int floor_rule, uint64_t seed,
+                             int threads, int64_t n_paths, double* lo, double* hi,
+                             double* values, int every, double carry, double* x_end,
+                             double* x_low, double* x_high);
 
 VL_API int vl_rlsv_paths(const double* drift, int n_factors, const double* c,
                          const double* decay, const double* root, double eta, double rho,
