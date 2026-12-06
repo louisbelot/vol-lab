@@ -4,10 +4,62 @@
 #include <format>
 #include <iostream>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "vl/lsv.hpp"
 #include "vl/parallel.hpp"
+
+namespace {
+
+std::vector<double> step_cov(const std::vector<double>& x, double dt) {
+    const std::size_t n = x.size() + 1;
+    std::vector<double> C(n * n);
+    auto gram = [dt](double s) { return -std::expm1(-s * dt) / s; };
+    C[0] = dt;
+    for (std::size_t j = 1; j < n; ++j) {
+        C[j] = C[j * n] = gram(x[j - 1]);
+        for (std::size_t k = 1; k < n; ++k) C[j * n + k] = gram(x[j - 1] + x[k - 1]);
+    }
+    return C;
+}
+
+std::vector<double> pivoted_cholesky(const std::vector<double>& C, std::size_t n) {
+    std::vector<double> R(n * n, 0.0), d(n);
+    std::vector<bool> used(n, false);
+    for (std::size_t i = 0; i < n; ++i) d[i] = C[i * n + i];
+    for (std::size_t j = 0; j < n; ++j) {
+        std::size_t p = n;
+        double best = 1e-12;
+        for (std::size_t i = 0; i < n; ++i)
+            if (!used[i] && d[i] / C[i * n + i] > best) {
+                best = d[i] / C[i * n + i];
+                p = i;
+            }
+        if (p == n) break;
+        used[p] = true;
+        R[p * n + j] = std::sqrt(d[p]);
+        for (std::size_t i = 0; i < n; ++i) {
+            if (used[i]) continue;
+            double s = C[i * n + p];
+            for (std::size_t k = 0; k < j; ++k) s -= R[i * n + k] * R[p * n + k];
+            R[i * n + j] = s / R[p * n + j];
+            d[i] -= R[i * n + j] * R[i * n + j];
+        }
+    }
+    return R;
+}
+
+std::vector<double> rotated(std::vector<double> R, std::size_t n) {
+    for (std::size_t i = 0; i < n; ++i) {
+        double s = 0.0;
+        for (std::size_t j = 0; j < n; ++j) s += R[i * n + j];
+        for (std::size_t j = 0; j < n; ++j) R[i * n + j] -= 2.0 * s / static_cast<double>(n);
+    }
+    return R;
+}
+
+}
 
 int main(int argc, char** argv) {
     const std::size_t n = argc > 1 ? std::strtoull(argv[1], nullptr, 10) : 200'000;
@@ -44,23 +96,24 @@ int main(int argc, char** argv) {
     }
     const double dt = T / n_steps;
     for (std::size_t nf : {4u, 8u}) {
-        std::vector<double> c(nf, 1.0 / static_cast<double>(nf)), decay(nf);
-        std::vector<double> root((nf + 1) * (nf + 1), 0.0);
-        root[0] = std::sqrt(dt);
+        std::vector<double> c(nf, 1.0 / static_cast<double>(nf)), decay(nf), x(nf);
         for (std::size_t j = 0; j < nf; ++j) {
-            const double x = std::pow(8.0, static_cast<double>(j));
-            decay[j] = std::exp(-x * dt);
-            root[(j + 1) * (nf + 2)] = std::sqrt(-std::expm1(-2.0 * x * dt) / (2.0 * x));
+            x[j] = std::pow(8.0, static_cast<double>(j));
+            decay[j] = std::exp(-x[j] * dt);
         }
+        const std::vector<double> chol = pivoted_cholesky(step_cov(x, dt), nf + 1);
         const std::vector<double> drift(ns + 1, 0.05);
-        const vl::LiftedBergomi m{drift, c, decay, root, 1.5, -0.8};
         vl::LsvSpec spec{t, {{-0.5, 0.5, nk}, lv}};
         spec.regression = vl::Regression::conditional;
         spec.smooth = 0.1;
-        const std::string label = std::format("lifted, {} factors", nf);
-        for (unsigned threads : {1u, 0u})
-            report(label.c_str(), threads, [&](unsigned w, const vl::LeverageOut& out) {
-                vl::rlsv_calibrate(m, spec, n, 1, w, out);
-            });
+        for (const auto& [kind, root] : {std::pair{"dense", rotated(chol, nf + 1)},
+                                         std::pair{"pivoted", chol}}) {
+            const vl::LiftedBergomi m{drift, c, decay, root, 1.5, -0.8};
+            const std::string label = std::format("lifted {}f, {} root", nf, kind);
+            for (unsigned threads : {1u, 0u})
+                report(label.c_str(), threads, [&](unsigned w, const vl::LeverageOut& out) {
+                    vl::rlsv_calibrate(m, spec, n, 1, w, out);
+                });
+        }
     }
 }
