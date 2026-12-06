@@ -3,6 +3,7 @@
 #include <cmath>
 #include <random>
 #include <stdexcept>
+#include <tuple>
 #include <vector>
 
 #include "vl/lsv.hpp"
@@ -305,10 +306,25 @@ TEST_P(RoughEstimators, DeterministicVarianceGivesExactLeverage) {
     for (double L : lev.values) EXPECT_NEAR(L, 1.0, 1e-12);
 }
 
-TEST_P(RoughEstimators, FlatLocalVolGivesBlackScholesMarginal) {
+namespace {
+
+void rotate(std::vector<double>& root) {
+    for (std::size_t i = 0; i < 3; ++i) {
+        const double s = root[i * 3] + root[i * 3 + 1] + root[i * 3 + 2];
+        for (std::size_t j = 0; j < 3; ++j) root[i * 3 + j] -= 2.0 * s / 3.0;
+    }
+}
+
+}
+
+class RoughRoots : public ::testing::TestWithParam<std::tuple<vl::Regression, bool>> {};
+
+TEST_P(RoughRoots, FlatLocalVolGivesBlackScholesMarginal) {
     const double T = 0.5, sigma = 0.2;
-    const Table tab = flat_table(T, 50, sigma, GetParam());
-    const Lift lf(tab.t, 0.03, 1.5, -0.8);
+    const auto [reg, dense] = GetParam();
+    const Table tab = flat_table(T, 50, sigma, reg);
+    Lift lf(tab.t, 0.03, 1.5, -0.8);
+    if (dense) rotate(lf.root);
     const Lev lev = rough_calibrate(lf, tab, 100'000, 0);
     const std::size_t n = 200'000;
     std::vector<double> x(2 * n);
@@ -341,6 +357,11 @@ TEST_P(RoughEstimators, ThreadCountDoesNotChangeTheResult) {
 
 INSTANTIATE_TEST_SUITE_P(Rlsv, RoughEstimators,
                          ::testing::Values(vl::Regression::kernel, vl::Regression::conditional));
+
+INSTANTIATE_TEST_SUITE_P(Rlsv, RoughRoots,
+                         ::testing::Combine(::testing::Values(vl::Regression::kernel,
+                                                              vl::Regression::conditional),
+                                            ::testing::Bool()));
 
 TEST(Rlsv, RejectsBadInput) {
     Table tab = flat_table(0.5, 4, 0.2, vl::Regression::kernel);

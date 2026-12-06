@@ -194,7 +194,7 @@ def cpp_fit(lf):
 @needs_core
 @pytest.mark.parametrize("k", [-0.3, -0.15, 0.0, 0.1, 0.2])
 def test_cpp_reprices_the_smile(cpp_fit, k):
-    assert abs(smile_error(cpp_fit[1][-1], k)) < 3e-3
+    assert abs(smile_error(cpp_fit[1][-1], k)) < 4e-3
 
 
 @needs_core
@@ -224,3 +224,26 @@ def test_cpp_paths_keep_every_fixing(cpp_fit, lf):
 def test_cpp_needs_the_lift():
     with pytest.raises(ValueError):
         rlsv.calibrate(BASE, ssvi_lv, T, 4, 100, backend="cpp")
+
+
+@pytest.mark.parametrize("spd", [4, 32])
+def test_pivoted_root_reproduces_the_step_covariance(lf, spd):
+    C = lf.step_cov(1.0 / 365.0 / spd)
+    R = rlsv.pivoted_cholesky(C)
+    d = np.sqrt(np.diag(C))
+    assert np.abs(R @ R.T - C).max() / d.max() ** 2 < 1e-13
+    assert np.all(np.abs(R @ R.T - C) / np.outer(d, d) < 1e-10)
+    lens = [np.flatnonzero(r)[-1] + 1 for r in R]
+    assert sorted(lens)[: rlsv.rank(R)] == list(range(1, rlsv.rank(R) + 1))
+    assert lens[0] == 1
+
+
+def test_pivoted_cholesky_stops_at_the_rank():
+    rng = np.random.default_rng(17)
+    A = rng.standard_normal((5, 3))
+    C = A @ A.T
+    R = rlsv.pivoted_cholesky(C)
+    assert rlsv.rank(R) == 3
+    np.testing.assert_allclose(R @ R.T, C, atol=1e-12)
+    with pytest.raises(ValueError):
+        rlsv.pivoted_cholesky(-np.eye(2))

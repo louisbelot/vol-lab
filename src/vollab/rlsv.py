@@ -64,9 +64,32 @@ def drivers(
     return Drivers(V, dW)
 
 
-def sqrt_psd(C: np.ndarray) -> np.ndarray:
-    w, U = np.linalg.eigh(C)
-    return U * np.sqrt(np.clip(w, 0.0, None))
+def pivoted_cholesky(C: np.ndarray, tol: float = 1e-12) -> np.ndarray:
+    C = np.asarray(C, dtype=float)
+    n = len(C)
+    d0 = np.diag(C).copy()
+    if np.any(d0 < 0.0):
+        raise ValueError("covariance has a negative variance")
+    scale = np.where(d0 > 0.0, d0, 1.0)
+    d = d0.copy()
+    R = np.zeros((n, n))
+    free = np.ones(n, dtype=bool)
+    for j in range(n):
+        rel = np.where(free, d / scale, -np.inf)
+        p = int(np.argmax(rel))
+        if not rel[p] > tol:
+            break
+        free[p] = False
+        R[p, j] = np.sqrt(d[p])
+        rows = np.flatnonzero(free)
+        R[rows, j] = (C[rows, p] - R[rows, :j] @ R[p, :j]) / R[p, j]
+        d[rows] -= R[rows, j] ** 2
+    return R
+
+
+def rank(R: np.ndarray) -> int:
+    cols = np.flatnonzero(np.any(R != 0.0, axis=0))
+    return int(cols[-1]) + 1 if len(cols) else 0
 
 
 def lift_arrays(m: RoughBergomi, lf: Lift, T: float, n_steps: int) -> core.LiftArrays:
@@ -74,7 +97,12 @@ def lift_arrays(m: RoughBergomi, lf: Lift, T: float, n_steps: int) -> core.LiftA
     t = np.linspace(0.0, T, n_steps + 1)
     drift = m.forward_variance(t) * np.exp(-0.5 * m.eta**2 * lf.variance(t))
     return core.LiftArrays(
-        drift, lf.c, np.exp(-lf.x * dt), sqrt_psd(lf.step_cov(dt)), float(m.eta), float(m.rho)
+        drift,
+        lf.c,
+        np.exp(-lf.x * dt),
+        pivoted_cholesky(lf.step_cov(dt)),
+        float(m.eta),
+        float(m.rho),
     )
 
 
@@ -82,10 +110,11 @@ def lifted(
     m: RoughBergomi, lf: Lift, T: float, n_steps: int, n_paths: int, rng: np.random.Generator
 ) -> Iterator[tuple[np.ndarray, np.ndarray]]:
     a = lift_arrays(m, lf, T, n_steps)
+    root = a.root[:, : rank(a.root)]
     Z = np.zeros((n_paths, len(lf.x)))
     for i in range(n_steps):
         v = a.drift[i] * np.exp(m.eta * (Z @ a.c))
-        g = rng.standard_normal((n_paths, len(lf.x) + 1)) @ a.root.T
+        g = rng.standard_normal((n_paths, root.shape[1])) @ root.T
         Z = Z * a.decay + g[:, 1:]
         yield v, g[:, 0]
 

@@ -164,24 +164,27 @@ constexpr std::size_t kMaxFactors = 32;
 
 class LiftedStepper {
 public:
-    LiftedStepper(const LiftedBergomi& m, std::size_t i, double dt)
+    LiftedStepper(const LiftedBergomi& m, const std::size_t* len, std::size_t rank, std::size_t i,
+                  double dt)
         : m_(m),
+          len_(len),
           n_(m.c.size()),
+          rank_(rank),
           next_(m.drift[i + 1]),
           dt_(dt),
           perp_(std::sqrt((1.0 - m.rho * m.rho) * dt)) {}
 
     Move operator()(double x, double v, double* z, double L, Xoshiro256& g) const noexcept {
         double e[kMaxFactors + 1];
-        for (std::size_t j = 0; j <= n_; ++j) e[j] = normal_(g);
+        for (std::size_t j = 0; j < rank_; ++j) e[j] = normal_(g);
         const double* a = m_.root.data();
         double dw = 0.0;
-        for (std::size_t j = 0; j <= n_; ++j) dw += a[j] * e[j];
+        for (std::size_t j = 0; j < len_[0]; ++j) dw += a[j] * e[j];
         double y = 0.0;
         for (std::size_t k = 0; k < n_; ++k) {
             const double* row = a + (k + 1) * (n_ + 1);
             double s = 0.0;
-            for (std::size_t j = 0; j <= n_; ++j) s += row[j] * e[j];
+            for (std::size_t j = 0; j < len_[k + 1]; ++j) s += row[j] * e[j];
             z[k] = m_.decay[k] * z[k] + s;
             y += m_.c[k] * z[k];
         }
@@ -193,7 +196,8 @@ public:
 
 private:
     const LiftedBergomi& m_;
-    std::size_t n_;
+    const std::size_t* len_;
+    std::size_t n_, rank_;
     double next_, dt_, perp_;
     const Ziggurat& normal_ = ziggurat();
 };
@@ -214,15 +218,29 @@ public:
         for (std::size_t i = 1; i < t.size(); ++i)
             if (std::fabs(t[i] - t[i - 1] - dt) > 1e-9 * dt)
                 throw std::invalid_argument("the lift needs a uniform time grid");
+        len_.assign(n + 1, 0);
+        for (std::size_t r = 0; r <= n; ++r) {
+            for (std::size_t j = n + 1; j > 0; --j)
+                if (m.root[r * (n + 1) + j - 1] != 0.0) {
+                    len_[r] = j;
+                    break;
+                }
+            rank_ = std::max(rank_, len_[r]);
+        }
     }
 
     std::size_t factors() const noexcept { return m_.c.size(); }
+    std::size_t rank() const noexcept { return rank_; }
     double v0() const noexcept { return m_.drift[0]; }
     double rho() const noexcept { return m_.rho; }
-    LiftedStepper stepper(std::size_t i, double dt) const { return {m_, i, dt}; }
+    LiftedStepper stepper(std::size_t i, double dt) const {
+        return {m_, len_.data(), rank_, i, dt};
+    }
 
 private:
     const LiftedBergomi& m_;
+    std::vector<std::size_t> len_;
+    std::size_t rank_ = 0;
 };
 
 void check_times(std::span<const double> t) {
