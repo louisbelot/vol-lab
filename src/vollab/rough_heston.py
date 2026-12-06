@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from collections import deque
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from functools import partial
 
@@ -365,21 +367,53 @@ class LiftedHeston:
 
     price = RoughHeston.price
 
-    def simulate(
-        self, T: float, n_steps: int, n_paths: int, seed: int = 0
-    ) -> tuple[np.ndarray, np.ndarray]:
+    def step_cov(self, dt: float) -> np.ndarray:
+        xs = np.where(self.x > 0, self.x, 1.0)
+        s = self.x[:, None] + self.x[None, :]
+        C = np.empty((len(self.x) + 1,) * 2)
+        C[0, 0] = dt
+        C[0, 1:] = C[1:, 0] = np.where(self.x > 0, -np.expm1(-self.x * dt) / xs, dt)
+        C[1:, 1:] = np.where(s > 0, -np.expm1(-s * dt) / np.where(s > 0, s, 1.0), dt)
+        return C
+
+    def steps(
+        self, T: float, n_steps: int, n_paths: int, seed: int = 0, exact: bool = False
+    ) -> Iterator[tuple[np.ndarray, np.ndarray]]:
         rng = np.random.default_rng(seed)
         dt = T / n_steps
+        n = self.x.shape[0]
         g = self.g0(np.arange(1, n_steps + 1) * dt)
-        U = np.zeros((n_paths, self.x.shape[0]))
+        decay = np.exp(-self.x * dt)
+        C = self.step_cov(dt)
+        w, Q = np.linalg.eigh(C)
+        root = (Q * np.sqrt(np.maximum(w, 0.0))).T
+        U = np.zeros((n_paths, n))
         V = np.full(n_paths, self.v0)
         X = np.zeros(n_paths)
         for k in range(n_steps):
-            z1, z2 = rng.standard_normal((2, n_paths))
-            dW = np.sqrt(dt) * z1
-            dB = np.sqrt(dt) * (self.rho * z1 + np.sqrt(1 - self.rho**2) * z2)
             vp = np.maximum(V, 0.0)
-            X += -0.5 * vp * dt + np.sqrt(vp) * dB
-            U = (U + (-self.lam * V * dt + self.nu * np.sqrt(vp) * dW)[:, None]) / (1 + self.x * dt)
+            if exact:
+                z = rng.standard_normal((n_paths, n + 2))
+                G = z[:, : n + 1] @ root
+                dW = G[:, 0]
+                U = (
+                    decay * U
+                    + (-self.lam * V)[:, None] * C[0, 1:]
+                    + (self.nu * np.sqrt(vp))[:, None] * G[:, 1:]
+                )
+                z2 = z[:, -1]
+            else:
+                z1, z2 = rng.standard_normal((2, n_paths))
+                dW = np.sqrt(dt) * z1
+                U = (U + (-self.lam * V * dt + self.nu * np.sqrt(vp) * dW)[:, None]) / (
+                    1 + self.x * dt
+                )
+            dB = self.rho * dW + np.sqrt(1 - self.rho**2) * np.sqrt(dt) * z2
+            X = X - 0.5 * vp * dt + np.sqrt(vp) * dB
             V = g[k] + U @ self.c
-        return X, V
+            yield X, V
+
+    def simulate(
+        self, T: float, n_steps: int, n_paths: int, seed: int = 0, exact: bool = False
+    ) -> tuple[np.ndarray, np.ndarray]:
+        return deque(self.steps(T, n_steps, n_paths, seed, exact), maxlen=1)[0]

@@ -285,6 +285,20 @@ def test_short_smile_error_matches_bayer_breneis(norm, n, paper):
     assert got == pytest.approx(paper, rel=0.02)
 
 
+def test_exact_lift_step_is_unbiased_where_euler_is_not():
+    T, K = 1.0, np.array([0.9, 1.0, 1.1, 1.2])
+    lift = rh.LiftedHeston(0.04, 1.0, 0.04, 0.05, -0.7, *rh.kernel_fit(0.1, 6, T, "l1"), 800)
+    want = lift.price(1.0, K, T, N=512)
+
+    def z(exact):
+        X, _ = lift.simulate(T, 12, 400_000, 3, exact)
+        P = np.maximum(np.exp(X)[:, None] - K, 0.0)
+        return (P.mean(0) - want) / (P.std(0) / np.sqrt(len(X)))
+
+    assert np.abs(z(True)).max() < 3.0
+    assert z(False).max() > 3.5
+
+
 def test_fitted_lift_needs_few_factors():
     T = 0.5
     want = calib.model_vols(ROUGH, F, K, T)
