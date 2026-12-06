@@ -1,0 +1,145 @@
+from dataclasses import replace
+
+import numpy as np
+import pytest
+
+from vollab import double_barrier as db
+from vollab import localvol, lsv, rlsv, ssvi
+from vollab import rbergomi as rb
+from vollab.iv import implied_vol
+from vollab.rbergomi import RoughBergomi
+
+T_KNOTS = np.linspace(0.02, 2.5, 125)
+SURF = ssvi.SSVI(T_KNOTS, 0.03 * T_KNOTS + 0.01 * T_KNOTS**1.5, rho=-0.6, eta=1.0, gamma=0.4)
+BASE = RoughBergomi(0.035, eta=1.6, H=0.1, rho=-0.8)
+T, N_STEPS = 0.5, 100
+
+
+def ssvi_lv(t, k):
+    return localvol.local_variance(SURF.w, k, t)
+
+
+def up_and_out(F, U):
+    y = (F[1:] < U).all(axis=0) * np.maximum(F[-1] - 1.0, 0.0)
+    return y.mean(), y.std() / np.sqrt(len(y))
+
+
+def smile_error(F, k):
+    K = np.exp(k)
+    kind = "put" if k < 0.0 else "call"
+    pay = np.maximum(K - F, 0.0) if k < 0.0 else np.maximum(F - K, 0.0)
+    beta = np.cov(pay, F)[0, 1] / F.var()
+    vol = implied_vol(pay.mean() - beta * (F.mean() - 1.0), 1.0, K, T, 0.0, 0.0, kind)
+    return vol - np.sqrt(SURF.w(k, T) / T)
+
+
+def unit_leverage():
+    t = lsv.time_grid(T, N_STEPS)
+    one = np.zeros(1)
+    return lsv.Leverage(t, (one,) * N_STEPS, (one + 1.0,) * N_STEPS)
+
+
+@pytest.fixture(scope="module", params=["kernel", "conditional"])
+def ssvi_fit(request):
+    lev = rlsv.calibrate(BASE, ssvi_lv, T, N_STEPS, 60_000, seed=1, estimator=request.param)
+    return lev, np.exp(rlsv.paths(BASE, lev, 200_000, every=4, seed=2))
+
+
+def test_drivers_keep_the_forward_variance():
+    m = RoughBergomi(lambda t: 0.03 + 0.02 * t, eta=1.5, H=0.1, rho=-0.7)
+    d = rlsv.drivers(m, 1.0, 50, 100_000, seed=3)
+    for i in (1, 10, 50):
+        v = d.V[i].astype(float)
+        want = 0.03 + 0.02 * i / 50
+        assert abs(v.mean() - want) < 4.0 * v.std() / np.sqrt(len(v))
+    assert abs(d.dW.astype(float).var() / 0.02 - 1.0) < 0.01
+
+
+def test_forward_is_a_martingale(ssvi_fit):
+    _, F = ssvi_fit
+    for i in (5, 12, 25):
+        assert abs(F[i].mean() - 1.0) < 4.0 * F[i].std() / np.sqrt(F.shape[1])
+
+
+@pytest.mark.parametrize("k", [-0.3, -0.15, 0.0, 0.1, 0.2])
+def test_reprices_the_smile(ssvi_fit, k):
+    _, F = ssvi_fit
+    assert abs(smile_error(F[-1], k)) < 3e-3
+
+
+def test_rough_base_alone_misses_the_smile():
+    F = np.exp(rlsv.paths(BASE, unit_leverage(), 100_000, every=N_STEPS, seed=4)[-1])
+    assert max(smile_error(F, k) for k in (-0.3, -0.15, 0.0, 0.1, 0.2)) < -0.01
+
+
+def test_no_vol_of_vol_is_local_vol():
+    m = replace(BASE, eta=0.0)
+    lev = rlsv.calibrate(m, ssvi_lv, T, 4 * N_STEPS, 60_000, seed=5)
+    m_, se = up_and_out(np.exp(rlsv.paths(m, lev, 200_000, every=4, seed=6)), 1.15)
+    sigma = localvol.spot_vol(SURF.w, 1.0, 0.0)
+    p = db.pde(1.0, 1.0, 0.2, 1.15, T, 0.0, sigma, 0.0, "call", n_mon=N_STEPS, nt=4 * N_STEPS)
+    assert abs(m_ - p.price) < 4.0 * se
+
+
+@pytest.fixture(scope="module")
+def own_target():
+    p = rb.simulate(BASE, T, N_STEPS, 200_000, seed=7)
+    x, V = np.log(p.S), p.V
+    sd = np.sqrt(BASE.xi * T)
+    grid = np.linspace(-4.0 * sd, 3.0 * sd, 141)
+    rows = [np.full_like(grid, BASE.xi)]
+    for i in range(1, N_STEPS):
+        ev = lsv.conditional_mean(x[:, i], V[:, i], grid, lsv.bandwidth(x[:, i]))
+        ok = np.isfinite(ev)
+        rows.append(np.interp(grid, grid[ok], ev[ok]))
+    dt = T / N_STEPS
+
+    def lv(t, k):
+        return np.interp(k, grid, rows[min(int(t / dt), N_STEPS - 1)])
+
+    return lv, p.S
+
+
+@pytest.mark.parametrize("estimator", ["kernel", "conditional"])
+def test_own_local_vol_gives_unit_leverage(own_target, estimator):
+    lv, _ = own_target
+    lev = rlsv.calibrate(BASE, lv, T, N_STEPS, 100_000, seed=8, estimator=estimator)
+    for i in (0, 10, 50, 99):
+        sd = np.sqrt(BASE.xi * lev.t[i])
+        g = np.linspace(-1.5 * sd, 1.5 * sd, 21)
+        d = lev(i, g) - 1.0
+        assert abs(d.mean()) < 0.01
+        assert np.sqrt(np.mean(d * d)) < 0.03
+
+
+def test_own_local_vol_prices_barriers_like_the_base(own_target):
+    lv, S = own_target
+    lev = rlsv.calibrate(BASE, lv, T, N_STEPS, 100_000, seed=9)
+    m, se = up_and_out(np.exp(rlsv.paths(BASE, lev, 200_000, seed=10)), 1.1)
+    mb, seb = up_and_out(S.T, 1.1)
+    assert abs(m - mb) < 4.0 * np.hypot(se, seb)
+
+
+def test_paths_keep_every_fixing(ssvi_fit):
+    lev, _ = ssvi_fit
+    full = rlsv.paths(BASE, lev, 1000, seed=11)
+    np.testing.assert_array_equal(rlsv.paths(BASE, lev, 1000, every=4, seed=11), full[::4])
+    with pytest.raises(ValueError):
+        rlsv.paths(BASE, lev, 10, every=3)
+
+
+def test_grid_must_be_uniform():
+    t = lsv.time_grid(T, 4, power=2.0)
+    one = np.zeros(1)
+    lev = lsv.Leverage(t, (one,) * 4, (one + 1.0,) * 4)
+    with pytest.raises(ValueError):
+        rlsv.paths(BASE, lev, 10)
+
+
+def test_arguments_are_checked():
+    with pytest.raises(ValueError):
+        rlsv.calibrate(BASE, ssvi_lv, T, 0, 100)
+    with pytest.raises(ValueError):
+        rlsv.calibrate(BASE, ssvi_lv, T, 4, 100, estimator="spline")
+    with pytest.raises(ValueError):
+        rlsv.calibrate(replace(BASE, rho=-1.0), ssvi_lv, T, 4, 100, estimator="conditional")
