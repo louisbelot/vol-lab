@@ -47,8 +47,9 @@ how far SPX-calibrated models miss the VIX smile, and the quintic Ornstein-Uhlen
 of Abi Jaber, Illand and Li is fitted to both markets at once. Merton, Kou, variance gamma,
 CGMY and Bates are priced by COS and match Fang and Oosterlee's published values. Rough
 Heston is priced through its fractional Riccati equation with an implicit Adams step, next
-to Abi Jaber's lifted Heston as a Markovian approximation (with an L2-optimal kernel that
-needs four factors where the geometric partition needs 160), and on a fitted forward
+to Abi Jaber's lifted Heston as a Markovian approximation (with L2- and L1-optimal kernels;
+the L1 fit reproduces Bayer and Breneis's smile errors and four fitted factors replace 160
+partition factors), and on a fitted forward
 variance curve with Merton jumps it fits the SPY short end better than Bates. Gatheral and
 Radoicic's rational approximation replaces the Adams solver at a tenth of the cost, and
 lets a three-parameter forward variance curve stand in for one level per expiry. The Heston QE
@@ -2170,6 +2171,129 @@ falling near 0.02 from six factors on, which is the size of the time-stepping er
 the two solvers rather than the kernel.
 
 ![L2-optimal lift](docs/lift_kernel.png)
+
+### L1 or L2: which kernel error the lift should minimise
+
+The L2 fit above is a natural first choice, but Bayer and Breneis (2023, Weak Markovian
+approximations of rough Heston) prove that for rough Heston the weak error of the lift is
+bounded by the L1 error of the kernel, int_0^T |K(t) - sum c_i exp(-x_i t)| dt, and that
+nodes chosen for L1 converge much faster. `rough_heston.kernel_l1` computes that error
+exactly: it finds the sign changes of K minus the exponential sum by bisection on a
+log-spaced grid, then sums the absolute increments of the closed-form antiderivative
+t^alpha / Gamma(alpha + 1) - sum c_i (1 - exp(-x_i t)) / x_i between them. Moving a node
+moves the crossings, but the integrand is zero there, so the gradient only needs the signs
+of the pieces and is exact too. `kernel_fit(H, n, T, "l1")` runs BFGS on that value and
+gradient in log coordinates, growing one node at a time from the n - 1 solution with
+the same multistart as the L2 fit. The L1 problem is scale free (the fit on [0, T] is the
+fit on [0, 1] with c scaled by T^(H - 1/2) and x by 1/T), so the fit runs on the unit
+interval. Ten nodes take 7.5 s. The tests check the error against adaptive quadrature to
+1e-9, the gradient against differences, and the 3-node fit against 8 random starts.
+
+On the setup of their Table 3 (H = 0.1, v0 = 0.02, lam = 0.3, nu = 0.3, rho = -0.7,
+T = 0.01, 301 log-strikes in [-1, 0.5] sqrt(T), nodes fitted on [0, T]) the largest
+relative vol error against the Adams solution at 2000 steps (2.5e-6 relative from the
+1000-step one) reproduces their numbers (`examples/lift_norms.py`, a few minutes, prints
+every table in this section and draws the chart):
+
+| n | L1, here | L1, paper | L2, here | L2, paper |
+|---|---|---|---|---|
+| 1 | 7.308% | 7.348% | 0.894% | 0.894% |
+| 2 | 2.035 | 2.050 | 0.647 | 0.650 |
+| 3 | 0.732 | 0.738 | 0.552 | 0.553 |
+| 4 | 0.304 | 0.306 | 0.427 | 0.427 |
+| 6 | 0.068 | 0.069 | 0.236 | 0.236 |
+| 8 | 0.019 | 0.019 | 0.128 | 0.128 |
+| 10 | 0.006 | 0.004 | 0.070 | 0.070 |
+
+The L2 column agrees to the third digit and L1 to 1% up to six nodes. At 7, 9 and 10
+nodes our L1 fit is a little worse than theirs; they find the nodes with a different
+algorithm and the L1 landscape has several local minima there. With one to three nodes
+the L2 fit is better, from four on L1 wins and keeps a convergence rate the L2 fit lacks.
+Over a whole surface (25 expiries from 0.04 to 1 year, nodes fitted on [0, 1]) the
+crossover moves to six nodes: 2.04% against 1.63% at four, 0.44% against 0.63% at six,
+0.12% against 0.29% at eight.
+
+The argument is specific to affine models, where the characteristic function solves a
+Riccati equation that is linear in the kernel. Rough Bergomi is not affine: its variance
+is exp(eta Y - eta^2 Var(Y) / 2) with Y a Gaussian Volterra process, so its law depends
+on int K^2, which is the L2 error. To see whether that matters, the same experiment runs
+on rough Bergomi (Bayer, Friz and Gatheral's xi = 0.235^2, eta = 1.9, H = 0.07,
+rho = -0.9) with daily monitored barriers at three months. The reference simulates
+(Y, W) on the 63 dates exactly by a Cholesky factor of their joint covariance; the lifts
+use `rlsv.lifted`, which steps the n OU factors exactly too. Both use the same Euler step
+for the log price, so the only difference is the kernel. One million paths each:
+
+| lift minus exact, bp of spot (gap / se) | down-and-out put 85 | up-and-out call 110 |
+|---|---|---|
+| L1, 2 factors | -13.5 (-36) | -0.5 (-1) |
+| L1, 4 factors | -13.0 (-35) | 8.4 (21) |
+| L1, 8 factors | -7.6 (-20) | 5.1 (13) |
+| L2, 2 factors | -9.6 (-25) | 8.8 (22) |
+| L2, 4 factors | -3.1 (-8) | 2.0 (5) |
+| L2, 8 factors | -0.6 (-1.7) | 0.5 (1.3) |
+
+Here the order flips: eight L1 factors are still 20 standard errors off on the
+down-and-out put, while eight L2 factors are within two. The L1 nodes buy their accuracy
+near t = 0 with very fast factors (up to 1.9 x 10^5 per year at eight nodes), and fit K in
+L1 rather than K^2: at eight nodes the lifted Var(Y_T) is 15.9% short of T^(2H), against
+2.0% for the L2 fit. So the right norm follows the model: L1 for rough Heston, L2 for
+rough Bergomi.
+
+![L1 and L2 lifts](docs/lift_norms.png)
+
+The lifted Monte Carlo in `LiftedHeston.simulate` used an implicit Euler step for the
+factors, which damps the fast ones: a factor with x dt = a keeps 2 / (a + 2) of its
+stationary variance, so 1/26 at a = 50. With `exact=True` it steps the factors as OU
+processes given the variance at the start of the step, drawing the factor increments and
+the Brownian increment together from their joint Gaussian law (covariance (1 - exp(-(x_i +
+x_j) dt)) / (x_i + x_j), and (1 - exp(-x_i dt)) / x_i with dW). With a low vol of vol (nu
+= 0.05, where the variance floor rarely binds) and six L1 nodes, 12 steps a year price
+calls within 0.5 standard errors of the Fourier value with 400k paths, where the implicit
+step is 4.6 standard errors rich. With the Table 3 parameters at one year both schemes are
+4 to 60 standard errors rich (more for higher strikes), and the cause is the floor at
+zero: at 200 steps the lifted variance is negative on 41% of path-steps, and max(V, 0)
+averages 16% above theta. A positivity-preserving weak scheme (Bayer and Breneis, 2024) is
+the fix for that, not a smaller step.
+### The lift as a pricer inside the SPY fit
+
+`LiftedHestonXi` is the lift on a forward variance curve: since the lifted h is also the
+kernel convolved with F(h), the same identity as for `RoughHestonXi` gives
+ln E[e^(iuX_T)] = int_0^T (F(h) + lam h)(T - s) xi(s) ds, so it reuses the lift's
+exponential Runge-Kutta Riccati step and the cumulative integral read off at the curve's
+knots. With a flat curve it matches `LiftedHeston` to 3e-6 at 200 steps (the two integrate
+different but equivalent forms), and with six L1 nodes it is within 1e-4 vol of the Adams
+solution on a stepped curve.
+
+A calibration changes H at every step, and refitting the nodes each time would cost more
+than the pricing. `kernel_table(n, norm)` fits the unit-interval nodes once on 40 values
+of H in [0.01, 0.4] and interpolates log c and log x with a cubic spline. The nodes move
+smoothly in H on that range (past 0.43 the slowest node runs to zero speed and the fit
+degenerates, which is why H is capped at 0.4), and the interpolated kernels are within
+1e-10 of the L1 optimum between grid points. `rough_pade.calibrate(..., lift=n)` then
+fits (lam, nu, rho, H) and the exponential xi curve with the lift in place of the rational
+approximation; on synthetic smiles from a 3-factor lift it recovers all seven parameters
+to 2e-3.
+
+On the cached 18 Nov SPY snapshot (the 17 Nov close), 8 expiries from 10 to 101 days
+(`examples/spy_rough_lift.py`, about three minutes):
+
+| pricer | fit (s) | ms per cf | lam | nu | H | vol RMSE | rough model at the lift's parameters |
+|---|---|---|---|---|---|---|---|
+| Pade | 11.9 | 4.4 | 2.52 | 0.922 | 0.280 | 0.55 | |
+| lift 2, L1 | 26.8 | 5.6 | 1.92 | 0.793 | 0.221 | 0.56 | 0.61 RMSE, 0.87 pts worst gap |
+| lift 3, L1 | 16.2 | 5.4 | 2.28 | 0.872 | 0.261 | 0.55 | 0.56, 0.21 |
+| lift 3, L2 | 39.1 | 5.4 | 0.393 | 0.431 | 0.060 | 0.57 | 0.71, 0.97 |
+| lift 4, L1 | 20.7 | 7.5 | 2.47 | 0.910 | 0.275 | 0.55 | 0.55, 0.07 |
+
+Every lift fits the smiles about as well as the rough model, so the fit error alone says
+nothing about the kernel. The last column does: reprice the rough model at the lift's
+parameters and see how far it lands from the lift. With L1 nodes the parameters walk
+toward the Pade fit as factors are added, and at four factors the two models agree to 0.07
+vol points. The 3-factor L2 lift absorbs its kernel error into the parameters instead
+(H = 0.06, lam = 0.39), and the rough model at those parameters misses by a vol point. The
+lift is not faster than the rational form here (100 Riccati steps against 24 quadrature
+nodes); what it adds is a Markov model with the calibrated parameters that can be
+simulated, which the rational approximation does not give.
 
 ### Rough Heston on a forward variance curve
 
