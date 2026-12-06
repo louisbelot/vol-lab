@@ -44,8 +44,8 @@ class Lift:
         return C
 
 
-def lift(H: float, n: int, T: float) -> Lift:
-    c, x = rough_heston.kernel_fit(H, n, T)
+def lift(H: float, n: int, T: float, norm: str = "l2") -> Lift:
+    c, x = rough_heston.kernel_fit(H, n, T, norm)
     return Lift(c * np.sqrt(2.0 * H) * gamma(H + 0.5), x)
 
 

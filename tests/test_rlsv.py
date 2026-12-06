@@ -157,6 +157,15 @@ def test_lift_variance_tends_to_the_volterra_variance():
     assert errs[2] < 0.01
 
 
+def test_l2_lift_keeps_the_volterra_variance_better_than_l1():
+    for n in (2, 4, 8):
+        gap = {
+            norm: abs(rlsv.lift(0.1, n, T, norm).variance(T)[0] / T**0.2 - 1.0)
+            for norm in ("l1", "l2")
+        }
+        assert gap["l2"] < gap["l1"] / 2
+
+
 def test_lifted_drivers_match_their_moments(lf):
     m = replace(BASE, eta=0.8)
     n, dt = 10, T / 10
