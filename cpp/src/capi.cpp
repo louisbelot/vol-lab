@@ -38,11 +38,48 @@ std::size_t count(int64_t n) {
     return static_cast<std::size_t>(n);
 }
 
+vl::LsvSpec lsv_spec(const double* t, int n_steps, double k_lo, double k_hi, int n_k,
+                     const double* lv, int n_grid, int n_lv, double bw, double tail,
+                     int conditional, double smooth) {
+    if (n_steps < 1 || n_k < 2 || n_grid < 2 || n_lv < 2)
+        throw std::invalid_argument("bad grid sizes");
+    const auto ns = static_cast<std::size_t>(n_steps), nk = static_cast<std::size_t>(n_k);
+    vl::LsvSpec spec{std::span(t, ns + 1), {{k_lo, k_hi, nk}, std::span(lv, ns * nk)}};
+    spec.n_grid = static_cast<std::size_t>(n_grid);
+    spec.n_lv = static_cast<std::size_t>(n_lv);
+    spec.kappa = bw;
+    spec.tail = tail;
+    spec.smooth = smooth;
+    spec.regression = conditional ? vl::Regression::conditional : vl::Regression::kernel;
+    return spec;
+}
+
+vl::LeverageOut leverage_out(const vl::LsvSpec& spec, double* lo, double* hi, double* values) {
+    const std::size_t ns = spec.t.size() - 1;
+    return {std::span(lo, ns), std::span(hi, ns), std::span(values, ns * spec.n_lv)};
+}
+
+vl::LeverageIn leverage_in(const double* t, int n_steps, const double* lo, const double* hi,
+                           const double* values, int n_lv, int every) {
+    if (n_steps < 1 || n_lv < 1 || every < 1) throw std::invalid_argument("bad grid sizes");
+    const auto ns = static_cast<std::size_t>(n_steps), nl = static_cast<std::size_t>(n_lv);
+    return {std::span(t, ns + 1), std::span(lo, ns), std::span(hi, ns),
+            std::span(values, ns * nl), nl};
+}
+
+vl::LiftedBergomi lifted(const double* drift, int n_factors, const double* c, const double* decay,
+                         const double* root, double eta, double rho, int n_steps) {
+    if (n_factors < 1 || n_steps < 1) throw std::invalid_argument("bad lift sizes");
+    const auto n = static_cast<std::size_t>(n_factors);
+    return {std::span(drift, static_cast<std::size_t>(n_steps) + 1), std::span(c, n),
+            std::span(decay, n), std::span(root, (n + 1) * (n + 1)), eta, rho};
+}
+
 }
 
 extern "C" {
 
-int vl_abi_version(void) { return 11; }
+int vl_abi_version(void) { return 12; }
 
 const char* vl_last_error(void) { return last_error.c_str(); }
 
@@ -199,20 +236,10 @@ int vl_lsv_calibrate(double v0, double kappa, double theta, double xi, double rh
                      int conditional, double smooth, uint64_t seed, int threads, int64_t n_paths,
                      double* lo, double* hi, double* values) {
     return guarded([&] {
-        if (n_steps < 1 || n_k < 2 || n_grid < 2 || n_lv < 2)
-            throw std::invalid_argument("bad grid sizes");
-        const auto ns = static_cast<std::size_t>(n_steps), nk = static_cast<std::size_t>(n_k);
-        const auto nl = static_cast<std::size_t>(n_lv);
-        vl::LsvSpec spec{std::span(t, ns + 1), {{k_lo, k_hi, nk}, std::span(lv, ns * nk)}};
-        spec.n_grid = static_cast<std::size_t>(n_grid);
-        spec.n_lv = nl;
-        spec.kappa = bw;
-        spec.tail = tail;
-        spec.smooth = smooth;
-        spec.regression = conditional ? vl::Regression::conditional : vl::Regression::kernel;
+        const vl::LsvSpec spec = lsv_spec(t, n_steps, k_lo, k_hi, n_k, lv, n_grid, n_lv, bw, tail,
+                                          conditional, smooth);
         vl::lsv_calibrate({v0, kappa, theta, xi, rho}, spec, count(n_paths), seed,
-                          threads_arg(threads),
-                          {std::span(lo, ns), std::span(hi, ns), std::span(values, ns * nl)});
+                          threads_arg(threads), leverage_out(spec, lo, hi, values));
     });
 }
 
@@ -220,14 +247,39 @@ int vl_lsv_paths(double v0, double kappa, double theta, double xi, double rho, c
                  int n_steps, const double* lo, const double* hi, const double* values, int n_lv,
                  int every, uint64_t seed, int threads, int64_t n_paths, double* out) {
     return guarded([&] {
-        if (n_steps < 1 || n_lv < 1 || every < 1) throw std::invalid_argument("bad grid sizes");
-        const auto ns = static_cast<std::size_t>(n_steps), nl = static_cast<std::size_t>(n_lv);
+        const vl::LeverageIn lev = leverage_in(t, n_steps, lo, hi, values, n_lv, every);
         const auto n = count(n_paths);
-        const vl::LeverageIn lev{std::span(t, ns + 1), std::span(lo, ns), std::span(hi, ns),
-                                 std::span(values, ns * nl), nl};
-        const std::size_t rows = ns / static_cast<std::size_t>(every) + 1;
+        const std::size_t rows = static_cast<std::size_t>(n_steps / every + 1);
         vl::lsv_paths({v0, kappa, theta, xi, rho}, lev, n_steps, every, seed, threads_arg(threads),
                       n, std::span(out, rows * n));
+    });
+}
+
+int vl_rlsv_calibrate(const double* drift, int n_factors, const double* c,
+                      const double* decay, const double* root, double eta, double rho,
+                      const double* t, int n_steps, double k_lo, double k_hi, int n_k,
+                      const double* lv, int n_grid, int n_lv, double bw, double tail,
+                      int conditional, double smooth, uint64_t seed, int threads,
+                      int64_t n_paths, double* lo, double* hi, double* values) {
+    return guarded([&] {
+        const vl::LsvSpec spec = lsv_spec(t, n_steps, k_lo, k_hi, n_k, lv, n_grid, n_lv, bw, tail,
+                                          conditional, smooth);
+        vl::rlsv_calibrate(lifted(drift, n_factors, c, decay, root, eta, rho, n_steps), spec,
+                           count(n_paths), seed, threads_arg(threads),
+                           leverage_out(spec, lo, hi, values));
+    });
+}
+
+int vl_rlsv_paths(const double* drift, int n_factors, const double* c, const double* decay,
+                  const double* root, double eta, double rho, const double* t, int n_steps,
+                  const double* lo, const double* hi, const double* values, int n_lv, int every,
+                  uint64_t seed, int threads, int64_t n_paths, double* out) {
+    return guarded([&] {
+        const vl::LeverageIn lev = leverage_in(t, n_steps, lo, hi, values, n_lv, every);
+        const auto n = count(n_paths);
+        const std::size_t rows = static_cast<std::size_t>(n_steps / every + 1);
+        vl::rlsv_paths(lifted(drift, n_factors, c, decay, root, eta, rho, n_steps), lev, n_steps,
+                       every, seed, threads_arg(threads), n, std::span(out, rows * n));
     });
 }
 

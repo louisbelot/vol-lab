@@ -5,7 +5,7 @@ import os
 import sys
 from functools import cache
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Literal, NamedTuple
 
 import numpy as np
 
@@ -14,7 +14,7 @@ if TYPE_CHECKING:
 
 Backend = Literal["numpy", "cpp"]
 
-ABI = 11
+ABI = 12
 _LIBS = {"win32": "libvollab_core.dll", "darwin": "libvollab_core.dylib"}
 _F64 = np.ctypeslib.ndpointer(np.float64, flags="C_CONTIGUOUS")
 
@@ -72,6 +72,10 @@ def _lib() -> ctypes.CDLL | None:
     lib.vl_lsv_calibrate.argtypes = [d] * 5 + [_F64, i, d, d, i, _F64, i, i, d, d, i, d, u64, i]
     lib.vl_lsv_calibrate.argtypes += [i64, _F64, _F64, _F64]
     lib.vl_lsv_paths.argtypes = [d] * 5 + [_F64, i, _F64, _F64, _F64, i, i, u64, i, i64, _F64]
+    lift = [_F64, i, _F64, _F64, _F64, d, d]
+    lib.vl_rlsv_calibrate.argtypes = lift + [_F64, i, d, d, i, _F64, i, i, d, d, i, d, u64, i]
+    lib.vl_rlsv_calibrate.argtypes += [i64, _F64, _F64, _F64]
+    lib.vl_rlsv_paths.argtypes = lift + [_F64, i, _F64, _F64, _F64, i, i, u64, i, i64, _F64]
     return lib
 
 
@@ -437,4 +441,66 @@ def lsv_paths(
     params = (h.v0, h.kappa, h.theta, h.xi, h.rho)
     run = (values.shape[-1], every, seed64(seed), threads, n_paths)
     _check(lib, lib.vl_lsv_paths(*params, t, n, lo, hi, values.ravel(), *run, out.ravel()))
+    return out
+
+
+class LiftArrays(NamedTuple):
+    drift: np.ndarray
+    c: np.ndarray
+    decay: np.ndarray
+    root: np.ndarray
+    eta: float
+    rho: float
+
+
+def _lift_args(m: LiftArrays) -> tuple:
+    drift, c, decay, root = (
+        np.ascontiguousarray(a, dtype=np.float64) for a in (m.drift, m.c, m.decay, m.root)
+    )
+    return drift, len(c), c, decay, root.ravel(), m.eta, m.rho
+
+
+def rlsv_calibrate(
+    m: LiftArrays,
+    t: np.ndarray,
+    k: tuple[float, float],
+    lv: np.ndarray,
+    n_paths: int,
+    n_grid: int = 81,
+    n_lv: int = 401,
+    kappa: float = 1.5,
+    tail: float = 1e-3,
+    conditional: bool = False,
+    smooth: float = 0.0,
+    seed: int | np.random.Generator | None = None,
+    threads: int = 0,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    lib = _require()
+    t = np.ascontiguousarray(t, dtype=np.float64)
+    lv = np.ascontiguousarray(lv, dtype=np.float64)
+    n = len(t) - 1
+    lo, hi, values = np.empty(n), np.empty(n), np.empty((n, n_lv))
+    grid = (t, n, k[0], k[1], lv.shape[-1], lv.ravel(), n_grid, n_lv, kappa, tail)
+    run = (conditional, smooth, seed64(seed), threads, n_paths)
+    _check(lib, lib.vl_rlsv_calibrate(*_lift_args(m), *grid, *run, lo, hi, values.ravel()))
+    return lo, hi, values
+
+
+def rlsv_paths(
+    m: LiftArrays,
+    t: np.ndarray,
+    lo: np.ndarray,
+    hi: np.ndarray,
+    values: np.ndarray,
+    n_paths: int,
+    every: int = 1,
+    seed: int | np.random.Generator | None = None,
+    threads: int = 0,
+) -> np.ndarray:
+    lib = _require()
+    n = len(lo)
+    t, lo, hi, values = (np.ascontiguousarray(a, dtype=np.float64) for a in (t, lo, hi, values))
+    out = np.empty((n // every + 1, n_paths))
+    run = (values.shape[-1], every, seed64(seed), threads, n_paths)
+    _check(lib, lib.vl_rlsv_paths(*_lift_args(m), t, n, lo, hi, values.ravel(), *run, out.ravel()))
     return out
