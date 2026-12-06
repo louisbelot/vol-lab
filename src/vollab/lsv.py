@@ -173,12 +173,36 @@ def _finite(k: np.ndarray, row: np.ndarray) -> np.ndarray:
     return row if ok.all() else np.interp(k, k[ok], row[ok])
 
 
+def lv_table(lv: LocalVariance, t: np.ndarray, k_lim: float, n_k: int) -> np.ndarray:
+    k = np.linspace(-k_lim, k_lim, n_k)
+    with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
+        return np.array([_finite(k, lv(tm, k)) for tm in 0.5 * (t[:-1] + t[1:])])
+
+
+def from_uniform(t: np.ndarray, lo: np.ndarray, hi: np.ndarray, L: np.ndarray) -> Leverage:
+    grids, values = [], []
+    for a, b, row in zip(lo, hi, L, strict=True):
+        degenerate = a == b
+        grids.append(np.array([a]) if degenerate else np.linspace(a, b, L.shape[1]))
+        values.append(row[:1] if degenerate else row)
+    return Leverage(t, tuple(grids), tuple(values))
+
+
+def to_uniform(lev: Leverage, n_steps: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    grids, vals = lev.grids[:n_steps], lev.values[:n_steps]
+    n = max(len(g) for g in grids)
+    lo = np.array([g[0] for g in grids])
+    hi = np.array([g[-1] for g in grids])
+    L = np.array(
+        [np.interp(np.linspace(g[0], g[-1], n), g, y) for g, y in zip(grids, vals, strict=True)]
+    )
+    return lo, hi, L
+
+
 def _calibrate_cpp(h, lv, t, n_paths, n_grid, n_lv, kappa, seed, cond, smooth, threads, k_lim, n_k):
     if k_lim is None:
         k_lim = max(8.0 * np.sqrt(max(h.v0, h.theta) * t[-1]), 0.25)
-    k = np.linspace(-k_lim, k_lim, n_k)
-    with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
-        table = np.array([_finite(k, lv(tm, k)) for tm in 0.5 * (t[:-1] + t[1:])])
+    table = lv_table(lv, t, k_lim, n_k)
     lo, hi, L = core.lsv_calibrate(
         h,
         t,
@@ -194,12 +218,7 @@ def _calibrate_cpp(h, lv, t, n_paths, n_grid, n_lv, kappa, seed, cond, smooth, t
         seed,
         threads,
     )
-    grids, values = [], []
-    for a, b, row in zip(lo, hi, L, strict=True):
-        degenerate = a == b
-        grids.append(np.array([a]) if degenerate else np.linspace(a, b, n_lv))
-        values.append(row[:1] if degenerate else row)
-    return Leverage(t, tuple(grids), tuple(values))
+    return from_uniform(t, lo, hi, L)
 
 
 def paths(
@@ -218,13 +237,7 @@ def paths(
     if n_steps % every:
         raise ValueError(f"{n_steps} steps do not split into blocks of {every}")
     if core.use_cpp(backend):
-        grids, vals = lev.grids[:n_steps], lev.values[:n_steps]
-        n = max(len(g) for g in grids)
-        lo = np.array([g[0] for g in grids])
-        hi = np.array([g[-1] for g in grids])
-        L = np.array(
-            [np.interp(np.linspace(g[0], g[-1], n), g, y) for g, y in zip(grids, vals, strict=True)]
-        )
+        lo, hi, L = to_uniform(lev, n_steps)
         return core.lsv_paths(h, lev.t[: n_steps + 1], lo, hi, L, n_paths, every, seed, threads)
     rng = np.random.default_rng(seed)
     out = np.zeros((n_steps // every + 1, n_paths))

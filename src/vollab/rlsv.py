@@ -8,8 +8,9 @@ import numpy as np
 from numpy.typing import ArrayLike
 from scipy.special import gamma
 
-from vollab import lsv, rough_heston
+from vollab import core, lsv, rough_heston
 from vollab import rbergomi as rb
+from vollab.core import Backend
 from vollab.lsv import Estimator, Leverage, LocalVariance
 from vollab.mc import Seed
 from vollab.rbergomi import RoughBergomi
@@ -68,19 +69,24 @@ def sqrt_psd(C: np.ndarray) -> np.ndarray:
     return U * np.sqrt(np.clip(w, 0.0, None))
 
 
-def lifted(
-    m: RoughBergomi, lf: Lift, T: float, n_steps: int, n_paths: int, rng: np.random.Generator
-) -> Iterator[tuple[np.ndarray, np.ndarray]]:
+def lift_arrays(m: RoughBergomi, lf: Lift, T: float, n_steps: int) -> core.LiftArrays:
     dt = T / n_steps
     t = np.linspace(0.0, T, n_steps + 1)
     drift = m.forward_variance(t) * np.exp(-0.5 * m.eta**2 * lf.variance(t))
-    decay = np.exp(-lf.x * dt)
-    A = sqrt_psd(lf.step_cov(dt))
+    return core.LiftArrays(
+        drift, lf.c, np.exp(-lf.x * dt), sqrt_psd(lf.step_cov(dt)), float(m.eta), float(m.rho)
+    )
+
+
+def lifted(
+    m: RoughBergomi, lf: Lift, T: float, n_steps: int, n_paths: int, rng: np.random.Generator
+) -> Iterator[tuple[np.ndarray, np.ndarray]]:
+    a = lift_arrays(m, lf, T, n_steps)
     Z = np.zeros((n_paths, len(lf.x)))
     for i in range(n_steps):
-        v = drift[i] * np.exp(m.eta * (Z @ lf.c))
-        g = rng.standard_normal((n_paths, len(lf.x) + 1)) @ A.T
-        Z = Z * decay + g[:, 1:]
+        v = a.drift[i] * np.exp(m.eta * (Z @ a.c))
+        g = rng.standard_normal((n_paths, len(lf.x) + 1)) @ a.root.T
+        Z = Z * a.decay + g[:, 1:]
         yield v, g[:, 0]
 
 
@@ -113,6 +119,13 @@ def move(
     return mu + sd * z, mu, sd
 
 
+def _cpp(backend: Backend, lf: Lift | None) -> bool:
+    cpp = core.use_cpp(backend)
+    if cpp and lf is None:
+        raise ValueError("the C++ core runs the lifted model only; pass lf")
+    return cpp
+
+
 def _check(n_steps: int, estimator: str, rho: float) -> bool:
     if n_steps < 1:
         raise ValueError(f"need at least one step, got {n_steps}")
@@ -137,10 +150,22 @@ def calibrate(
     estimator: Estimator = "kernel",
     smooth: float = 0.1,
     lf: Lift | None = None,
+    backend: Backend = "numpy",
+    threads: int = 0,
+    k_lim: float | None = None,
+    n_k: int = 801,
 ) -> Leverage:
     cond = _check(n_steps, estimator, m.rho)
-    rng = np.random.default_rng(seed)
     t = lsv.time_grid(T, n_steps)
+    if _cpp(backend, lf):
+        a = lift_arrays(m, lf, T, n_steps)
+        if k_lim is None:
+            k_lim = max(8.0 * np.sqrt(a.drift.max() * T), 0.25)
+        table = lsv.lv_table(lv, t, k_lim, n_k)
+        run = (n_grid, n_lv, kappa, 1e-3, cond, smooth, seed, threads)
+        lo, hi, L = core.rlsv_calibrate(a, t, (-k_lim, k_lim), table, n_paths, *run)
+        return lsv.from_uniform(t, lo, hi, L)
+    rng = np.random.default_rng(seed)
     dt = T / n_steps
     x = np.zeros(n_paths)
     mu = sd = None
@@ -167,6 +192,8 @@ def paths(
     seed: Seed = None,
     chunk: int = CHUNK,
     lf: Lift | None = None,
+    backend: Backend = "numpy",
+    threads: int = 0,
 ) -> np.ndarray:
     n = lev.n_steps
     T = float(lev.t[-1])
@@ -175,6 +202,10 @@ def paths(
         raise ValueError("rough paths need a uniform time grid")
     if n % every:
         raise ValueError(f"{n} steps do not split into blocks of {every}")
+    if _cpp(backend, lf):
+        lo, hi, L = lsv.to_uniform(lev, n)
+        a = lift_arrays(m, lf, T, n)
+        return core.rlsv_paths(a, lev.t, lo, hi, L, n_paths, every, seed, threads)
     rng = np.random.default_rng(seed)
     out = np.zeros((n // every + 1, n_paths))
     for a in range(0, n_paths, chunk):

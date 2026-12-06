@@ -2,6 +2,7 @@ from dataclasses import replace
 
 import numpy as np
 import pytest
+from backends import needs_core
 
 from vollab import double_barrier as db
 from vollab import localvol, lsv, rlsv, ssvi
@@ -180,3 +181,46 @@ def test_lifted_base_reprices_the_smile_and_matches_the_hybrid_barrier(lf, ssvi_
     m, se = up_and_out(F, 1.1)
     mh, seh = up_and_out(ssvi_fit[1], 1.1)
     assert abs(m - mh) < 4.0 * np.hypot(se, seh)
+
+
+@pytest.fixture(scope="module")
+def cpp_fit(lf):
+    lev = rlsv.calibrate(
+        BASE, ssvi_lv, T, N_STEPS, 100_000, seed=13, estimator="conditional", lf=lf, backend="cpp"
+    )
+    return lev, np.exp(rlsv.paths(BASE, lev, 200_000, every=4, seed=14, lf=lf, backend="cpp"))
+
+
+@needs_core
+@pytest.mark.parametrize("k", [-0.3, -0.15, 0.0, 0.1, 0.2])
+def test_cpp_reprices_the_smile(cpp_fit, k):
+    assert abs(smile_error(cpp_fit[1][-1], k)) < 3e-3
+
+
+@needs_core
+def test_cpp_forward_is_a_martingale(cpp_fit):
+    F = cpp_fit[1]
+    for i in (5, 12, 25):
+        assert abs(F[i].mean() - 1.0) < 4.0 * F[i].std() / np.sqrt(F.shape[1])
+
+
+@needs_core
+def test_cpp_prices_barriers_like_numpy(cpp_fit, lf):
+    lev, F = cpp_fit
+    m, se = up_and_out(F, 1.1)
+    Fn = np.exp(rlsv.paths(BASE, lev, 200_000, every=4, seed=15, lf=lf))
+    mn, sen = up_and_out(Fn, 1.1)
+    assert abs(m - mn) < 4.0 * np.hypot(se, sen)
+
+
+@needs_core
+def test_cpp_paths_keep_every_fixing(cpp_fit, lf):
+    lev, _ = cpp_fit
+    full = rlsv.paths(BASE, lev, 5000, seed=16, lf=lf, backend="cpp")
+    every = rlsv.paths(BASE, lev, 5000, every=4, seed=16, lf=lf, backend="cpp")
+    np.testing.assert_array_equal(every, full[::4])
+
+
+def test_cpp_needs_the_lift():
+    with pytest.raises(ValueError):
+        rlsv.calibrate(BASE, ssvi_lv, T, 4, 100, backend="cpp")
