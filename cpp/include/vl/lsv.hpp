@@ -53,4 +53,15 @@ struct LeverageIn {
 void lsv_paths(const Heston& h, const LeverageIn& lev, int n_steps, int every,
                std::uint64_t seed, unsigned threads, std::size_t n_paths, std::span<double> out);
 
+struct LiftedBergomi {
+    std::span<const double> drift, c, decay, root;
+    double eta, rho;
+};
+
+void rlsv_calibrate(const LiftedBergomi& m, const LsvSpec& spec, std::size_t n_paths,
+                    std::uint64_t seed, unsigned threads, const LeverageOut& out);
+
+void rlsv_paths(const LiftedBergomi& m, const LeverageIn& lev, int n_steps, int every,
+                std::uint64_t seed, unsigned threads, std::size_t n_paths, std::span<double> out);
+
 }

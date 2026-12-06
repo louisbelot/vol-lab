@@ -251,3 +251,108 @@ TEST(Lsv, RejectsBadInput) {
     EXPECT_THROW(vl::lsv_paths(kBase, {t, lo, hi, values, 1}, 4, 1, 1, 1, 10, x),
                  std::invalid_argument);
 }
+
+namespace {
+
+struct Lift {
+    std::vector<double> drift, c, decay, root;
+    vl::LiftedBergomi model;
+
+    Lift(const std::vector<double>& t, double xi, double eta, double rho)
+        : c{0.6, 1.4}, decay(2), root(9, 0.0) {
+        const std::vector<double> x{0.8, 25.0};
+        const double dt = t[1] - t[0];
+        auto gram = [&](std::size_t j, std::size_t k, double u) {
+            return -std::expm1(-(x[j] + x[k]) * u) / (x[j] + x[k]);
+        };
+        for (double u : t) {
+            double var = 0.0;
+            for (std::size_t j = 0; j < 2; ++j)
+                for (std::size_t k = 0; k < 2; ++k) var += c[j] * c[k] * gram(j, k, u);
+            drift.push_back(xi * std::exp(-0.5 * eta * eta * var));
+        }
+        double C[3][3];
+        C[0][0] = dt;
+        for (std::size_t j = 0; j < 2; ++j) {
+            decay[j] = std::exp(-x[j] * dt);
+            C[0][j + 1] = C[j + 1][0] = -std::expm1(-x[j] * dt) / x[j];
+            for (std::size_t k = 0; k < 2; ++k) C[j + 1][k + 1] = gram(j, k, dt);
+        }
+        for (std::size_t i = 0; i < 3; ++i)
+            for (std::size_t j = 0; j <= i; ++j) {
+                double s = C[i][j];
+                for (std::size_t k = 0; k < j; ++k) s -= root[i * 3 + k] * root[j * 3 + k];
+                root[i * 3 + j] = i == j ? std::sqrt(s) : s / root[j * 3 + j];
+            }
+        model = {drift, c, decay, root, eta, rho};
+    }
+};
+
+Lev rough_calibrate(const Lift& lf, const Table& tab, std::size_t n, unsigned threads) {
+    Lev lev(tab.t.size() - 1, tab.spec.n_lv);
+    vl::rlsv_calibrate(lf.model, tab.spec, n, 21, threads, lev.out());
+    return lev;
+}
+
+}
+
+class RoughEstimators : public ::testing::TestWithParam<vl::Regression> {};
+
+TEST_P(RoughEstimators, DeterministicVarianceGivesExactLeverage) {
+    const Table tab = flat_table(0.5, 40, 0.2, GetParam());
+    const Lift lf(tab.t, 0.04, 0.0, -0.7);
+    const Lev lev = rough_calibrate(lf, tab, 20'000, 2);
+    for (double L : lev.values) EXPECT_NEAR(L, 1.0, 1e-12);
+}
+
+TEST_P(RoughEstimators, FlatLocalVolGivesBlackScholesMarginal) {
+    const double T = 0.5, sigma = 0.2;
+    const Table tab = flat_table(T, 50, sigma, GetParam());
+    const Lift lf(tab.t, 0.03, 1.5, -0.8);
+    const Lev lev = rough_calibrate(lf, tab, 100'000, 0);
+    const std::size_t n = 200'000;
+    std::vector<double> x(2 * n);
+    vl::rlsv_paths(lf.model, lev.in(tab.t), 50, 50, 22, 0, n, x);
+    const double sd = sigma * std::sqrt(T);
+    double fwd = 0.0;
+    for (std::size_t i = n; i < 2 * n; ++i) fwd += std::exp(x[i]);
+    EXPECT_NEAR(fwd / static_cast<double>(n), 1.0, 4.0 * sd / std::sqrt(static_cast<double>(n)));
+    for (double K : {0.8, 1.0, 1.2}) {
+        double m = 0.0, m2 = 0.0;
+        for (std::size_t i = n; i < 2 * n; ++i) {
+            const double pay = std::max(std::exp(x[i]) - K, 0.0);
+            m += pay;
+            m2 += pay * pay;
+        }
+        m /= static_cast<double>(n);
+        const double se = std::sqrt((m2 / static_cast<double>(n) - m * m) / static_cast<double>(n));
+        EXPECT_NEAR(m, black_call(K, sd), 4.0 * se + 5e-4) << K;
+    }
+}
+
+TEST_P(RoughEstimators, ThreadCountDoesNotChangeTheResult) {
+    const Table tab = flat_table(0.25, 20, 0.2, GetParam());
+    const Lift lf(tab.t, 0.04, 1.2, -0.6);
+    const Lev a = rough_calibrate(lf, tab, 30'000, 1), b = rough_calibrate(lf, tab, 30'000, 4);
+    EXPECT_EQ(a.values, b.values);
+    EXPECT_EQ(a.lo, b.lo);
+    EXPECT_EQ(a.hi, b.hi);
+}
+
+INSTANTIATE_TEST_SUITE_P(Rlsv, RoughEstimators,
+                         ::testing::Values(vl::Regression::kernel, vl::Regression::conditional));
+
+TEST(Rlsv, RejectsBadInput) {
+    Table tab = flat_table(0.5, 4, 0.2, vl::Regression::kernel);
+    const Lift lf(tab.t, 0.04, 1.0, -0.7);
+    Lev lev(4, tab.spec.n_lv);
+    vl::LiftedBergomi m = lf.model;
+    m.decay = std::span(lf.decay).first(1);
+    EXPECT_THROW(vl::rlsv_calibrate(m, tab.spec, 100, 1, 1, lev.out()), std::invalid_argument);
+    m = lf.model;
+    m.drift = std::span(lf.drift).first(4);
+    EXPECT_THROW(vl::rlsv_calibrate(m, tab.spec, 100, 1, 1, lev.out()), std::invalid_argument);
+    tab.t[1] = 0.1;
+    EXPECT_THROW(vl::rlsv_calibrate(lf.model, tab.spec, 100, 1, 1, lev.out()),
+                 std::invalid_argument);
+}

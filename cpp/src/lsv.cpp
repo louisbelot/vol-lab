@@ -110,7 +110,7 @@ public:
           inv_xi_(h.xi > 0.0 ? 1.0 / h.xi : 0.0),
           rho_c_(std::sqrt(1.0 - h.rho * h.rho)) {}
 
-    Move operator()(double x, double v, double L, Xoshiro256& g) const noexcept {
+    Move operator()(double x, double v, double*, double L, Xoshiro256& g) const noexcept {
         const double m = h_.theta + (v - h_.theta) * e_;
         if (h_.xi == 0.0) {
             const double vbar = 0.5 * (v + m);
@@ -143,11 +143,87 @@ private:
     const Ziggurat& normal_ = ziggurat();
 };
 
-void check_heston(const Heston& h) {
-    if (!(h.kappa > 0.0 && h.theta > 0.0 && h.xi >= 0.0 && h.v0 >= 0.0 &&
-          std::fabs(h.rho) <= 1.0))
-        throw std::invalid_argument("heston parameters out of range");
-}
+class HestonModel {
+public:
+    explicit HestonModel(const Heston& h) : h_(h) {
+        if (!(h.kappa > 0.0 && h.theta > 0.0 && h.xi >= 0.0 && h.v0 >= 0.0 &&
+              std::fabs(h.rho) <= 1.0))
+            throw std::invalid_argument("heston parameters out of range");
+    }
+
+    std::size_t factors() const noexcept { return 0; }
+    double v0() const noexcept { return h_.v0; }
+    double rho() const noexcept { return h_.rho; }
+    Stepper stepper(std::size_t, double dt) const { return Stepper(h_, dt); }
+
+private:
+    Heston h_;
+};
+
+constexpr std::size_t kMaxFactors = 32;
+
+class LiftedStepper {
+public:
+    LiftedStepper(const LiftedBergomi& m, std::size_t i, double dt)
+        : m_(m),
+          n_(m.c.size()),
+          next_(m.drift[i + 1]),
+          dt_(dt),
+          perp_(std::sqrt((1.0 - m.rho * m.rho) * dt)) {}
+
+    Move operator()(double x, double v, double* z, double L, Xoshiro256& g) const noexcept {
+        double e[kMaxFactors + 1];
+        for (std::size_t j = 0; j <= n_; ++j) e[j] = normal_(g);
+        const double* a = m_.root.data();
+        double dw = 0.0;
+        for (std::size_t j = 0; j <= n_; ++j) dw += a[j] * e[j];
+        double y = 0.0;
+        for (std::size_t k = 0; k < n_; ++k) {
+            const double* row = a + (k + 1) * (n_ + 1);
+            double s = 0.0;
+            for (std::size_t j = 0; j <= n_; ++j) s += row[j] * e[j];
+            z[k] = m_.decay[k] * z[k] + s;
+            y += m_.c[k] * z[k];
+        }
+        const double sv = L * std::sqrt(v);
+        const double mu = x - 0.5 * sv * sv * dt_ + m_.rho * sv * dw;
+        const double sd = perp_ * sv;
+        return {mu + sd * normal_(g), next_ * std::exp(m_.eta * y), mu, sd};
+    }
+
+private:
+    const LiftedBergomi& m_;
+    std::size_t n_;
+    double next_, dt_, perp_;
+    const Ziggurat& normal_ = ziggurat();
+};
+
+class LiftedModel {
+public:
+    LiftedModel(const LiftedBergomi& m, std::span<const double> t) : m_(m) {
+        const std::size_t n = m.c.size();
+        if (n < 1 || n > kMaxFactors || m.decay.size() != n || m.root.size() != (n + 1) * (n + 1))
+            throw std::invalid_argument("lift arrays do not match the factor count");
+        if (!(m.eta >= 0.0 && std::fabs(m.rho) <= 1.0))
+            throw std::invalid_argument("rough bergomi parameters out of range");
+        if (m.drift.size() < t.size() ||
+            !std::all_of(m.drift.begin(), m.drift.end(),
+                         [](double d) { return d >= 0.0 && std::isfinite(d); }))
+            throw std::invalid_argument("drift must cover the grid and be non-negative");
+        const double dt = (t.back() - t.front()) / static_cast<double>(t.size() - 1);
+        for (std::size_t i = 1; i < t.size(); ++i)
+            if (std::fabs(t[i] - t[i - 1] - dt) > 1e-9 * dt)
+                throw std::invalid_argument("the lift needs a uniform time grid");
+    }
+
+    std::size_t factors() const noexcept { return m_.c.size(); }
+    double v0() const noexcept { return m_.drift[0]; }
+    double rho() const noexcept { return m_.rho; }
+    LiftedStepper stepper(std::size_t i, double dt) const { return {m_, i, dt}; }
+
+private:
+    const LiftedBergomi& m_;
+};
 
 void check_times(std::span<const double> t) {
     if (t.size() < 2 || t[0] != 0.0) throw std::invalid_argument("times must start at 0");
@@ -208,12 +284,13 @@ void conditional_mean(std::span<const double> x, std::span<const double> y,
     finish(num, den, out);
 }
 
-void lsv_calibrate(const Heston& h, const LsvSpec& spec, std::size_t n_paths,
-                   std::uint64_t seed, unsigned threads, const LeverageOut& out) {
-    check_heston(h);
-    check_times(spec.t);
+namespace {
+
+template <class Model>
+void calibrate(const Model& model, const LsvSpec& spec, std::size_t n_paths, std::uint64_t seed,
+               unsigned threads, const LeverageOut& out) {
     const bool cond = spec.regression == Regression::conditional;
-    if (cond && !(std::fabs(h.rho) < 1.0))
+    if (cond && !(std::fabs(model.rho()) < 1.0))
         throw std::invalid_argument("the conditional estimator needs |rho| < 1");
     const std::size_t n_steps = spec.t.size() - 1, nk = spec.lv.k.n;
     if (nk < 2 || !(spec.lv.k.hi > spec.lv.k.lo) || spec.lv.values.size() != n_steps * nk)
@@ -235,7 +312,9 @@ void lsv_calibrate(const Heston& h, const LsvSpec& spec, std::size_t n_paths,
     const double pos = spec.tail * (Nd - 1.0);
     const auto i_q = static_cast<std::size_t>(pos);
 
-    std::vector<double> x(N, 0.0), v(N, h.v0), mu(cond ? N : 0), sd(cond ? N : 0);
+    std::vector<double> x(N, 0.0), v(N, model.v0()), mu(cond ? N : 0), sd(cond ? N : 0);
+    const std::size_t nz = model.factors();
+    std::vector<double> z(N * nz, 0.0);
     std::vector<Xoshiro256> rng = streams(seed, nc);
     std::vector<ChunkStats> stats(nc);
     std::vector<double> low(N), high(N), merged;
@@ -247,7 +326,7 @@ void lsv_calibrate(const Heston& h, const LsvSpec& spec, std::size_t n_paths,
     kept_ev.reserve(m);
     std::vector<double> lev(nl);
     UniformGrid coarse{0.0, 0.0, m}, fine{0.0, 0.0, nl};
-    double bw = 0.0, mean_v = h.v0;
+    double bw = 0.0, mean_v = model.v0();
     std::size_t step = 0;
     bool degenerate = true, building = true, failed = false;
 
@@ -389,13 +468,13 @@ void lsv_calibrate(const Heston& h, const LsvSpec& spec, std::size_t n_paths,
             }
             sync.arrive_and_wait();
             if (failed) return;
-            const Stepper move(h, spec.t[i + 1] - spec.t[i]);
+            const auto move = model.stepper(i, spec.t[i + 1] - spec.t[i]);
             for (std::size_t c = w; c < nc; c += W) {
                 Xoshiro256& g = rng[c];
                 const Lookup L(fine, lev);
                 const std::size_t first = c * kChunk, last = std::min(N, first + kChunk);
                 for (std::size_t p = first; p < last; ++p) {
-                    const Move r = move(x[p], v[p], L(x[p]), g);
+                    const Move r = move(x[p], v[p], z.data() + p * nz, L(x[p]), g);
                     x[p] = r.x;
                     v[p] = r.v;
                     if (cond) {
@@ -418,9 +497,9 @@ void lsv_calibrate(const Heston& h, const LsvSpec& spec, std::size_t n_paths,
     if (failed) throw std::domain_error("no particle reached the regression grid");
 }
 
-void lsv_paths(const Heston& h, const LeverageIn& lev, int n_steps, int every,
-               std::uint64_t seed, unsigned threads, std::size_t n_paths, std::span<double> out) {
-    check_heston(h);
+template <class Model>
+void simulate(const Model& model, const LeverageIn& lev, int n_steps, int every,
+              std::uint64_t seed, unsigned threads, std::size_t n_paths, std::span<double> out) {
     if (n_steps < 1 || every < 1 || n_steps % every)
         throw std::invalid_argument("steps must split into whole blocks");
     const auto ns = static_cast<std::size_t>(n_steps), nl = lev.n_lv;
@@ -437,12 +516,13 @@ void lsv_paths(const Heston& h, const LeverageIn& lev, int n_steps, int every,
     parallel_for(nc, threads, [&](std::size_t c) {
         Xoshiro256 g = seeds[c];
         const std::size_t first = c * kChunk, len = std::min(kChunk, n_paths - first);
-        std::vector<double> x(len, 0.0), v(len, h.v0);
+        const std::size_t nz = model.factors();
+        std::vector<double> x(len, 0.0), v(len, model.v0()), z(len * nz, 0.0);
         for (std::size_t i = 0; i < ns; ++i) {
-            const Stepper move(h, lev.t[i + 1] - lev.t[i]);
+            const auto move = model.stepper(i, lev.t[i + 1] - lev.t[i]);
             const Lookup L({lev.lo[i], lev.hi[i], nl}, lev.values.subspan(i * nl, nl));
             for (std::size_t p = 0; p < len; ++p) {
-                const Move r = move(x[p], v[p], L(x[p]), g);
+                const Move r = move(x[p], v[p], z.data() + p * nz, L(x[p]), g);
                 x[p] = r.x;
                 v[p] = r.v;
             }
@@ -453,6 +533,34 @@ void lsv_paths(const Heston& h, const LeverageIn& lev, int n_steps, int every,
                                             first));
         }
     });
+}
+
+}
+
+void lsv_calibrate(const Heston& h, const LsvSpec& spec, std::size_t n_paths,
+                   std::uint64_t seed, unsigned threads, const LeverageOut& out) {
+    check_times(spec.t);
+    calibrate(HestonModel(h), spec, n_paths, seed, threads, out);
+}
+
+void lsv_paths(const Heston& h, const LeverageIn& lev, int n_steps, int every,
+               std::uint64_t seed, unsigned threads, std::size_t n_paths, std::span<double> out) {
+    simulate(HestonModel(h), lev, n_steps, every, seed, threads, n_paths, out);
+}
+
+void rlsv_calibrate(const LiftedBergomi& m, const LsvSpec& spec, std::size_t n_paths,
+                    std::uint64_t seed, unsigned threads, const LeverageOut& out) {
+    check_times(spec.t);
+    calibrate(LiftedModel(m, spec.t), spec, n_paths, seed, threads, out);
+}
+
+void rlsv_paths(const LiftedBergomi& m, const LeverageIn& lev, int n_steps, int every,
+                std::uint64_t seed, unsigned threads, std::size_t n_paths, std::span<double> out) {
+    if (n_steps < 1 || lev.t.size() < static_cast<std::size_t>(n_steps) + 1)
+        throw std::invalid_argument("leverage covers fewer steps than asked for");
+    check_times(lev.t.first(static_cast<std::size_t>(n_steps) + 1));
+    simulate(LiftedModel(m, lev.t.first(static_cast<std::size_t>(n_steps) + 1)), lev, n_steps,
+             every, seed, threads, n_paths, out);
 }
 
 }
