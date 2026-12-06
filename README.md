@@ -480,6 +480,10 @@ times the calibration, prices the barrier over 66 calibrations and draws
 `docs/spy_lsv_fast.png` (about 10 minutes).
 `python examples/spy_rough_lsv.py` (same snapshot, C++ core, about 5 minutes) compares LSV on
 Heston and rough Bergomi bases and draws `docs/spy_rough_lsv.png`.
+`python examples/spy_lsv_touch.py` (same snapshot, C++ core, about 10 minutes) fits the
+mixing fraction to vanna-volga one-touches, times barrier Greeks with and without common
+seeds and draws `docs/spy_lsv_touch.png`; `python examples/lsv_floor.py` (about a minute)
+prints the floor comparison.
 `python examples/implied_dividends.py` (about 2.5 minutes) fetches XOM and KO chains,
 their dividend history and the bill curve, prints the per-expiry carry table and draws
 `docs/dividends.png`; other tickers go on the command line.
@@ -4123,11 +4127,108 @@ the noise. A
 Heston LSV calibration takes 5.5 to 7.6 s and a rough one 17 to 19 s on 16 threads, pricing
 included.
 
-`build/bench_lsv` (1,888 steps, 200,000 particles, conditional estimator) gives 116 ns per
-particle step on one thread for 8 factors and 86 for 4, against 66 for Heston; 7.4 s, 5.9 s
-and 4.0 s on 16 threads. The lifted step draws n + 1 normals and multiplies them by a dense
-(n + 1)-square root of the step covariance, taken from an eigendecomposition because the
-covariance is close to singular when the slow nodes see a short step.
+`build/bench_lsv` (1,888 steps, 200,000 particles, conditional estimator) first gave 116 ns
+per particle step on one thread for 8 factors and 86 for 4, against 66 for Heston. That
+version multiplied n + 1 normals by a dense (n + 1)-square root of the step covariance from
+an eigendecomposition. The section below replaces it with a pivoted Cholesky factor.
+
+### LSV follow-ups: a sparse lifted step, fused barrier Greeks, one-touch targets
+
+![SPY one-touches under LSV](docs/spy_lsv_touch.png)
+
+**A cheaper lifted step.** The step covariance of (dW, dZ_1, ..., dZ_n) is close to
+singular: at 32 steps a day the slow factors move with dW almost one for one (correlation
+1.000 for the first three of eight on SPY's H = 0.11), while the fast ones are nearly
+independent of everything. Truncating the eigendecomposition throws away the small
+eigenvalues, and those carry the fast factors. A pivoted Cholesky factor that picks the
+coordinate with the largest remaining variance relative to its own variance, and stops when
+every remaining coordinate is below 1e-12 of its own variance, keeps each coordinate's
+variance and correlations exact to 1e-12 whatever its scale. `rlsv.pivoted_cholesky`
+returns the factor with rows in the original order: the row pivoted j-th has j + 1 nonzeros,
+dW is pivoted first and needs one normal, and the C++ stepper reads each row's length from
+its trailing zeros, so any root still works and a dense one costs what it did before. On the
+SPY lift the factor has rank 8 of 9 at 32 steps a day and 44 multiply-adds instead of 81.
+Measured with `build/bench_lsv`, old code and new on the same machine and the same synthetic
+geometric lift:
+
+| | old, dense root | new, dense root | new, pivoted root |
+|---|---|---|---|
+| 4 factors, 1 thread | 86.6 ns | 88.0 ns | 79.4 ns |
+| 8 factors, 1 thread | 115.9 ns | 116.9 ns | 97.9 ns |
+| 8 factors, 16 threads | 20.0 ns | 17.1 ns | 14.8 ns |
+
+That is 16% at 8 factors, not the factor of two the multiply count suggests: the Gaussian
+regression of the conditional estimator costs about 30 ns more per step than the kernel one
+(Heston's conditional step is 67 ns against 35), and the ten normals and the exponential do not
+shrink. The rough LSV tests now run both a triangular and a rotated dense root through the
+same Black-Scholes repricing check.
+
+**Fused calibration and pricing.** The particles that calibrate the leverage are already a
+full LSV simulation, so `lsv.calibrate(..., monitor=k, carry=r - q)` (and the same in
+`rlsv`) records each particle's terminal log-spot and its running minimum and maximum over
+the fixings every k steps. Because the C++ calibration and `paths` draw from the same
+chunked streams in the same order, the watched particles are bit for bit the paths
+`paths` produces with the calibration seed (a gtest and two Python tests check this for
+both bases and both backends). One pass prices every single and double barrier, one-touch
+and vanilla on the expiry, and a Greek by bump and recalibration reuses the random numbers
+exactly. On the SPY 83-day surface, rough Bergomi base at mixing 0.75, 32 steps a day,
+200,000 particles, four seeds each:
+
+| | value | delta | gamma | vega per vol point |
+|---|---|---|---|---|
+| down-and-out put (K = S, 0.9 S), common seeds | 1.755 (0.019) | 0.01590 (0.00077) | -0.00085 (0.00032) | -0.1020 (0.0021) |
+| same, independent seeds | | 0.01610 (0.00258) | -0.00113 (0.00078) | -0.1071 (0.0080) |
+| one-touch at 0.95 S, common seeds | 0.3980 (0.0014) | -0.01071 (0.00008) | 0.00012 (0.00001) | 0.01669 (0.00023) |
+| same, independent seeds | | -0.01073 (0.00010) | 0.00013 (0.00008) | 0.01562 (0.00047) |
+
+Numbers in brackets are the standard deviation across seeds. Spot is bumped by 1% sticky
+strike (the local variance at a fixed dollar strike stays put, so lv(t, k) becomes
+lv(t, k + ln 1.01)) and vol by a parallel 1 point shift of the implied surface before the
+local vol is rebuilt. Common seeds cut the spread of the down-and-out delta by 3.4 times,
+its gamma by 2.4 and its vega by 3.8. A fused price agrees with fresh paths on another
+seed within 4 standard errors, so the McKean-Vlasov coupling between particles does not
+show at 200,000.
+
+**Mixing fraction against vanna-volga one-touches.** There is no free source of equity
+barrier quotes, so the target is the FX convention: Castagna-Mercurio vanna-volga on the
+25 delta put, ATM and 25 delta call of the 83-day eSSVI slice, with the market survival
+weights (vanna weight gamma, volga weight 0.5 + 0.5 gamma) of Bossens, Rayee, Skantzos and
+Deelstra, daily fixings by the Broadie-Glasserman-Kou shift. It does not work at this
+expiry. The vanna-volga touch probabilities from 91% down are flat to rising (0.265 at 91,
+0.266 at 89) and at 85% they are 5 times Black-Scholes, which no arbitrage-free model
+gives. Fitting on the barriers with survival gamma of at least 0.6 (the range where the
+earlier SPY study validated the weights), the RMSE is 5.3 probability points at fraction 0
+for a Heston base and 5.4 for a rough one and only rises with the fraction, so the fit sits
+on the boundary. On the fitted barriers mixing moves the touch probabilities by 1 to 4
+points, less than the vanna-volga error. The study does say what mixing does to one-touches: more vol of vol
+lowers every touch probability, most on the upside, where the 107% touch goes from 0.361
+under local vol to 0.283 (Heston) and 0.288 (rough) at full mixing.
+
+**A floor from the conditional widths.** The Rao-Blackwellised estimator needs a floor on
+each particle's Gaussian width when Feller fails. The floor so far was a multiple of the
+Silverman bandwidth of x; `floor="width"` makes it a multiple of the RMS conditional width
+of that step instead. On the SPY Heston parameters (Feller ratio 0.18) with their own
+Heston local variance as target, so that the exact leverage is 1, at 8 steps a day and
+200,000 particles (`examples/lsv_floor.py`):
+
+| multiplier | Silverman RMS | worst slice | mean | width RMS | worst slice | mean |
+|---|---|---|---|---|---|---|
+| 0.05 | 0.0148 | 0.0236 | +0.0001 | 0.0180 | 0.0340 | -0.0020 |
+| 0.1 | 0.0127 | 0.0219 | +0.0002 | 0.0164 | 0.0258 | +0.0003 |
+| 0.2 | 0.0111 | 0.0204 | -0.0001 | 0.0145 | 0.0254 | +0.0007 |
+| 0.4 | 0.0101 | 0.0192 | +0.0009 | 0.0132 | 0.0222 | +0.0002 |
+| 0.8 | 0.0170 | 0.0270 | +0.0050 | 0.0116 | 0.0212 | -0.0007 |
+
+RMS and mean are of L - 1 on 21 points within 1.5 sd at five slices, over two seeds.
+
+The width floor loses: its best RMS is 0.0116 at a multiplier of 0.8, against 0.0101 for
+the Silverman floor at 0.4. Both rules are unbiased within the noise at those settings (mean of
+L - 1 under 0.001), so the difference is variance; at 0.8 the Silverman floor starts to
+oversmooth and its mean drifts to +0.005. The RMS conditional width scales
+like the square root of the step, which at 8 steps a day is several times smaller than the
+Silverman bandwidth for most of the expiry, and a floor that small lets a few low-variance particles dominate the
+weights. The default stays Silverman; its multiplier of 0.1 gives 0.0127 and 0.4 would be
+better on this case.
 
 ### Discrete dividends and implied borrow
 
