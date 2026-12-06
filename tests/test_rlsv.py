@@ -143,3 +143,40 @@ def test_arguments_are_checked():
         rlsv.calibrate(BASE, ssvi_lv, T, 4, 100, estimator="spline")
     with pytest.raises(ValueError):
         rlsv.calibrate(replace(BASE, rho=-1.0), ssvi_lv, T, 4, 100, estimator="conditional")
+
+
+@pytest.fixture(scope="module")
+def lf():
+    return rlsv.lift(BASE.H, 6, T)
+
+
+def test_lift_variance_tends_to_the_volterra_variance():
+    errs = [abs(rlsv.lift(0.1, n, T).variance(T)[0] / T**0.2 - 1.0) for n in (2, 4, 8)]
+    assert errs[0] > errs[1] > errs[2]
+    assert errs[2] < 0.01
+
+
+def test_lifted_drivers_match_their_moments(lf):
+    m = replace(BASE, eta=0.8)
+    n, dt = 10, T / 10
+    steps = list(rlsv.lifted(m, lf, T, n, 400_000, np.random.default_rng(12)))
+    v = np.array([a for a, _ in steps])
+    dw = np.array([b for _, b in steps])
+    var = lf.variance(np.linspace(0.0, T, n + 1))[:-1]
+    for i in (1, 5, 9):
+        assert abs(v[i].mean() - m.xi) < 4.0 * v[i].std() / 632.0
+        want = m.xi**2 * np.exp(m.eta**2 * var[i])
+        assert abs((v[i] ** 2).mean() / want - 1.0) < 0.01
+    cross = v[1:] * dw[:-1]
+    want = m.xi * m.eta * lf.c @ (-np.expm1(-lf.x * dt) / lf.x)
+    assert np.all(np.abs(cross.mean(axis=1) - want) < 4.0 * cross.std(axis=1) / 632.0)
+
+
+def test_lifted_base_reprices_the_smile_and_matches_the_hybrid_barrier(lf, ssvi_fit):
+    lev = rlsv.calibrate(BASE, ssvi_lv, T, N_STEPS, 60_000, seed=1, lf=lf)
+    F = np.exp(rlsv.paths(BASE, lev, 200_000, every=4, seed=2, lf=lf))
+    for k in (-0.15, 0.0, 0.1):
+        assert abs(smile_error(F[-1], k)) < 3e-3
+    m, se = up_and_out(F, 1.1)
+    mh, seh = up_and_out(ssvi_fit[1], 1.1)
+    assert abs(m - mh) < 4.0 * np.hypot(se, seh)
