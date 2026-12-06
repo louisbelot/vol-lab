@@ -218,18 +218,8 @@ def kernel_error(H: float, c: ArrayLike, x: ArrayLike, T: float) -> float:
     return float(np.sqrt(max(norm - 2 * c @ b + c @ G @ c, 0.0) / norm))
 
 
-def kernel_fit(H: float, n: int, T: float) -> tuple[np.ndarray, np.ndarray]:
-    def solve(z0):
-        k = len(z0) // 2
-        with np.errstate(over="ignore", invalid="ignore"):
-            return minimize(
-                lambda z: kernel_error(H, np.exp(z[:k]), np.exp(z[k:]), T) ** 2,
-                z0,
-                method="BFGS",
-                options=dict(gtol=1e-14, maxiter=5000),
-            )
-
-    best = solve(np.array([np.log(T ** (H - 0.5) / gamma(H + 0.5)), -np.log(T)])).x
+def grow(solve, n: int, z0: np.ndarray) -> np.ndarray:
+    best = solve(z0).x
     for k in range(1, n):
         order = np.argsort(best[k:])
         c, x = best[:k][order], best[k:][order]
@@ -243,7 +233,22 @@ def kernel_fit(H: float, n: int, T: float) -> tuple[np.ndarray, np.ndarray]:
             starts.append(np.r_[np.interp(new, old, c) - np.log1p(1 / k), np.interp(new, old, x)])
         best = min((solve(z0) for z0 in starts), key=lambda r: r.fun).x
     order = np.argsort(best[n:])
-    return np.exp(best[:n])[order], np.exp(best[n:])[order]
+    return np.r_[best[:n][order], best[n:][order]]
+
+
+def kernel_fit(H: float, n: int, T: float) -> tuple[np.ndarray, np.ndarray]:
+    def solve(z0):
+        k = len(z0) // 2
+        with np.errstate(over="ignore", invalid="ignore"):
+            return minimize(
+                lambda z: kernel_error(H, np.exp(z[:k]), np.exp(z[k:]), T) ** 2,
+                z0,
+                method="BFGS",
+                options=dict(gtol=1e-14, maxiter=5000),
+            )
+
+    z = grow(solve, n, np.array([np.log(T ** (H - 0.5) / gamma(H + 0.5)), -np.log(T)]))
+    return np.exp(z[:n]), np.exp(z[n:])
 
 
 @dataclass(frozen=True)
