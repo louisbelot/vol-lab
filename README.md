@@ -4116,7 +4116,10 @@ Every row reprices the four strikes within 0.11 vol points. At fraction 0 both b
 to the same local vol model and agree within one combined standard error; from there they part. The
 rough base prices the up-and-out up to 0.51 lower (at fraction 0.75) and the down-and-out up
 to 0.15 lower, and at full mixing its forward-start ATM vol is 0.6 points lower. Its
-down-and-out is not monotone: 1.743 at 0.75 and 1.808 at 1, a gap of four standard errors. A
+down-and-out is not monotone: 1.743 at 0.75 and 1.808 at 1, a gap of four standard errors.
+Three more calibration seeds at fractions 0.625, 0.75, 0.875 and 1 give means of 1.766, 1.743,
+1.762 and 1.823 with a spread of about 0.01 per fraction, so the minimum is in the model, not
+the noise. A
 Heston LSV calibration takes 5.5 to 7.6 s and a rough one 17 to 19 s on 16 threads, pricing
 included.
 

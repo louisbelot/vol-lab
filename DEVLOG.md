@@ -3396,8 +3396,11 @@ Found along the way:
   would need the whole variance matrix in memory (4 GB for the SPY case at 32 steps a day),
   which is why the C++ path runs the lift only.
 
-Next: the down-and-out minimum on the rough base (more mixing fractions and a second seed to
-see whether it is real), the per-step floor bandwidth for the conditional estimator from the
+- The rough base's down-and-out minimum is real: three more seeds at fractions 0.625, 0.75,
+  0.875 and 1 average 1.766, 1.743, 1.762 and 1.823, each within about 0.01 across seeds.
+
+Next: why the rough down-and-out turns up past 0.75 (the leverage surface near the barrier
+at each fraction), the per-step floor bandwidth for the conditional estimator from the
 particles' conditional widths, a triangular square root of the lifted step covariance (pivoted
 Cholesky) to halve the 116 ns step, and the lift's weak error on barriers as the factor count
 and H vary.
