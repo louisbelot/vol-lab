@@ -3324,3 +3324,80 @@ Next: LSV on a rough Bergomi base (the conditional estimator only needs the one-
 Gaussian, so it carries over), the mixing fraction fitted to one-touch prices, and a
 bandwidth for the floor chosen from the conditional widths at each step instead of a fixed
 tenth of the kernel's.
+
+## 2026-12-05: LSV on a rough Bergomi base, hybrid and lifted, in numpy and C++
+
+Built:
+
+- `rlsv.py`: particle calibration and path simulation for LSV with rough Bergomi as the
+  stochastic part. Two variance sources behind one iterator of (V, dW) per step: the hybrid
+  scheme (`drivers`, the full variance matrix by FFT per chunk of 20,000 paths, float32) and a
+  Markov lift (`lift`, `lifted`) with n exponential factors from `rough_heston.kernel_fit`,
+  rescaled from the fractional kernel to sqrt(2H) t^(H - 1/2). Kernel and conditional
+  estimators both reuse `lsv.leverage_slice`.
+- The lifted step is exact: dW and the n Ornstein-Uhlenbeck increments are drawn jointly from
+  their (n + 1)-square covariance, square-rooted once by `eigh` (Cholesky fails: the slow
+  nodes give columns that are almost equal to dt over a short step), and V(t) uses the closed
+  form Var Y(t) = c' G(t) c, so E[V(t)] = xi(t) exactly.
+- C++: `lsv_calibrate` and `lsv_paths` became templates over a model policy (`factors()`,
+  `v0()`, `rho()`, `stepper(i, dt)`), with Heston QE and the lifted step as the two policies.
+  The particle state grows by n doubles per particle. New `rlsv_calibrate` / `rlsv_paths`,
+  C API `vl_rlsv_calibrate` / `vl_rlsv_paths` (ABI 12), `core.rlsv_*`, and
+  `rlsv.calibrate(..., lf=..., backend="cpp")`. Python passes drift, weights, decays and the
+  covariance root; C++ only marches particles. `lsv.lv_table`, `from_uniform` and
+  `to_uniform` came out of the Heston path so both modules share them.
+- `examples/spy_rough_lsv.py` and `docs/spy_rough_lsv.png`; `bench_lsv` times the lifted
+  model at 4 and 8 factors next to Heston.
+
+Checks:
+
+- Gyongy test: E[V | X] from 200,000 independent `rbergomi.simulate` paths as the target
+  local variance gives leverage with |mean - 1| < 0.01 and RMS < 0.03 at four slices for both
+  estimators (measured RMS 0.006 to 0.023 over two seeds), and the up-and-out call prices
+  like plain rough Bergomi within 4 standard errors.
+- eta = 0 lands on the local-vol PDE barrier; the rough base without leverage is 1.1 to 3.2
+  vol points under the SSVI target at five strikes, and with it the smile is repriced within
+  0.3 vol points (kernel, conditional, lifted and C++).
+- Lifted drivers: E[V] = xi, E[V^2] = xi^2 exp(eta^2 Var Y) within 1% at 400,000 paths, and the
+  cross moment E[V(t + dt) dW(t)] equal to xi eta sum_j c_j (1 - e^(-x_j dt)) / x_j
+  (0.003452 against 0.003445 to 0.003470, standard error 0.000019). Var Y(T) of the lift
+  converges to T^(2H) as factors go 2, 4, 8 (14%, 4%, 0.6% off at H = 0.1, T = 0.5).
+- C++: deterministic variance gives leverage 1 to 1e-12, a flat local vol gives Black-Scholes
+  calls within 4 standard errors and a martingale forward, 1 and 4 threads give identical
+  bits, bad lifts and non-uniform grids throw. 7 new gtest cases, 148 in all.
+- Benchmark after the template refactor: Heston 34.8 and 66.3 ns per particle step (kernel,
+  conditional) against 34.1 and 65.9 before, so the policy indirection cost nothing.
+
+Results (SPY 7 November 2026, 83-day expiry, daily fixings on calendar days):
+
+- Rough Bergomi on seven expiries from 7 to 90 days: H 0.110, eta 2.96, rho -0.90. Heston on
+  the same surface: v0 0.060, kappa 8.6, theta 0.050, xi 2.20, rho -0.76. The 8-factor lift is
+  0.39% off in Var Y(T).
+- Hybrid against lift at 4 steps a day, full rough base: up-and-out 14.480 (hybrid), 14.504,
+  14.493, 14.465 (2, 4, 8 factors), standard error 0.028; down-and-out put 1.969, 1.833, 1.931,
+  1.996 (0.012). C++ lift 1.1 to 2.0 s, numpy hybrid 59.7 s.
+- At 32 steps a day: up-and-out 12.01 to 15.07 on Heston and 11.99 to 14.83 on rough across
+  mixing fractions 0 to 1; down-and-out 2.24 to 1.87 and 2.23 to 1.81 with a minimum of 1.743
+  at 0.75 on rough; forward-start ATM vol (day 41 to expiry) 17.57 to 14.69 and 17.54 to
+  14.06. Vanillas within 0.11 vol points everywhere.
+
+Found along the way:
+
+- At 4 steps a day the full rough base left the 104% call 0.37 to 0.46 vol points rich under
+  both the hybrid and the lift. With eta near 3 and H near 0.1, V is lognormal with log
+  variance around 6 by expiry, and a left-point Euler step over a quarter day is too coarse
+  for that. At 32 steps a day the same calibration is within 0.04 at that strike.
+- The first version of the Gyongy test asked for |L - 1| < 0.04 at every grid point and failed
+  at 2 of 21 points: the target is itself a kernel estimate from 200,000 paths, and its noise
+  at 1.5 sd is 4 to 8%. Testing the mean and RMS deviation per slice measures what matters (a
+  sign error in rho or a wrong conditioning would move the mean).
+- The running example held the core DLL open, so the C API was compiled and tested as an
+  object and through gtest until it finished. The C++ particle march for the hybrid scheme
+  would need the whole variance matrix in memory (4 GB for the SPY case at 32 steps a day),
+  which is why the C++ path runs the lift only.
+
+Next: the down-and-out minimum on the rough base (more mixing fractions and a second seed to
+see whether it is real), the per-step floor bandwidth for the conditional estimator from the
+particles' conditional widths, a triangular square root of the lifted step covariance (pivoted
+Cholesky) to halve the 116 ns step, and the lift's weak error on barriers as the factor count
+and H vary.
