@@ -300,6 +300,8 @@ def kernel_fit_l1(H: float, n: int, T: float) -> tuple[np.ndarray, np.ndarray]:
 def kernel_fit(H: float, n: int, T: float, norm: str = "l2") -> tuple[np.ndarray, np.ndarray]:
     if norm == "l1":
         return kernel_fit_l1(H, n, T)
+    if norm != "l2":
+        raise ValueError(f"norm must be 'l1' or 'l2', got {norm!r}")
 
     def solve(z0):
         k = len(z0) // 2

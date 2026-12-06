@@ -250,6 +250,11 @@ def test_each_fit_wins_in_its_own_norm():
         assert rh.kernel_error(H, c2, x2, T) < rh.kernel_error(H, c1, x1, T)
 
 
+def test_kernel_fit_rejects_unknown_norm():
+    with pytest.raises(ValueError, match="norm"):
+        rh.kernel_fit(0.1, 2, 1.0, "L1")
+
+
 def test_l1_fit_is_the_multistart_minimum():
     H, n = 0.1, 3
     rng = np.random.default_rng(0)
