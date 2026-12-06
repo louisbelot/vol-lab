@@ -3404,3 +3404,87 @@ at each fraction), the per-step floor bandwidth for the conditional estimator fr
 particles' conditional widths, a triangular square root of the lifted step covariance (pivoted
 Cholesky) to halve the 116 ns step, and the lift's weak error on barriers as the factor count
 and H vary.
+
+## 2026-12-06: LSV follow-ups: pivoted lifted step, fused barrier Greeks, one-touch targets, width floor
+
+Built:
+
+- `rlsv.pivoted_cholesky`: a pivoted Cholesky factor of the lifted step covariance that pivots
+  on remaining variance relative to each coordinate's own variance and stops at 1e-12 of it.
+  Rows stay in the original order, so the row pivoted j-th has j + 1 nonzeros. `lift_arrays`
+  uses it in place of the eigendecomposition root, and the numpy lift draws only as many
+  normals as the factor's rank.
+- The C++ lifted stepper reads each root row's length from its trailing zeros and draws as
+  many normals as the longest row. Any root works; a dense one costs what it did before.
+- `Watch` in the C++ calibration and `monitor=k, carry=...` in `lsv.calibrate` and
+  `rlsv.calibrate` (both backends): the terminal log-spot and the running minimum and maximum
+  over the fixings, with the carry added so barriers are in spot terms. The C ABI goes to 13.
+- `floor="width"`: the Gaussian width floor of the conditional estimator as a multiple of the
+  RMS conditional width of the step, next to the Silverman one.
+- `examples/spy_lsv_touch.py`: the mixing fraction fitted to vanna-volga one-touches on the
+  SPY 83-day expiry for Heston and rough bases, and Greeks of a down-and-out put and a
+  one-touch by bump and recalibration with and without common seeds.
+  `examples/lsv_floor.py`: the two floor rules on a Feller-failing Heston target.
+- `bench_lsv` builds the real step covariance of a geometric lift and times a dense root
+  against the pivoted one.
+
+Checks:
+
+- The pivoted factor reproduces the step covariance to 1e-13 of the largest variance and
+  every correlation to 1e-10, at 4 and 32 steps a day; a rank-3 5x5 covariance stops at
+  rank 3; dW is pivoted first.
+- Rough LSV repricing Black-Scholes now runs with a triangular and with a rotated dense root,
+  both estimators (4 gtest cases in place of 2).
+- Watched particles equal `paths` with the calibration seed bit for bit: gtest for Heston
+  with both estimators, Python for Heston on numpy and C++ and for the lift on C++. With
+  `carry` the end shifts by exactly carry T. A fused up-and-out price matches fresh paths on
+  another seed within 4 standard errors.
+- The width floor fixes the Feller-failing ATM call like the Silverman one does, and the
+  numpy leverage slice with it equals the Gaussian mean at the RMS width to 1e-12. The Heston
+  unit-leverage test runs for the width floor too. 153 gtest cases, full pytest suite green.
+
+Benchmarks (`build/bench_lsv`, 1,888 steps, 200,000 particles, conditional estimator, old
+binary and new on the same machine, back to back):
+
+- 8 factors, one thread: 115.9 ns per particle step (old, dense root), 116.9 (new, dense),
+  97.9 (new, pivoted). 4 factors: 86.6, 88.0, 79.4. 16 threads, 8 factors: 20.0, 17.1, 14.8.
+- The multiply count halves (44 of 81 at 8 factors) but the step only drops 16%: the
+  conditional estimator's Gaussian regression costs about 30 ns more per step than the kernel
+  one, and the normals and the exponential stay.
+
+Results (SPY 7 November 2026, 83-day expiry, 32 steps a day, daily fixings, 200,000
+particles):
+
+- Vanna-volga with market survival weights is not a usable target at this expiry: the
+  down-touch probabilities are flat to rising from 91% to 89% (0.265, 0.266) and 5.2 times
+  Black-Scholes at 85%. On the barriers with survival gamma >= 0.6 the RMSE is 5.32
+  probability points at fraction 0 (Heston base) and 5.41 (rough), rising with the fraction
+  to 6.44 and 6.77, so the fit sits at 0. Mixing lowers every touch probability, most on the
+  upside: the 107% touch is 0.361 under local vol, 0.283 and 0.288 at full mixing.
+- Greeks at rough base, mixing 0.75, four seeds: down-and-out put 1.755, delta 0.01590,
+  gamma -0.00085, vega -0.1020 per vol point. Common seeds cut the seed-to-seed sd of delta
+  from 0.00258 to 0.00077, gamma from 0.00078 to 0.00032 and vega from 0.0080 to 0.0021.
+  On the 95% one-touch the gamma sd goes from 0.00008 to 0.00001.
+- Floor rules, Gyongy unit-leverage test on the SPY Heston parameters (Feller ratio 0.18), 8
+  steps a day: best RMS of L - 1 is 0.0101 for Silverman at 0.4 and 0.0116 for the width
+  floor at 0.8; the default (Silverman 0.1) gives 0.0127. The width floor loses.
+
+Found along the way:
+
+- The rough LSV C++ smile test failed at k = 0.2 by 0.0032 against a 0.003 tolerance after
+  the root changed. Over six seed pairs both roots carry the same wing error at that strike
+  (2.37e-3 pivoted, 2.64e-3 eigen, sd 0.5e-3): it is the 100-step bias, not the root, and the
+  old tolerance sat one sd above it. It is 4e-3 now.
+- The first vanna-volga run passed barriers as fractions of spot to a pricer that wants
+  dollars and printed zeros everywhere; the table is printed before any LSV run now, so that
+  shows in a minute.
+- Stopping a background shell does not stop the Python it started on Windows: two
+  superseded example runs kept going and one overwrote the chart. Check the process list
+  before trusting an output file.
+
+Next: why the rough down-and-out turns up past mixing 0.75 (the leverage near the barrier at
+each fraction, now cheap to read off a fused pass), a barrier target that is arbitrage-free
+(vanna-volga at 20 to 47 days where it held up, or the LV PDE with a skew stickiness
+assumption), Silverman 0.4 as the default once it is checked on the SPY smile and barriers,
+and the regression pass itself as the next thing to speed up (binning the Gaussian weights
+instead of one exponential per particle and grid point in its window).
