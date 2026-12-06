@@ -9,7 +9,13 @@ from numpy.typing import ArrayLike
 from scipy.special import poch
 
 from vollab import calib
-from vollab.rough_heston import RoughHeston, atm_curve, riccati_rhs
+from vollab.rough_heston import (
+    LiftedHestonXi,
+    RoughHeston,
+    atm_curve,
+    kernel_table,
+    riccati_rhs,
+)
 from vollab.surface import Smile
 from vollab.varswap import ForwardVariance
 from vollab.xicurve import Exponential, Hump
@@ -148,13 +154,24 @@ def calibrate(
     delta: tuple[float, float] = (0.05, 0.95),
     N: int = 256,
     x0: ArrayLike | None = None,
-) -> RoughHestonPade:
+    lift: int | None = None,
+    norm: str = "l1",
+    n_steps: int = 100,
+) -> RoughHestonPade | LiftedHestonXi:
     smiles = sorted(smiles, key=lambda s: s.T)
     build, c0, clo, chi = curve_setup(curve, atm_curve(smiles))
+    nodes = None if lift is None else kernel_table(lift, norm)
+    horizon = smiles[-1].T
+
+    def make(x):
+        if nodes is None:
+            return RoughHestonPade(build(x[4:]), *x[:4])
+        return LiftedHestonXi(build(x[4:]), *x[:4], *nodes(x[3], horizon), n_steps)
+
     return calib.fit(
-        lambda x: RoughHestonPade(build(x[4:]), *x[:4]),
+        make,
         [1.0, 0.5, -0.7, 0.1, *c0] if x0 is None else x0,
-        ([0.0, 0.01, -0.999, 0.01, *clo], [30.0, 5.0, 0.999, 0.49, *chi]),
+        ([0.0, 0.01, -0.999, 0.01, *clo], [30.0, 5.0, 0.999, 0.49 if lift is None else 0.4, *chi]),
         smiles,
         delta,
         N,

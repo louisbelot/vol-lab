@@ -119,6 +119,24 @@ def test_calibrate_recovers_exponential_curve():
     np.testing.assert_allclose(got, want, rtol=2e-3)
 
 
+def test_lifted_calibration_recovers_its_own_model():
+    smiles_T = [0.04, 0.12, 0.3, 0.6]
+    nodes = rh.kernel_table(3)
+    true = rh.LiftedHestonXi(Exponential(0.018, 0.035, 4.0), 0.8, 0.4, -0.75, 0.1, *nodes(0.1, 0.6))
+
+    def w(k, t):
+        return calib.model_vols(true, 100.0, 100.0 * np.exp(k), t) ** 2 * t
+
+    smiles = synthetic.smiles(w, smiles_T)
+    fit = rp.calibrate(
+        smiles, x0=[1.0, 0.5, -0.6, 0.12, 0.02, 0.03, 2.0], lift=3, n_steps=true.n_steps
+    )
+    assert isinstance(fit, rh.LiftedHestonXi)
+    got = [fit.lam, fit.nu, fit.rho, fit.H, fit.xi.xi0, fit.xi.xi_inf, fit.xi.kappa]
+    want = [0.8, 0.4, -0.75, 0.1, 0.018, 0.035, 4.0]
+    np.testing.assert_allclose(got, want, rtol=2e-3)
+
+
 def test_unknown_curve():
     with pytest.raises(ValueError, match="unknown curve"):
         rp.curve_setup("spline", STEP)
