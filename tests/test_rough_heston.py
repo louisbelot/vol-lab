@@ -199,6 +199,92 @@ def test_kernel_fit_is_the_multistart_minimum():
     assert rh.kernel_error(H, c, x, T) <= np.sqrt(best) * (1 + 1e-6)
 
 
+def test_kernel_l1_matches_quadrature():
+    H, T = 0.1, 1.0
+    c, x = rh.kernel_fit(H, 3, T)
+
+    def gap(t):
+        return abs(t ** (H - 0.5) / gamma(H + 0.5) - (c * np.exp(-x * t)).sum())
+
+    cuts = [*rh.kernel_roots(H, c, x, T), 1e-8, 1e-6, 1e-4, 1e-2]
+    num = quad(gap, 0, T, limit=1000, points=cuts)[0]
+    assert len(rh.kernel_roots(H, c, x, T)) > 0
+    assert rh.kernel_l1(H, c, x, T) == pytest.approx(
+        num * gamma(H + 1.5) / T ** (H + 0.5), rel=1e-9
+    )
+
+
+def test_kernel_l1_gradient_matches_differences():
+    H, T, e = 0.1, 1.0, 1e-6
+    c, x = rh.kernel_fit(H, 3, T)
+    _, gc, gx = rh.kernel_l1(H, c * 1.1, x * 0.9, T, grad=True)
+    for i, d in enumerate(np.eye(3)):
+        dc = rh.kernel_l1(H, c * 1.1 + e * d, x * 0.9, T) - rh.kernel_l1(
+            H, c * 1.1 - e * d, x * 0.9, T
+        )
+        dx = rh.kernel_l1(H, c * 1.1, x * 0.9 + e * x * d, T) - rh.kernel_l1(
+            H, c * 1.1, x * 0.9 - e * x * d, T
+        )
+        assert gc[i] == pytest.approx(dc / (2 * e), abs=1e-8)
+        assert gx[i] == pytest.approx(dx / (2 * e * x[i]), abs=1e-8)
+
+
+def test_kernel_l1_is_scale_free():
+    H, T = 0.1, 0.01
+    c, x = rh.kernel_fit(H, 4, 1.0, "l1")
+    cT, xT = rh.kernel_fit(H, 4, T, "l1")
+    np.testing.assert_allclose(cT, c * T ** (H - 0.5), rtol=1e-12)
+    np.testing.assert_allclose(xT, x / T, rtol=1e-12)
+    assert rh.kernel_l1(H, cT, xT, T) == pytest.approx(rh.kernel_l1(H, c, x, 1.0), rel=1e-9)
+
+
+def test_each_fit_wins_in_its_own_norm():
+    H, T = 0.1, 1.0
+    l1 = [rh.kernel_fit(H, n, T, "l1") for n in (1, 2, 4, 6)]
+    l2 = [rh.kernel_fit(H, n, T) for n in (1, 2, 4, 6)]
+    errs = [rh.kernel_l1(H, c, x, T) for c, x in l1]
+    assert all(a > 2 * b for a, b in zip(errs, errs[1:], strict=False))
+    assert errs[-1] < 0.005
+    for (c1, x1), (c2, x2) in zip(l1, l2, strict=True):
+        assert rh.kernel_l1(H, c1, x1, T) < rh.kernel_l1(H, c2, x2, T)
+        assert rh.kernel_error(H, c2, x2, T) < rh.kernel_error(H, c1, x1, T)
+
+
+def test_l1_fit_is_the_multistart_minimum():
+    H, n = 0.1, 3
+    rng = np.random.default_rng(0)
+
+    def objective(z):
+        c, x = np.exp(z[:n]), np.exp(z[n:])
+        err, gc, gx = rh.kernel_l1(H, c, x, 1.0, grad=True)
+        return err, np.r_[c * gc, x * gx]
+
+    best = min(
+        minimize(
+            objective,
+            np.r_[rng.normal(0, 1, n), np.sort(rng.uniform(-2, 10, n))],
+            jac=True,
+            method="BFGS",
+        ).fun
+        for _ in range(8)
+    )
+    c, x = rh.kernel_fit(H, n, 1.0, "l1")
+    assert np.all(c > 0) and np.all(np.diff(x) > 0)
+    assert rh.kernel_l1(H, c, x, 1.0) <= best * (1 + 1e-6)
+
+
+@pytest.mark.parametrize(
+    "norm, n, paper", [("l1", 3, 0.738), ("l1", 5, 0.140), ("l2", 3, 0.553), ("l2", 5, 0.319)]
+)
+def test_short_smile_error_matches_bayer_breneis(norm, n, paper):
+    T = 0.01
+    K = np.exp(np.linspace(-1.0, 0.5, 301) * np.sqrt(T))
+    want = calib.model_vols(replace(ROUGH, n_steps=2000), 1.0, K, T, 1024)
+    lift = rh.LiftedHeston(*astuple(ROUGH)[:5], *rh.kernel_fit(ROUGH.H, n, T, norm), 1600)
+    got = 100 * np.abs(calib.model_vols(lift, 1.0, K, T, 1024) / want - 1).max()
+    assert got == pytest.approx(paper, rel=0.02)
+
+
 def test_fitted_lift_needs_few_factors():
     T = 0.5
     want = calib.model_vols(ROUGH, F, K, T)

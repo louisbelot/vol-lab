@@ -218,6 +218,49 @@ def kernel_error(H: float, c: ArrayLike, x: ArrayLike, T: float) -> float:
     return float(np.sqrt(max(norm - 2 * c @ b + c @ G @ c, 0.0) / norm))
 
 
+def ramp(x: np.ndarray, t: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    t, x = t[:, None], x[None, :]
+    z = x * t
+    xs = np.where(x > 0, x, 1.0)
+    e = np.exp(-z)
+    R = np.where(z > 1e-4, -np.expm1(-z) / xs, t * (1 - z / 2 + z * z / 6))
+    dR = np.where(z > 1e-4, (t * e - R) / xs, t * t * (-0.5 + z / 3 - z * z / 8))
+    return R, dR
+
+
+def kernel_roots(H: float, c: np.ndarray, x: np.ndarray, T: float, grid: int = 2000) -> np.ndarray:
+    alpha = H + 0.5
+    t = T * np.logspace(-14, 0, grid)
+
+    def gap(t):
+        return t ** (alpha - 1) / gamma(alpha) - np.exp(-np.outer(t, x)) @ c
+
+    pos = gap(t) >= 0
+    i = np.flatnonzero(pos[1:] != pos[:-1])
+    lo, hi, up = np.log(t[i]), np.log(t[i + 1]), pos[i]
+    for _ in range(55):
+        mid = 0.5 * (lo + hi)
+        same = (gap(np.exp(mid)) >= 0) == up
+        lo, hi = np.where(same, mid, lo), np.where(same, hi, mid)
+    return np.exp(0.5 * (lo + hi))
+
+
+def kernel_l1(
+    H: float, c: ArrayLike, x: ArrayLike, T: float, grad: bool = False
+) -> float | tuple[float, np.ndarray, np.ndarray]:
+    alpha = H + 0.5
+    c, x = np.asarray(c, dtype=float), np.asarray(x, dtype=float)
+    t = np.r_[0.0, kernel_roots(H, c, x, T), T]
+    R, dR = ramp(x, t)
+    F = t**alpha / gamma(alpha + 1) - R @ c
+    norm = T**alpha / gamma(alpha + 1)
+    s = np.sign(np.diff(F))
+    err = float(s @ np.diff(F) / norm)
+    if not grad:
+        return err
+    return err, -(s @ np.diff(R, axis=0)) / norm, -c * (s @ np.diff(dR, axis=0)) / norm
+
+
 def grow(solve, n: int, z0: np.ndarray) -> np.ndarray:
     best = solve(z0).x
     for k in range(1, n):
@@ -236,7 +279,25 @@ def grow(solve, n: int, z0: np.ndarray) -> np.ndarray:
     return np.r_[best[:n][order], best[n:][order]]
 
 
-def kernel_fit(H: float, n: int, T: float) -> tuple[np.ndarray, np.ndarray]:
+def kernel_fit_l1(H: float, n: int, T: float) -> tuple[np.ndarray, np.ndarray]:
+    def objective(z):
+        k = len(z) // 2
+        c, x = np.exp(z[:k]), np.exp(z[k:])
+        err, gc, gx = kernel_l1(H, c, x, 1.0, grad=True)
+        return err, np.r_[c * gc, x * gx]
+
+    def solve(z0):
+        with np.errstate(over="ignore", invalid="ignore"):
+            return minimize(objective, z0, jac=True, method="BFGS", options=dict(maxiter=5000))
+
+    z = grow(solve, n, np.array([-np.log(gamma(H + 0.5)), 0.0]))
+    return np.exp(z[:n]) * T ** (H - 0.5), np.exp(z[n:]) / T
+
+
+def kernel_fit(H: float, n: int, T: float, norm: str = "l2") -> tuple[np.ndarray, np.ndarray]:
+    if norm == "l1":
+        return kernel_fit_l1(H, n, T)
+
     def solve(z0):
         k = len(z0) // 2
         with np.errstate(over="ignore", invalid="ignore"):
