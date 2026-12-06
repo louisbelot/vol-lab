@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections import deque
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from functools import partial
 
@@ -348,20 +348,22 @@ class LiftedHeston:
         psi = np.zeros((u.shape[0], self.x.shape[0]), dtype=complex)
         rhs = partial(riccati_rhs, u[:, None], lam=self.lam, nu=self.nu, rho=self.rho)
         out = np.empty((u.shape[0], self.n_steps + 1), dtype=complex)
+        h = np.zeros_like(out)
         out[:, 0] = rhs(0.0)[:, 0]
         for k in range(self.n_steps):
             f = out[:, k : k + 1]
             a = decay * psi + phi1 * f
             psi = a + phi2 * (rhs(a @ self.c[:, None]) - f)
-            out[:, k + 1] = rhs(psi @ self.c[:, None])[:, 0]
-        return out, psi @ self.c
+            h[:, k + 1] = psi @ self.c
+            out[:, k + 1] = rhs(h[:, k + 1 : k + 2])[:, 0]
+        return out, h
 
     def exponents(self, u: ArrayLike, T: float) -> tuple[np.ndarray, np.ndarray]:
         u = np.asarray(u, dtype=complex)
         f, h = self.riccati(u.ravel(), T)
         g = self.g0(T - np.linspace(0.0, T, self.n_steps + 1))
         log = np.trapezoid(f * g, dx=T / self.n_steps)
-        return log.reshape(u.shape), (self.nu * h).reshape(u.shape)
+        return log.reshape(u.shape), (self.nu * h[:, -1]).reshape(u.shape)
 
     cf = RoughHeston.cf
 
@@ -417,3 +419,32 @@ class LiftedHeston:
         self, T: float, n_steps: int, n_paths: int, seed: int = 0, exact: bool = False
     ) -> tuple[np.ndarray, np.ndarray]:
         return deque(self.steps(T, n_steps, n_paths, seed, exact), maxlen=1)[0]
+
+
+@dataclass(frozen=True)
+class LiftedHestonXi:
+    xi: Callable[[np.ndarray], np.ndarray]
+    lam: float
+    nu: float
+    rho: float
+    H: float
+    c: np.ndarray = field(repr=False)
+    x: np.ndarray = field(repr=False)
+    n_steps: int = 200
+
+    riccati = LiftedHeston.riccati
+
+    def exponents(self, u: ArrayLike, T: float) -> tuple[np.ndarray, np.ndarray]:
+        u = np.asarray(u, dtype=complex)
+        f, h = self.riccati(u.ravel(), T)
+        dt = T / self.n_steps
+        C = cumtrapz(f + self.lam * h, dt)
+        knots = self.xi.T[self.xi.T < T] if isinstance(self.xi, ForwardVariance) else []
+        edges = np.unique(np.r_[np.linspace(0.0, T, self.n_steps + 1), knots])
+        at = interp_rows(C, T - edges, dt)
+        log = (at[:, :-1] - at[:, 1:]) @ self.xi(0.5 * (edges[1:] + edges[:-1]))
+        return log.reshape(u.shape), (self.nu * h[:, -1]).reshape(u.shape)
+
+    cf = RoughHeston.cf
+    price = RoughHeston.price
+

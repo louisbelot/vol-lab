@@ -361,3 +361,30 @@ def test_calibrate_xi_recovers_the_model():
     got = rh.calibrate_xi(synthetic.smiles(w, [0.05, 0.2]), n_steps=50)
     np.testing.assert_allclose([got.nu, got.rho, got.H], [0.6, -0.65, 0.15], atol=2e-3)
     np.testing.assert_allclose(got.xi.W, fv.W, rtol=1e-4)
+
+
+def test_lifted_xi_with_a_flat_curve_is_the_lift():
+    c, x = rh.kernel_fit(0.1, 4, 1.0, "l1")
+    flat = varswap.ForwardVariance(np.array([2.0]), np.array([0.08]))
+
+    def gap(n):
+        lift = rh.LiftedHeston(0.04, 0.8, 0.04, 0.4, -0.7, c, x, n)
+        xi = rh.LiftedHestonXi(flat, 0.8, 0.4, -0.7, 0.1, c, x, n)
+        return np.abs(lift.price(F, K, 0.5) - xi.price(F, K, 0.5)).max()
+
+    assert gap(200) < 5e-4
+    assert gap(800) < gap(200) / 8
+
+
+def test_lifted_xi_converges_to_rough_xi():
+    fv = varswap.ForwardVariance(np.array([0.1, 0.3, 0.6]), np.array([0.003, 0.012, 0.03]))
+    T = 0.5
+    want = calib.model_vols(rh.RoughHestonXi(fv, 0.8, 0.4, -0.7, 0.1, 400), F, K, T)
+
+    def gap(n):
+        lift = rh.LiftedHestonXi(fv, 0.8, 0.4, -0.7, 0.1, *rh.kernel_fit(0.1, n, T, "l1"))
+        return np.abs(calib.model_vols(lift, F, K, T) - want).max()
+
+    assert gap(2) > 3 * gap(4) > 3 * gap(6)
+    assert gap(6) < 1e-4
+
