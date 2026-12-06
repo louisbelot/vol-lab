@@ -388,3 +388,10 @@ def test_lifted_xi_converges_to_rough_xi():
     assert gap(2) > 3 * gap(4) > 3 * gap(6)
     assert gap(6) < 1e-4
 
+
+def test_kernel_table_interpolates_the_fit():
+    nodes = rh.kernel_table(3)
+    for H, T in ((0.0537, 1.0), (0.2234, 0.25)):
+        c, x = nodes(H, T)
+        best = rh.kernel_l1(H, *rh.kernel_fit(H, 3, T, "l1"), T)
+        assert rh.kernel_l1(H, c, x, T) == pytest.approx(best, rel=1e-6)

@@ -3,10 +3,11 @@ from __future__ import annotations
 from collections import deque
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
-from functools import partial
+from functools import cache, partial
 
 import numpy as np
 from numpy.typing import ArrayLike
+from scipy.interpolate import CubicSpline
 from scipy.optimize import minimize
 from scipy.special import gamma, gammainc
 
@@ -448,3 +449,15 @@ class LiftedHestonXi:
     cf = RoughHeston.cf
     price = RoughHeston.price
 
+
+@cache
+def kernel_table(n: int, norm: str = "l1", lo: float = 0.01, hi: float = 0.4, m: int = 40):
+    H = np.linspace(lo, hi, m)
+    z = np.array([np.log(np.concatenate(kernel_fit(h, n, 1.0, norm))) for h in H])
+    spline = CubicSpline(H, z)
+
+    def nodes(H: float, T: float) -> tuple[np.ndarray, np.ndarray]:
+        c, x = np.exp(spline(H)).reshape(2, n)
+        return c * T ** (H - 0.5), x / T
+
+    return nodes
