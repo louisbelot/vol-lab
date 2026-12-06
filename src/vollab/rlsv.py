@@ -98,7 +98,14 @@ def hybrid(
         yield d.V[i].astype(float), d.dW[i].astype(float)
 
 
-def variance_paths(m, lf, T, n_steps, n_paths, rng):
+def variance_paths(
+    m: RoughBergomi,
+    lf: Lift | None,
+    T: float,
+    n_steps: int,
+    n_paths: int,
+    rng: np.random.Generator,
+) -> Iterator[tuple[np.ndarray, np.ndarray]]:
     if lf is None:
         return hybrid(m, T, n_steps, n_paths, rng)
     return lifted(m, lf, T, n_steps, n_paths, rng)
