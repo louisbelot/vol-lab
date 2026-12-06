@@ -478,6 +478,8 @@ about 8 minutes in all.
 `python examples/spy_lsv_fast.py` needs the C++ core and the 7 November SPY snapshot; it
 times the calibration, prices the barrier over 66 calibrations and draws
 `docs/spy_lsv_fast.png` (about 10 minutes).
+`python examples/spy_rough_lsv.py` (same snapshot, C++ core, about 5 minutes) compares LSV on
+Heston and rough Bergomi bases and draws `docs/spy_rough_lsv.png`.
 `python examples/implied_dividends.py` (about 2.5 minutes) fetches XOM and KO chains,
 their dividend history and the bill curve, prints the per-expiry carry table and draws
 `docs/dividends.png`; other tickers go on the command line.
@@ -4026,6 +4028,103 @@ every size. The spread across calibration seeds is about the same for both (0.11
 dollars at 25,000 particles, 0.033 and 0.036 at 400,000). What the conditioning removes is
 the drift: its price does not move with the particle count, and the kernel's is still moving
 toward it at 400,000.
+
+### LSV on a rough Bergomi base
+
+![SPY LSV on a Heston and a rough Bergomi base](docs/spy_rough_lsv.png)
+
+`rlsv.py` runs the same particle calibration with rough Bergomi as the stochastic part:
+
+    dX = -1/2 L(t, X)^2 V dt + L(t, X) sqrt(V) dZ,
+    V(t) = xi(t) exp(eta Y(t) - 1/2 eta^2 Var Y(t)),   Y(t) = sqrt(2H) int_0^t (t - s)^(H - 1/2) dW(s).
+
+The variance never depends on the leverage, which is what makes a non-Markov base workable.
+With the hybrid scheme (Bennedsen, Lunde and Pakkanen) the whole variance path is drawn up
+front, by FFT convolution per chunk of 20,000 paths and stored in float32, and the particles
+then march through it. Given that path, the Euler step for X is Gaussian with mean
+X - 1/2 L^2 V dt + rho L sqrt(V) dW and variance (1 - rho^2) L^2 V dt, so Muguruza's
+conditional estimator carries over without change (his paper calibrates a rough LSV model the
+same way). The cost is memory: steps times particles. A 32-steps-a-day calibration of the
+83-day SPY expiry with 200,000 particles would need 4 GB.
+
+`rlsv.lift(H, n, T)` replaces the kernel with n exponentials, Y = sum_j c_j Z_j with
+dZ_j = -x_j Z_j dt + dW, using the L2-optimal nodes and weights already fitted for lifted
+rough Heston (Bayer and Breneis). The lifted model is Markov in (X, Z_1..Z_n) and simulated
+exactly: over one step, dW and the n integrals int e^(-x_j (t + dt - s)) dW(s) are jointly
+Gaussian with covariance dt, (1 - e^(-x_j dt)) / x_j and (1 - e^(-(x_j + x_k) dt)) / (x_j +
+x_k), and Var Y(t) = c' G(t) c is known in closed form, so E[V(t)] = xi(t) holds with no
+discretisation error. Its memory is n numbers per particle, and it runs in the C++ core:
+`cpp/src/lsv.cpp` is now a template over the model, with the Heston QE step and the lifted
+step as the two policies, so both share the barrier-synchronised regression.
+
+```python
+from vollab import rlsv
+from vollab.rbergomi import RoughBergomi
+
+m = RoughBergomi(0.035, eta=1.6, H=0.1, rho=-0.8)
+lf = rlsv.lift(m.H, 8, 0.5)  # 8 exponentials, L2-optimal on [0, 0.5]
+lev = rlsv.calibrate(m, lv, 0.5, 400, 200_000, estimator="conditional", lf=lf, backend="cpp")
+x = rlsv.paths(m, lev, 400_000, every=4, lf=lf, backend="cpp")
+rlsv.calibrate(m, lv, 0.5, 100, 60_000)  # hybrid scheme, numpy, uniform grid
+```
+
+Checks (`tests/test_rlsv.py`, `cpp/tests/test_lsv.cpp`): fed its own Dupire local variance,
+E[V | X = x] estimated from 200,000 independent `rbergomi.simulate` paths (Gyongy), the
+calibrated leverage has mean deviation from 1 under 0.01 and RMS under 0.03, and the
+up-and-out call matches plain rough Bergomi within 4 standard errors. With eta = 0 the
+up-and-out lands on the local-vol PDE. The lifted drivers match E[V] = xi, E[V^2] = xi^2
+exp(eta^2 Var Y) to 1% and the cross moment E[V(t + dt) dW(t)] = xi eta sum_j c_j (1 -
+e^(-x_j dt)) / x_j within 4 standard errors. Without leverage the rough base sits 1 to 3 vol
+points under the SSVI target; with it, numpy and C++ reprice the smile within 0.3 vol points
+and the forward stays a martingale. A deterministic variance gives leverage 1 to 1e-12 in
+C++, and one thread or four give the same bits.
+
+`python examples/spy_rough_lsv.py` (about 5 minutes with the C++ core) fits rough Bergomi to
+the SPY short end of 7 November (H 0.110, eta 2.96, rho -0.90, xi from the eSSVI variance
+swap curve) and Heston to the same surface (v0 0.060, kappa 8.6, theta 0.050, xi 2.20, rho
+-0.76), then calibrates LSV on each base to the same eSSVI local vol at mixing fractions 0 to
+1 (vol of vol scaled by the fraction) and prices three products on the 83-day expiry with
+daily fixings.
+
+The 8-factor lift misses Var Y(T) by 0.39%. Against the hybrid scheme, on the full rough base
+at 4 steps a day with 100,000 particles:
+
+| base | 90 / 95 / 100 / 104% vanilla error (vol pts) | up-and-out | down-and-out | fwd-start vol | time |
+|---|---|---|---|---|---|
+| hybrid, numpy | -0.04 / +0.07 / +0.22 / +0.37 | 14.480 (0.028) | 1.969 (0.012) | 14.24 | 59.7 s |
+| 2-factor lift, C++ | +0.09 / +0.15 / +0.21 / +0.24 | 14.504 (0.028) | 1.833 (0.012) | 14.36 | 1.1 s |
+| 4-factor lift, C++ | +0.06 / +0.16 / +0.30 / +0.41 | 14.493 (0.028) | 1.931 (0.012) | 14.35 | 1.4 s |
+| 8-factor lift, C++ | +0.09 / +0.19 / +0.35 / +0.46 | 14.465 (0.028) | 1.996 (0.012) | 14.36 | 2.0 s |
+
+The up-and-out does not tell the schemes apart. The down-and-out put does: two factors are 0.14
+below the hybrid, eight are 0.03 above, within two combined standard errors. At 4 steps a day
+the call wing is 0.4 vol points rich under both schemes, so that error is the step size, not
+the lift: at 32 steps a day it goes away.
+
+At 32 steps a day (2,656 steps), 200,000 particles and 400,000 pricing paths:
+
+| fraction | up-and-out, Heston | up-and-out, rough | down-and-out, Heston | down-and-out, rough | fwd vol, Heston | fwd vol, rough |
+|---|---|---|---|---|---|---|
+| 0 | 12.008 | 11.986 | 2.244 | 2.227 | 17.57 | 17.54 |
+| 0.25 | 12.479 | 12.334 | 2.081 | 1.995 | 17.12 | 17.09 |
+| 0.5 | 13.481 | 12.993 | 1.966 | 1.827 | 16.38 | 16.36 |
+| 0.75 | 14.439 | 13.931 | 1.890 | 1.743 | 15.52 | 15.31 |
+| 1 | 15.071 | 14.831 | 1.868 | 1.808 | 14.69 | 14.06 |
+
+Standard errors are 0.026 to 0.029 on the up-and-out and 0.011 to 0.013 on the down-and-out.
+Every row reprices the four strikes within 0.11 vol points. At fraction 0 both bases reduce
+to the same local vol model and agree within one combined standard error; from there they part. The
+rough base prices the up-and-out up to 0.51 lower (at fraction 0.75) and the down-and-out up
+to 0.15 lower, and at full mixing its forward-start ATM vol is 0.6 points lower. Its
+down-and-out is not monotone: 1.743 at 0.75 and 1.808 at 1, a gap of four standard errors. A
+Heston LSV calibration takes 5.5 to 7.6 s and a rough one 17 to 19 s on 16 threads, pricing
+included.
+
+`build/bench_lsv` (1,888 steps, 200,000 particles, conditional estimator) gives 116 ns per
+particle step on one thread for 8 factors and 86 for 4, against 66 for Heston; 7.4 s, 5.9 s
+and 4.0 s on 16 threads. The lifted step draws n + 1 normals and multiplies them by a dense
+(n + 1)-square root of the step covariance, taken from an eigendecomposition because the
+covariance is close to singular when the slow nodes see a short step.
 
 ### Discrete dividends and implied borrow
 
