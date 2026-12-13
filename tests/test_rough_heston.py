@@ -512,3 +512,21 @@ def test_cpp_and_numpy_weak_barriers_agree():
     assert abs(a - b) < 4 * np.hypot(sa, sb)
     with pytest.raises(ValueError):
         m.monitored(T, 42, 10, every=4)
+
+
+@pytest.mark.parametrize("norm", ["l1", "l2"])
+def test_capped_fit_trades_error_for_slower_nodes(norm):
+    H, T = 0.1, 0.25
+
+    def error(c, x):
+        return rh.kernel_l1(H, c, x, T) if norm == "l1" else rh.kernel_error(H, c, x, T)
+
+    free = rh.kernel_fit(H, 4, T, norm)
+    loose = rh.kernel_fit(H, 4, T, norm, 2 * free[1].max())
+    assert error(*loose) == pytest.approx(error(*free), rel=1e-4)
+    errs = []
+    for cap in (500.0, 100.0, 20.0):
+        c, x = rh.kernel_fit(H, 4, T, norm, cap)
+        assert x.max() <= cap * (1 + 1e-9)
+        errs.append(error(c, x))
+    assert error(*free) < errs[0] < errs[1] < errs[2]

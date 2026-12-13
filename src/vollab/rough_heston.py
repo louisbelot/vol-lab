@@ -283,37 +283,48 @@ def grow(solve, n: int, z0: np.ndarray) -> np.ndarray:
     return np.r_[best[:n][order], best[n:][order]]
 
 
-def kernel_fit_l1(H: float, n: int, T: float) -> tuple[np.ndarray, np.ndarray]:
+def bounded(objective, cap: float | None, jac: bool = False, **options):
+    def solve(z0):
+        k = len(z0) // 2
+        with np.errstate(over="ignore", invalid="ignore"):
+            if cap is None:
+                return minimize(objective, z0, jac=jac, method="BFGS", options=options)
+            hi = np.log(cap)
+            z0 = np.r_[z0[:k], np.minimum(z0[k:], hi - 1e-3)]
+            bounds = [(None, None)] * k + [(None, hi)] * k
+            return minimize(
+                objective, z0, jac=jac, method="L-BFGS-B", bounds=bounds, options=options
+            )
+
+    return solve
+
+
+def kernel_fit_l1(H: float, n: int, T: float, x_max: float | None) -> tuple[np.ndarray, np.ndarray]:
     def objective(z):
         k = len(z) // 2
         c, x = np.exp(z[:k]), np.exp(z[k:])
         err, gc, gx = kernel_l1(H, c, x, 1.0, grad=True)
         return err, np.r_[c * gc, x * gx]
 
-    def solve(z0):
-        with np.errstate(over="ignore", invalid="ignore"):
-            return minimize(objective, z0, jac=True, method="BFGS", options=dict(maxiter=5000))
-
+    cap = None if x_max is None else x_max * T
+    solve = bounded(objective, cap, jac=True, maxiter=5000)
     z = grow(solve, n, np.array([-np.log(gamma(H + 0.5)), 0.0]))
     return np.exp(z[:n]) * T ** (H - 0.5), np.exp(z[n:]) / T
 
 
-def kernel_fit(H: float, n: int, T: float, norm: str = "l2") -> tuple[np.ndarray, np.ndarray]:
+def kernel_fit(
+    H: float, n: int, T: float, norm: str = "l2", x_max: float | None = None
+) -> tuple[np.ndarray, np.ndarray]:
     if norm == "l1":
-        return kernel_fit_l1(H, n, T)
+        return kernel_fit_l1(H, n, T, x_max)
     if norm != "l2":
         raise ValueError(f"norm must be 'l1' or 'l2', got {norm!r}")
 
-    def solve(z0):
-        k = len(z0) // 2
-        with np.errstate(over="ignore", invalid="ignore"):
-            return minimize(
-                lambda z: kernel_error(H, np.exp(z[:k]), np.exp(z[k:]), T) ** 2,
-                z0,
-                method="BFGS",
-                options=dict(gtol=1e-14, maxiter=5000),
-            )
+    def objective(z):
+        k = len(z) // 2
+        return kernel_error(H, np.exp(z[:k]), np.exp(z[k:]), T) ** 2
 
+    solve = bounded(objective, x_max, gtol=1e-14, maxiter=5000)
     z = grow(solve, n, np.array([np.log(T ** (H - 0.5) / gamma(H + 0.5)), -np.log(T)]))
     return np.exp(z[:n]), np.exp(z[n:])
 
