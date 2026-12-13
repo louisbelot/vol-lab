@@ -2243,7 +2243,7 @@ rough Bergomi.
 
 The lifted Monte Carlo in `LiftedHeston.simulate` used an implicit Euler step for the
 factors, which damps the fast ones: a factor with x dt = a keeps 2 / (a + 2) of its
-stationary variance, so 1/26 at a = 50. With `exact=True` it steps the factors as OU
+stationary variance, so 1/26 at a = 50. With `scheme="exact"` it steps the factors as OU
 processes given the variance at the start of the step, drawing the factor increments and
 the Brownian increment together from their joint Gaussian law (covariance (1 - exp(-(x_i +
 x_j) dt)) / (x_i + x_j), and (1 - exp(-x_i dt)) / x_i with dW). With a low vol of vol (nu
@@ -2253,7 +2253,114 @@ step is 4.6 standard errors rich. With the Table 3 parameters at one year both s
 4 to 60 standard errors rich (more for higher strikes), and the cause is the floor at
 zero: at 200 steps the lifted variance is negative on 41% of path-steps, and max(V, 0)
 averages 16% above theta. A positivity-preserving weak scheme (Bayer and Breneis, 2024) is
-the fix for that, not a smaller step.
+the fix for that, not a smaller step; it is the next section.
+
+### A weak scheme for the lift, and nodes that suit it
+
+`LiftedHeston.simulate(..., scheme="weak")` is the scheme of Bayer and Breneis (2024,
+Efficient option pricing in the rough Heston model using weak simulation schemes). Write
+the factors as Z with V = v0 + c.Z, so dZ_i = (-x_i Z_i + lam (theta - V)) dt +
+nu sqrt(V) dW, the same Brownian increment for every factor. The generator splits in two.
+The drift part is linear, dZ = (A Z + b) dt with A = -diag(x) - lam 1 c^T, and is solved
+exactly: `drift_flow(h)` takes the matrix exponential of the bordered matrix [[A, b], [0, 0]],
+which needs no inverse of A and works when a node is zero. The noise part moves every factor
+by the same amount, so V alone follows dV = nu (sum c) sqrt(V) dW, a squared Bessel process
+of dimension zero. Its step is the three-point law of Lileika and Mackevicius:
+with z = nu^2 (sum c)^2 h and A = (6 + sqrt 3) / 4, the nodes are V + A z -+ sqrt((3V +
+A^2 z) z) and V + (A - 3/4) z, and the weights solve the moment equations. The nodes are
+never negative, so V stays at or above zero without any floor. The vol step is half a
+drift flow, a three-point draw, and another half drift flow. The log price uses
+int sqrt(V) dW = (dZ_j + x_j int Z_j - lam theta h + lam int V) / nu for the slowest
+factor j, trapezoid integrals, and a Black-Scholes step for the part orthogonal to W, done
+before or after the vol step with probability one half each.
+
+The tests check the three-point law against the moments of the zero-dimension squared
+Bessel process (exact to the fourth, the fifth off by O(z^3)), the drift flow against
+`solve_ivp`, and the one-factor lift with x = 0 against Heston Fourier prices with the
+Feller condition violated (8 steps a year, 400k paths, within 3 se, and the mean of V_T
+exact). The paper's Table 2 setup (lam = nu = 0.3, theta lam = V0 = 0.02, rho = -0.7,
+H = 0.1, T = 1, 16 log-strikes in [-0.1, 0.05], their BL2 nodes) reproduces almost to the
+digit. The errors here are against the lift's own Fourier price; the paper's include the
+lift's own error of about 0.01%, which is why its smallest entries sit a little higher:
+
+| M | weak N=2 | paper | weak N=3 | paper | Euler N=2 | paper |
+|---|---|---|---|---|---|---|
+| 1 | 25.02% | 25.10% | 32.32% | 32.36% | 17.88% | 17.95% |
+| 4 | 7.25 | 7.16 | 16.53 | 16.58 | 17.35 | 13.92 |
+| 8 | 2.66 | 2.40 | 8.85 | 8.81 | 14.51 | 12.14 |
+| 16 | 0.68 | 0.67 | 3.53 | 3.54 | 11.00 | 9.67 |
+| 32 | 0.19 | 0.18 | 0.96 | 1.07 | 7.39 | 6.77 |
+| 64 | 0.03 | 0.05 | 0.35 | 0.28 | 4.50 | 4.16 |
+
+Our Euler column is the implicit factor step from before, not quite the paper's
+fully drift-implicit one, so it agrees only roughly. With two factors the weak scheme is under 1% somewhere between 8 and 16 steps a year,
+where Euler is still at 2.4% after 128, and the weak scheme never produces a negative
+variance. The three-factor nodes converge more slowly because the fastest one
+(46.8 a year) is stiffer.
+
+That last point decides which lift to simulate. With six L1 nodes fitted on three months the
+fastest factor runs at 18,000 a year, and a daily step then gives the three-point draw
+z = 1.4 against V = 0.02: nearly all the noise lands in one step and the drift flow has
+to undo it. ATM put bias against each lift's own Fourier price, one million paths
+(`examples/rough_heston_weak.py` prints every table here and draws the chart):
+
+| L1 factors | fastest node | 1 step a day | 4 | 16 | 64 |
+|---|---|---|---|---|---|
+| 2 | 61 | -0.90 bp (-1.6 se) | -0.80 (-1.5) | -0.59 (-1.1) | 0.00 (0.0) |
+| 3 | 344 | -0.95 (-1.7) | -0.78 (-1.4) | -0.88 (-1.6) | -0.32 (-0.6) |
+| 4 | 1494 | -2.84 (-5.2) | -0.87 (-1.6) | -1.00 (-1.8) | 0.00 (0.0) |
+| 6 | 18061 | -9.13 (-16.8) | -2.91 (-5.3) | -0.93 (-1.7) | -0.47 (-0.9) |
+
+(Every column uses the same seed, so the noise is correlated along a row.) The same holds
+for daily monitored barriers at three months, 2M paths for the weak scheme:
+
+| bp of spot (se) | put 95 | down-and-out put 100/85 | up-and-out call 100/110 |
+|---|---|---|---|
+| weak, 3 factors, 1 step a day | 127.95 (0.29) | 124.47 (0.19) | 216.86 (0.18) |
+| weak, 3 factors, 32 a day | 128.79 (0.29) | 124.67 (0.19) | 217.85 (0.18) |
+| weak, 6 factors, 1 a day | 117.97 (0.29) | 129.13 (0.18) | 199.38 (0.18) |
+| weak, 6 factors, 32 a day | 128.62 (0.29) | 124.34 (0.19) | 217.70 (0.18) |
+| Euler, 6 factors, 16 a day | 132.24 (0.42) | 125.39 (0.26) | 219.99 (0.26) |
+
+Fourier gives 128.36 and 128.40 bp for the put on the two lifts. The three-factor lift is
+done at one step a day; the six-factor lift needs 16 or more, and Euler on it is still 4 bp
+rich on the put at 16 a day because of its floor. Converged, the two lifts agree on the
+barriers to 0.3 bp, so this is a rough Heston barrier price, and the first one this repo
+could produce: the earlier Euler and exact-OU steps both broke on the variance floor.
+
+![weak scheme](docs/rough_heston_weak.png)
+
+Bayer and Breneis pick nodes for simulation with a penalised L2 fit (their BL2) that keeps
+the fast nodes slow. I did not reproduce that fit. The simpler version of the same idea
+is `kernel_fit(..., x_max=cap)`, the L1 or L2 fit with the nodes bounded by L-BFGS-B. A
+cap tight enough to bind costs kernel error and pulls the other nodes down with it; at 200
+a year, six nodes collapse onto four distinct ones, three of them at the cap. Against the rough model itself
+(Adams at 4000 steps, T = 0.25, 11 strikes from 0.86 to 1.11, 4M paths,
+`examples/lift_caps.py`, with the C++ backend):
+
+| L1 factors | cap | fastest | L1 error | lift alone | weak, 1 step a day | 4 a day |
+|---|---|---|---|---|---|---|
+| 3 | none | 344 | 0.024 | 0.55% | 0.93% | 0.57% |
+| 3 | 200 | 200 | 0.026 | 0.78 | 0.92 | 0.77 |
+| 4 | none | 1494 | 0.011 | 0.23 | 2.15 | 0.37 |
+| 4 | 500 | 500 | 0.015 | 0.46 | 1.04 | 0.49 |
+| 6 | none | 18061 | 0.003 | 0.05 | 5.18 | 1.27 |
+| 6 | 2000 | 2000 | 0.006 | 0.20 | 2.15 | 0.36 |
+| 6 | 500 | 500 | 0.014 | 0.47 | 1.03 | 0.50 |
+
+The cap does what it should for the six-factor lift (5.2% down to 1.0% at a step a day),
+but at one step a day nothing gets below about 0.9%, whichever nodes are used. That floor
+is the scheme's own error in the slow part of the model, not the kernel. At four steps a
+day the best choices are four free nodes or six capped at 2000 (0.37% and 0.36%), so the
+cap buys an extra two factors' worth of kernel accuracy at the same step.
+
+`LiftedHeston.monitored(T, n_steps, n_paths, every, backend="cpp")` returns the terminal
+log price, the running minimum and maximum over every `every`-th step, and V_T. The C++
+version (`vl::lifted_weak`, one path at a time in chunks of 4096 with a Xoshiro stream per
+chunk) gives the same numbers on any thread count. For 200k paths over 252 steps with
+six factors it takes 2.9 s on one thread and 0.31 s on 16, against 8.7 s for the numpy
+path.
+
 ### The lift as a pricer inside the SPY fit
 
 `LiftedHestonXi` is the lift on a forward variance curve: since the lifted h is also the
