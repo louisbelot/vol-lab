@@ -3553,3 +3553,74 @@ Efficient option pricing in the rough Heston model using weak simulation schemes
 barriers under rough Heston can be priced on the L1 lift, the L1 kernel inside the SSR and
 rough LSV code paths where the model is affine, and a direct BL2-style comparison (L2 with
 a penalty on fast nodes), which Bayer and Breneis report beats both pure norms.
+
+## 2026-12-13: a weak scheme for the lifted Heston MC, rough Heston barriers, capped nodes
+
+Built:
+
+- `rough_heston.three_point_law` and `three_point`: the Lileika-Mackevicius three-point
+  step for dV = s sqrt(V) dW (zero-dimension squared Bessel), nodes V + A z -+ sqrt((3V +
+  A^2 z) z) and V + (A - 3/4) z with A = (6 + sqrt 3) / 4, z = s^2 h. Weights written from
+  the central moments, (Vz + d_j d_k) / ((d_i - d_j)(d_i - d_k)), so nothing cancels when
+  z is small.
+- `LiftedHeston.drift_flow(h)`: the exact flow of the linear drift dZ = (A Z + b) dt with
+  A = -diag(x) - lam 1 c^T, from the matrix exponential of the bordered matrix.
+- `LiftedHeston.weak_steps` and `scheme="weak"`: Bayer and Breneis (2024), half drift
+  flow, three-point draw shared by every factor, half drift flow; log price from the
+  slowest factor's increment plus trapezoid integrals, with the Black-Scholes part before
+  or after at random. `simulate` and `steps` take `scheme` ("euler", "exact", "weak") in
+  place of the old `exact` flag.
+- `vl::three_point` and `vl::lifted_weak` in the C++ core (cpp/src/lifted.cpp), exposed as
+  `vl_lifted_weak` (ABI 14) and `LiftedHeston.monitored(..., backend="cpp")`, which returns
+  the terminal log price, running min and max at every `every`-th step, and V_T. The numpy
+  path stays as the fallback.
+- `kernel_fit(..., x_max=cap)`: L1 or L2 nodes with the speeds bounded (L-BFGS-B in log
+  coordinates, same node-growing multistart).
+- `examples/rough_heston_weak.py` with `docs/rough_heston_weak.png`, and
+  `examples/lift_caps.py`.
+
+Checks:
+
+- Three-point law against the BESQ(0) moments: orders 0 to 4 to 1e-15, the fifth off by
+  a ratio between 8 and 16 when z halves (O(z^3)). Draw frequencies within 4 sd of the
+  weights. Zero is absorbing.
+- Drift flow against `solve_ivp` to 1e-9. One factor at x = 0 is Heston: with the Feller
+  condition violated (2 kappa theta = 0.15 < xi^2 = 0.36), 8 steps a year and 400k paths
+  price five strikes within 3 se of Fourier, E[V_T] is exact, min V = 0.
+- Bayer-Breneis Table 2 (H = 0.1, BL2 nodes, 2M paths, against the lift's Fourier price):
+  weak N=2 25.02 / 15.68 / 7.25 / 2.66 / 0.68 / 0.19% at M = 1 to 32 against their
+  25.10 / 15.94 / 7.16 / 2.40 / 0.67 / 0.18; N=3 matches to 1% relative or better from
+  M = 1 to 16. A test pins M = 16 under 1%, an error ratio above 2.5 from 8 to 16 steps,
+  and Euler above 5% at 16.
+- C++ against numpy on a daily down-and-out under the 6-factor L1 lift within 4 se;
+  same output on 1 and 4 threads; weekly monitoring sees a narrower range than daily on
+  the same paths.
+- Capped fits: a cap above the free fit's fastest node gives the same error to 1e-4, and
+  the error rises strictly as the cap tightens, both norms.
+
+Findings:
+
+- The weak scheme cares about the fastest node. On three months with daily steps, a
+  2- or 3-factor L1 lift has no visible bias at one step a day (ATM put within 1.7 se on
+  1M paths), 4 factors are 5 se off, 6 factors (fastest node 18,061 a year) 17 se. The
+  three-point z at one step is then 1.4 against V = 0.02.
+- Rough Heston barriers, three months, daily monitoring: 3 factors at 1 step a day give
+  124.47 (0.19) bp for the 100/85 down-and-out put and 216.86 (0.18) for the 100/110
+  up-and-out call; at 32 a day 124.67 and 217.85. The converged 6-factor lift agrees to
+  0.3 bp. Euler on the 6-factor lift is still 1 bp rich on the down-and-out and 4 bp on the
+  95 put at 16 steps a day.
+- Caps against the rough model (T = 0.25, 11 strikes, 4M paths): 6 factors go from 5.18%
+  to 1.03% at one step a day with a cap of 500, but no node set gets below about 0.9% at
+  one step a day, so that floor is the scheme. At four steps a day, 6 factors capped at
+  2000 (0.36%) tie 4 free factors (0.37%).
+- Timing: 200k paths x 252 steps x 6 factors, numpy 8.7 s, C++ 2.9 s on one thread and
+  0.31 s on 16. Folding the three weight divisions into one shared reciprocal changed
+  nothing measurable (2.54 s to 2.52 s with two factors), so the per-step cost is
+  elsewhere (RNG, two square roots, the small mat-vecs).
+
+Not done: Bayer and Breneis's BL2 fit itself. Its definition is in their appendix, which
+I could not read in full, so the capped fit stands in for it and is named as my own.
+
+Next: BL2 from the paper's appendix once it is read properly, against the capped fit;
+the rough LSV with a rough Heston base on the weak scheme; the L1 kernel in the affine SSR;
+and finding out where the C++ per-step time goes, with a profile instead of guesses.
