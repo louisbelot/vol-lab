@@ -3,6 +3,7 @@ from dataclasses import astuple, replace
 import numpy as np
 import pytest
 import synthetic
+from backends import BACKENDS, needs_core
 from scipy.integrate import quad, solve_ivp
 from scipy.optimize import minimize
 from scipy.special import gamma
@@ -483,3 +484,31 @@ def test_weak_scheme_reproduces_bayer_breneis_table_2():
 def test_unknown_scheme_is_rejected():
     with pytest.raises(ValueError):
         rh.LiftedHeston.from_rough(ROUGH, 4).simulate(1.0, 4, 10, scheme="milstein")
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_monitored_weak_paths_price_the_smile(backend):
+    m = rh.LiftedHeston(0.02, 0.3, 0.02 / 0.3, 0.3, -0.7, *BL2, 2000)
+    T, K = 1.0, np.exp(np.linspace(-0.1, 0.05, 16))
+    want = iv.implied_vol(m.price(1.0, K, T, N=1024), 1.0, K, T, 0.0)
+    X, lo, hi, V = m.monitored(T, 32, 400_000, every=4, seed=2, backend=backend)
+    P = np.maximum(np.exp(X)[:, None] - K, 0.0).mean(0)
+    assert np.abs(iv.implied_vol(P, 1.0, K, T, 0.0) / want - 1).max() < 0.005
+    assert np.all(lo <= np.minimum(X, 0.0)) and np.all(hi >= np.maximum(X, 0.0))
+    assert V.min() >= 0.0
+
+
+@needs_core
+def test_cpp_and_numpy_weak_barriers_agree():
+    T = 0.25
+    m = rh.LiftedHeston(0.02, 0.3, 0.02 / 0.3, 0.3, -0.7, *rh.kernel_fit(0.1, 6, T, "l1"))
+
+    def down_out(backend, seed):
+        X, lo, _, _ = m.monitored(T, 42, 200_000, every=2, seed=seed, backend=backend)
+        P = np.maximum(1.0 - np.exp(X), 0.0) * (lo > np.log(0.9))
+        return P.mean(), P.std() / np.sqrt(len(P))
+
+    (a, sa), (b, sb) = down_out("numpy", 1), down_out("cpp", 1)
+    assert abs(a - b) < 4 * np.hypot(sa, sb)
+    with pytest.raises(ValueError):
+        m.monitored(T, 42, 10, every=4)

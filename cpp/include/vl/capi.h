@@ -96,6 +96,10 @@ VL_API int vl_rlsv_paths(const double* drift, int n_factors, const double* c,
                          const double* t, int n_steps, const double* lo, const double* hi,
                          const double* values, int n_lv, int every, uint64_t seed, int threads,
                          int64_t n_paths, double* out);
+VL_API int vl_lifted_weak(double v0, double lam, double theta, double nu, double rho,
+                          const double* c, const double* x, int n_factors, const double* flow,
+                          const double* shift, double T, int n_steps, int every, uint64_t seed,
+                          int threads, int64_t n_paths, double* out);
 
 #ifdef __cplusplus
 }

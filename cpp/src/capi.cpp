@@ -7,6 +7,7 @@
 
 #include "vl/divlattice.hpp"
 #include "vl/greeks.hpp"
+#include "vl/lifted.hpp"
 #include "vl/lsv.hpp"
 #include "vl/mc.hpp"
 #include "vl/normal.hpp"
@@ -90,7 +91,7 @@ vl::LiftedBergomi lifted(const double* drift, int n_factors, const double* c, co
 
 extern "C" {
 
-int vl_abi_version(void) { return 13; }
+int vl_abi_version(void) { return 14; }
 
 const char* vl_last_error(void) { return last_error.c_str(); }
 
@@ -295,6 +296,28 @@ int vl_rlsv_paths(const double* drift, int n_factors, const double* c, const dou
         const std::size_t rows = static_cast<std::size_t>(n_steps / every + 1);
         vl::rlsv_paths(lifted(drift, n_factors, c, decay, root, eta, rho, n_steps), lev, n_steps,
                        every, seed, threads_arg(threads), n, std::span(out, rows * n));
+    });
+}
+
+int vl_lifted_weak(double v0, double lam, double theta, double nu, double rho, const double* c,
+                   const double* x, int n_factors, const double* flow, const double* shift,
+                   double T, int n_steps, int every, uint64_t seed, int threads, int64_t n_paths,
+                   double* out) {
+    return guarded([&] {
+        if (n_factors < 1) throw std::invalid_argument("bad lift sizes");
+        const auto n = static_cast<std::size_t>(n_factors), np = count(n_paths);
+        const vl::LiftedHeston m{v0,
+                                 lam,
+                                 theta,
+                                 nu,
+                                 rho,
+                                 std::span(c, n),
+                                 std::span(x, n),
+                                 std::span(flow, n * n),
+                                 std::span(shift, n)};
+        const vl::Monitored o{std::span(out, np), std::span(out + np, np),
+                              std::span(out + 2 * np, np), std::span(out + 3 * np, np)};
+        vl::lifted_weak(m, T, n_steps, every, seed, threads_arg(threads), np, o);
     });
 }
 

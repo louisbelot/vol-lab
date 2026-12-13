@@ -12,7 +12,7 @@ from scipy.linalg import expm
 from scipy.optimize import minimize
 from scipy.special import gamma, gammainc
 
-from vollab import calib, fourier, levy
+from vollab import calib, core, fourier, levy
 from vollab.surface import Smile
 from vollab.varswap import ForwardVariance
 
@@ -483,6 +483,29 @@ class LiftedHeston:
             Z, V = Z1, V1
             X = X + np.where(first, 0.0, bs(V, g))
             yield X, V
+
+    def monitored(
+        self,
+        T: float,
+        n_steps: int,
+        n_paths: int,
+        every: int = 1,
+        seed: int = 0,
+        backend: str = "numpy",
+    ) -> np.ndarray:
+        if n_steps % every:
+            raise ValueError("n_steps must be a multiple of every")
+        if backend == "cpp":
+            params = (self.v0, self.lam, self.theta, self.nu, self.rho)
+            flow, shift = self.drift_flow(0.5 * T / n_steps)
+            return core.lifted_weak(
+                params, self.c, self.x, flow, shift, T, n_steps, n_paths, every, seed
+            )
+        lo, hi = np.zeros(n_paths), np.zeros(n_paths)
+        for k, (X, V) in enumerate(self.weak_steps(T, n_steps, n_paths, seed), 1):  # noqa: B007
+            if k % every == 0:
+                lo, hi = np.minimum(lo, X), np.maximum(hi, X)
+        return np.stack([X, lo, hi, V])
 
     def simulate(
         self, T: float, n_steps: int, n_paths: int, seed: int = 0, scheme: str = "euler"

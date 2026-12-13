@@ -14,7 +14,7 @@ if TYPE_CHECKING:
 
 Backend = Literal["numpy", "cpp"]
 
-ABI = 13
+ABI = 14
 _LIBS = {"win32": "libvollab_core.dll", "darwin": "libvollab_core.dylib"}
 _F64 = np.ctypeslib.ndpointer(np.float64, flags="C_CONTIGUOUS")
 
@@ -77,6 +77,7 @@ def _lib() -> ctypes.CDLL | None:
     lib.vl_rlsv_calibrate.argtypes = lift + [_F64, i, d, d, i, _F64, i, i, d, d, i, d, i, u64, i]
     lib.vl_rlsv_calibrate.argtypes += watch
     lib.vl_rlsv_paths.argtypes = lift + [_F64, i, _F64, _F64, _F64, i, i, u64, i, i64, _F64]
+    lib.vl_lifted_weak.argtypes = [d] * 5 + [_F64, _F64, i, _F64, _F64, d, i, i, u64, i, i64, _F64]
     return lib
 
 
@@ -530,4 +531,25 @@ def rlsv_paths(
     out = np.empty((n // every + 1, n_paths))
     run = (values.shape[-1], every, seed64(seed), threads, n_paths)
     _check(lib, lib.vl_rlsv_paths(*_lift_args(m), t, n, lo, hi, values.ravel(), *run, out.ravel()))
+    return out
+
+
+def lifted_weak(
+    params: tuple[float, float, float, float, float],
+    c: np.ndarray,
+    x: np.ndarray,
+    flow: np.ndarray,
+    shift: np.ndarray,
+    T: float,
+    n_steps: int,
+    n_paths: int,
+    every: int = 1,
+    seed: int | np.random.Generator | None = None,
+    threads: int = 0,
+) -> np.ndarray:
+    lib = _require()
+    c, x, flow, shift = (np.ascontiguousarray(a, dtype=np.float64) for a in (c, x, flow, shift))
+    out = np.empty((4, n_paths))
+    run = (T, n_steps, every, seed64(seed), threads, n_paths, out.ravel())
+    _check(lib, lib.vl_lifted_weak(*params, c, x, len(c), flow.ravel(), shift, *run))
     return out
