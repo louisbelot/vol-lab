@@ -8,6 +8,7 @@ from functools import cache, partial
 import numpy as np
 from numpy.typing import ArrayLike
 from scipy.interpolate import CubicSpline
+from scipy.linalg import expm
 from scipy.optimize import minimize
 from scipy.special import gamma, gammainc
 
@@ -317,6 +318,22 @@ def kernel_fit(H: float, n: int, T: float, norm: str = "l2") -> tuple[np.ndarray
     return np.exp(z[:n]), np.exp(z[n:])
 
 
+def three_point_law(x: np.ndarray, z: float) -> tuple[np.ndarray, np.ndarray]:
+    A = (6 + np.sqrt(3)) / 4
+    r = np.sqrt((3 * x + A * A * z) * z)
+    d = np.stack([A * z - r, np.full_like(x, (A - 0.75) * z), A * z + r])
+    p = np.stack([(x * z + d[j] * d[k]) / ((d[i] - d[j]) * (d[i] - d[k])) for i, j, k in PERM])
+    return x + d, p
+
+
+PERM = ((0, 1, 2), (1, 2, 0), (2, 0, 1))
+
+
+def three_point(x: np.ndarray, z: float, u: np.ndarray) -> np.ndarray:
+    y, p = three_point_law(x, z)
+    return np.where(u < p[0], y[0], np.where(u < p[0] + p[1], y[1], y[2]))
+
+
 @dataclass(frozen=True)
 class LiftedHeston:
     v0: float
@@ -381,9 +398,23 @@ class LiftedHeston:
         C[1:, 1:] = np.where(s > 0, -np.expm1(-s * dt) / np.where(s > 0, s, 1.0), dt)
         return C
 
+    def drift_flow(self, h: float) -> tuple[np.ndarray, np.ndarray]:
+        n = self.x.shape[0]
+        M = np.zeros((n + 1, n + 1))
+        M[:n, :n] = -np.diag(self.x) - self.lam * self.c[None, :]
+        M[:n, n] = self.lam * (self.theta - self.v0)
+        E = expm(M * h)
+        return E[:n, :n], E[:n, n]
+
     def steps(
-        self, T: float, n_steps: int, n_paths: int, seed: int = 0, exact: bool = False
+        self, T: float, n_steps: int, n_paths: int, seed: int = 0, scheme: str = "euler"
     ) -> Iterator[tuple[np.ndarray, np.ndarray]]:
+        if scheme == "weak":
+            yield from self.weak_steps(T, n_steps, n_paths, seed)
+            return
+        if scheme not in ("euler", "exact"):
+            raise ValueError(f"scheme must be 'euler', 'exact' or 'weak', got {scheme!r}")
+        exact = scheme == "exact"
         rng = np.random.default_rng(seed)
         dt = T / n_steps
         n = self.x.shape[0]
@@ -418,10 +449,45 @@ class LiftedHeston:
             V = g[k] + U @ self.c
             yield X, V
 
+    def weak_steps(
+        self, T: float, n_steps: int, n_paths: int, seed: int = 0
+    ) -> Iterator[tuple[np.ndarray, np.ndarray]]:
+        rng = np.random.default_rng(seed)
+        h = T / n_steps
+        P, q = self.drift_flow(h / 2)
+        cbar = self.c.sum()
+        z = (self.nu * cbar) ** 2 * h
+        j = int(np.argmin(self.x))
+        a = np.sqrt(1 - self.rho**2)
+        Z = np.zeros((n_paths, self.x.shape[0]))
+        V = np.full(n_paths, self.v0)
+        X = np.zeros(n_paths)
+
+        def bs(v, g):
+            vp = np.maximum(v, 0.0)
+            return a * np.sqrt(vp * h) * g - 0.5 * a * a * vp * h
+
+        for _ in range(n_steps):
+            first = rng.random(n_paths) < 0.5
+            g = rng.standard_normal(n_paths)
+            X = X + np.where(first, bs(V, g), 0.0)
+            Y = Z @ P.T + q
+            v = self.v0 + Y @ self.c
+            Y = Y + ((three_point(np.maximum(v, 0.0), z, rng.random(n_paths)) - v) / cbar)[:, None]
+            Z1 = Y @ P.T + q
+            V1 = self.v0 + Z1 @ self.c
+            iv = 0.5 * (V + V1) * h
+            dM = Z1[:, j] - Z[:, j] + self.x[j] * 0.5 * (Z[:, j] + Z1[:, j]) * h
+            dM += self.lam * (iv - self.theta * h)
+            X = X + self.rho / self.nu * dM - 0.5 * self.rho**2 * iv
+            Z, V = Z1, V1
+            X = X + np.where(first, 0.0, bs(V, g))
+            yield X, V
+
     def simulate(
-        self, T: float, n_steps: int, n_paths: int, seed: int = 0, exact: bool = False
+        self, T: float, n_steps: int, n_paths: int, seed: int = 0, scheme: str = "euler"
     ) -> tuple[np.ndarray, np.ndarray]:
-        return deque(self.steps(T, n_steps, n_paths, seed, exact), maxlen=1)[0]
+        return deque(self.steps(T, n_steps, n_paths, seed, scheme), maxlen=1)[0]
 
 
 @dataclass(frozen=True)

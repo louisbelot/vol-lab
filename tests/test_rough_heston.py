@@ -3,11 +3,11 @@ from dataclasses import astuple, replace
 import numpy as np
 import pytest
 import synthetic
-from scipy.integrate import quad
+from scipy.integrate import quad, solve_ivp
 from scipy.optimize import minimize
 from scipy.special import gamma
 
-from vollab import calib, fourier, varswap
+from vollab import calib, fourier, iv, varswap
 from vollab import rough_heston as rh
 from vollab.heston import Heston
 
@@ -295,13 +295,13 @@ def test_exact_lift_step_is_unbiased_where_euler_is_not():
     lift = rh.LiftedHeston(0.04, 1.0, 0.04, 0.05, -0.7, *rh.kernel_fit(0.1, 6, T, "l1"), 800)
     want = lift.price(1.0, K, T, N=512)
 
-    def z(exact):
-        X, _ = lift.simulate(T, 12, 400_000, 3, exact)
+    def z(scheme):
+        X, _ = lift.simulate(T, 12, 400_000, 3, scheme)
         P = np.maximum(np.exp(X)[:, None] - K, 0.0)
         return (P.mean(0) - want) / (P.std(0) / np.sqrt(len(X)))
 
-    assert np.abs(z(True)).max() < 3.0
-    assert z(False).max() > 3.5
+    assert np.abs(z("exact")).max() < 3.0
+    assert z("euler").max() > 3.5
 
 
 def test_fitted_lift_needs_few_factors():
@@ -400,3 +400,86 @@ def test_kernel_table_interpolates_the_fit():
         c, x = nodes(H, T)
         best = rh.kernel_l1(H, *rh.kernel_fit(H, 3, T, "l1"), T)
         assert rh.kernel_l1(H, c, x, T) == pytest.approx(best, rel=1e-6)
+
+
+def besq_moments(x, z, k):
+    m = [np.polynomial.Polynomial([1.0])]
+    for j in range(1, k + 1):
+        m.append(np.polynomial.Polynomial([x**j]) + j * (j - 1) / 2 * m[-1].integ())
+    return np.array([p(z) for p in m])
+
+
+@pytest.mark.parametrize("x", [0.0, 1e-6, 0.02, 0.3])
+def test_three_point_matches_the_besq_moments(x):
+    def gap(z):
+        y, p = rh.three_point_law(np.array([x]), z)
+        assert y.min() >= 0.0
+        assert p.min() >= 0.0
+        return (y[None, :, 0] ** np.arange(6)[:, None]) @ p[:, 0] - besq_moments(x, z, 5)
+
+    g, g2 = gap(0.01), gap(0.005)
+    assert np.abs(g[:5]).max() < 1e-15
+    assert abs(g[5]) < 1e-6
+    if x > 0:
+        assert 7.5 < g[5] / g2[5] < 16.5
+
+
+def test_three_point_draws_follow_the_law():
+    x = np.full(400_000, 0.02)
+    y, p = rh.three_point_law(x[:1], 0.01)
+    draws = rh.three_point(x, 0.01, np.random.default_rng(0).random(len(x)))
+    freq = np.array([np.mean(draws == v) for v in y[:, 0]])
+    assert freq == pytest.approx(p[:, 0], abs=4 * np.sqrt(0.25 / len(x)))
+
+
+def test_three_point_absorbs_at_zero():
+    assert np.all(rh.three_point(np.zeros(5), 0.3, np.linspace(0.05, 0.95, 5)) == 0.0)
+
+
+def test_drift_flow_is_the_ode_solution():
+    m = rh.LiftedHeston(0.03, 0.8, 0.05, 0.3, -0.7, *rh.kernel_fit(0.1, 3, 1.0, "l1"))
+    P, q = m.drift_flow(0.2)
+    z0 = np.array([0.01, -0.02, 0.005])
+    A = -np.diag(m.x) - m.lam * m.c[None, :]
+    b = m.lam * (m.theta - m.v0)
+    sol = solve_ivp(lambda t, z: A @ z + b, (0, 0.2), z0, rtol=1e-12, atol=1e-14)
+    assert P @ z0 + q == pytest.approx(sol.y[:, -1], rel=1e-9, abs=1e-13)
+
+
+def test_weak_scheme_at_zero_speed_is_heston_without_feller():
+    h = HESTON
+    m = rh.LiftedHeston(h.v0, h.kappa, h.theta, h.xi, h.rho, np.ones(1), np.zeros(1))
+    T, K = 1.0, np.array([0.8, 0.9, 1.0, 1.1, 1.2])
+    want = h.price(1.0, K, T)
+    X, V = m.simulate(T, 8, 400_000, seed=5, scheme="weak")
+    P = np.maximum(np.exp(X)[:, None] - K, 0.0)
+    assert np.abs(P.mean(0) - want).max() < 3 * (P.std(0) / np.sqrt(len(X))).max()
+    EV = h.theta + (h.v0 - h.theta) * np.exp(-h.kappa * T)
+    assert V.mean() == pytest.approx(EV, abs=3 * V.std() / np.sqrt(len(V)))
+    assert V.min() >= 0.0
+
+
+BL2 = (np.array([0.76733, 3.2294]), np.array([0.05, 8.7171]))
+
+
+def test_weak_scheme_reproduces_bayer_breneis_table_2():
+    m = rh.LiftedHeston(0.02, 0.3, 0.02 / 0.3, 0.3, -0.7, *BL2, 2000)
+    T, K = 1.0, np.exp(np.linspace(-0.1, 0.05, 16))
+    want = iv.implied_vol(m.price(1.0, K, T, N=1024), 1.0, K, T, 0.0)
+
+    def err(M, scheme):
+        X, V = m.simulate(T, M, 400_000, seed=1, scheme=scheme)
+        P = np.maximum(np.exp(X)[:, None] - K, 0.0).mean(0)
+        return np.abs(iv.implied_vol(P, 1.0, K, T, 0.0) / want - 1).max(), V
+
+    e8, V = err(8, "weak")
+    e16, _ = err(16, "weak")
+    assert V.min() >= 0.0
+    assert e16 < 0.01
+    assert e8 / e16 > 2.5
+    assert err(16, "euler")[0] > 0.05
+
+
+def test_unknown_scheme_is_rejected():
+    with pytest.raises(ValueError):
+        rh.LiftedHeston.from_rough(ROUGH, 4).simulate(1.0, 4, 10, scheme="milstein")
