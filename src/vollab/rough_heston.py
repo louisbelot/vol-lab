@@ -329,15 +329,15 @@ def kernel_fit(
     return np.exp(z[:n]), np.exp(z[n:])
 
 
+PERM = ((0, 1, 2), (1, 2, 0), (2, 0, 1))
+
+
 def three_point_law(x: np.ndarray, z: float) -> tuple[np.ndarray, np.ndarray]:
     A = (6 + np.sqrt(3)) / 4
     r = np.sqrt((3 * x + A * A * z) * z)
     d = np.stack([A * z - r, np.full_like(x, (A - 0.75) * z), A * z + r])
     p = np.stack([(x * z + d[j] * d[k]) / ((d[i] - d[j]) * (d[i] - d[k])) for i, j, k in PERM])
     return x + d, p
-
-
-PERM = ((0, 1, 2), (1, 2, 0), (2, 0, 1))
 
 
 def three_point(x: np.ndarray, z: float, u: np.ndarray) -> np.ndarray:
