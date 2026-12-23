@@ -86,12 +86,11 @@ ThreePoint three_point(double x, double z) noexcept {
     const double A = (6.0 + std::sqrt(3.0)) / 4.0;
     const double r = std::sqrt((3.0 * x + A * A * z) * z);
     const double lo = r - 0.75 * z, hi = r + 0.75 * z;
-    const std::array<double, 3> d{A * z - r, (A - 0.75) * z, A * z + r};
-    const double g = 1.0 / (2.0 * r * lo * hi);
+    const double mid = (A - 0.75) * z, top = A * z + r;
     const double xz = x * z;
-    return {{x + d[0], x + d[1], x + d[2]},
-            {(xz + d[1] * d[2]) * hi * g, -(xz + d[0] * d[2]) * 2.0 * r * g,
-             (xz + d[0] * d[1]) * lo * g}};
+    return {{x * ((A - 3.0) * z + r) / top, x + mid, x + top},
+            {(xz + mid * top) / (2.0 * r * lo), 2.0 * xz / (lo * hi),
+             xz * ((2.25 - 2.0 * A) * z + r) / (2.0 * r * hi * top)}};
 }
 
 void lifted_weak(const LiftedHeston& m, double T, int n_steps, int every, std::uint64_t seed,

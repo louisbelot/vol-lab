@@ -65,9 +65,13 @@ TEST(ThreePoint, MatchesBesqMomentsToFourth) {
 }
 
 TEST(ThreePoint, AbsorbsAtZero) {
-    const vl::ThreePoint t = vl::three_point(0.0, 0.5);
-    EXPECT_EQ(t.draw(0.3), 0.0);
-    EXPECT_EQ(t.draw(0.999), 0.0);
+    for (int i = 1; i <= 2000; ++i) {
+        const vl::ThreePoint t = vl::three_point(0.0, i * 0.00037);
+        EXPECT_EQ(t.y[0], 0.0);
+        EXPECT_EQ(t.p[1], 0.0);
+        EXPECT_EQ(t.p[2], 0.0);
+        EXPECT_EQ(t.draw(0.999), 0.0);
+    }
 }
 
 TEST(LiftedWeak, HestonLimitKeepsMeanAndPositivity) {

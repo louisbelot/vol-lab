@@ -433,6 +433,14 @@ def test_three_point_draws_follow_the_law():
     assert freq == pytest.approx(p[:, 0], abs=4 * np.sqrt(0.25 / len(x)))
 
 
+def test_three_point_never_goes_negative():
+    x = np.concatenate([[0.0], np.geomspace(1e-14, 5, 40)])
+    for z in np.linspace(3.7e-4, 0.7, 400):
+        y, p = rh.three_point_law(x, z)
+        assert y.min() >= 0.0 and p.min() >= 0.0
+        assert y[0, 0] == p[1, 0] == p[2, 0] == 0.0
+
+
 def test_three_point_absorbs_at_zero():
     assert np.all(rh.three_point(np.zeros(5), 0.3, np.linspace(0.05, 0.95, 5)) == 0.0)
 
