@@ -3630,3 +3630,8 @@ and finding out where the C++ per-step time goes, with a profile instead of gues
 The README had grown to 5,173 lines, so it is now a front page and the write-ups moved,
 unchanged, to 22 pages in `docs/` with an index. Figures moved to `docs/img/` and the
 examples write there.
+
+Ubuntu's GCC found a rounding bug in the three-point law behind the weak scheme. At
+x = 0 its lowest node was A z - sqrt(A^2 z^2), which came out below zero for 52 of 400
+step sizes, and that node is a variance. The nodes and weights are now written as
+products of non-negative terms, in C++ and numpy, within 2e-15 of a 50-digit reference.
