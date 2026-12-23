@@ -1,5 +1,7 @@
 # vol-lab
 
+[![tests](https://github.com/louisbelot/vol-lab/actions/workflows/tests.yml/badge.svg)](https://github.com/louisbelot/vol-lab/actions/workflows/tests.yml)
+
 Options pricing and volatility research in Python with a C++20 core. It starts at
 Black-Scholes and goes through to rough volatility and joint SPX/VIX models. The
 models are fitted to real SPY, SPX and VIX quotes, and every pricer is checked
