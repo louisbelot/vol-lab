@@ -8,7 +8,7 @@ from vollab import chains, rates, sabr, surface, svi
 
 BLUE, ORANGE, GREEN, INK = "#2a78d6", "#eb6834", "#3a9a5b", "#52514e"
 BAND, GRID = "#d9d8d3", "#e3e2de"
-docs = Path(__file__).resolve().parent.parent / "docs"
+docs = Path(__file__).resolve().parent.parent / "docs" / "img"
 
 chain = chains.fetch_cboe("SPY")
 curve = rates.bill_curve(chain.time.date())
@@ -103,4 +103,4 @@ fig.suptitle(
 )
 fig.tight_layout()
 fig.savefig(docs / "spy_sabr_terms.png")
-print("wrote docs/spy_sabr.png and docs/spy_sabr_terms.png")
+print("wrote docs/img/spy_sabr.png and docs/img/spy_sabr_terms.png")

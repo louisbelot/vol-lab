@@ -92,7 +92,7 @@ for name in ("straddle 7d", "straddle 30d"):
     )
 
 BLUE, ORANGE, PURPLE, GRID, INK = "#2a78d6", "#eb6834", "#7d5ba6", "#e3e2de", "#52514e"
-docs = Path(__file__).resolve().parent.parent / "docs"
+docs = Path(__file__).resolve().parent.parent / "docs" / "img"
 when = np.array([e.time for e in events]).astype("datetime64[m]").astype("O")
 spot = np.array([e.spot for e in events])
 entries = [w for w, e in zip(when, events, strict=True) if e.chain is not None][:-1]

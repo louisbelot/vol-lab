@@ -8,7 +8,7 @@ from scipy.special import ndtr, ndtri
 from vollab import calib, chains, essvi, heston, rates, surface, svi
 
 BLUE, ORANGE, BAND, GRID, INK = "#2a78d6", "#eb6834", "#d9d8d3", "#e3e2de", "#52514e"
-docs = Path(__file__).resolve().parent.parent / "docs"
+docs = Path(__file__).resolve().parent.parent / "docs" / "img"
 DELTA = (0.05, 0.95)
 
 chain = chains.fetch_cboe("SPY")
@@ -85,4 +85,4 @@ fig.suptitle(
 )
 fig.tight_layout()
 fig.savefig(docs / "spy_heston.png")
-print("wrote docs/spy_heston.png")
+print("wrote docs/img/spy_heston.png")

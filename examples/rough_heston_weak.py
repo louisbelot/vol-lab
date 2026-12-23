@@ -7,7 +7,7 @@ import numpy as np
 from vollab import iv
 from vollab import rough_heston as rh
 
-docs = Path(__file__).resolve().parent.parent / "docs"
+docs = Path(__file__).resolve().parent.parent / "docs" / "img"
 INK, GRID = "#52514e", "#e3e2de"
 BLUE, ORANGE, GREEN = "#2a78d6", "#eb6834", "#1f9e6e"
 

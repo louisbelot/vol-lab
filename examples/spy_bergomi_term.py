@@ -11,7 +11,7 @@ from vollab import rbergomi as rb
 
 INK, GRID = "#52514e", "#e3e2de"
 COLORS = {"rough": "#eb6834", "one-factor": "#2a78d6", "two-factor": "#2f9e6e"}
-docs = Path(__file__).resolve().parent.parent / "docs"
+docs = Path(__file__).resolve().parent.parent / "docs" / "img"
 MC = dict(n_steps=256, n_paths=40_000, seed=0)
 PRICE = dict(n_steps=256, n_paths=200_000, seed=1)
 
@@ -119,4 +119,4 @@ fig.suptitle(
 )
 fig.tight_layout()
 fig.savefig(docs / "spy_bergomi_term.png")
-print("wrote docs/spy_bergomi_term.png")
+print("wrote docs/img/spy_bergomi_term.png")

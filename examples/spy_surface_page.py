@@ -7,7 +7,7 @@ import numpy as np
 from vollab import backtest, chains, essvi, rates, slices, surface, svi, viewer
 
 warnings.filterwarnings("ignore", category=RuntimeWarning)
-docs = Path(__file__).resolve().parent.parent / "docs"
+docs = Path(__file__).resolve().parent.parent / "docs" / "img"
 
 snaps = [chains.load_snapshot(p) for p in chains.snapshots("SPY")]
 sessions = backtest.last_per_session(backtest.quote_events(snaps, root="SPY"))

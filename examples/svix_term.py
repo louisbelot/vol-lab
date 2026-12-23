@@ -10,7 +10,7 @@ from vollab.chains import NEW_YORK
 
 BLUE, ORANGE, GREEN, PURPLE = "#2a78d6", "#eb6834", "#3a9a5b", "#7d5ba6"
 GRID, INK, GREY = "#e3e2de", "#52514e", "#a8a7a2"
-docs = Path(__file__).resolve().parent.parent / "docs"
+docs = Path(__file__).resolve().parent.parent / "docs" / "img"
 A = 252.0
 INDICES = {"VIX9D": 9, "VIX": 30, "VIX3M": 93, "VIX6M": 184, "VIX1Y": 365}
 

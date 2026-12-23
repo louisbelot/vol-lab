@@ -23,7 +23,7 @@ BLUE, ORANGE, GREEN, RED, GRID, INK = (
     "#e3e2de",
     "#52514e",
 )
-docs = Path(__file__).resolve().parent.parent / "docs"
+docs = Path(__file__).resolve().parent.parent / "docs" / "img"
 
 
 def ex_instant(day: np.datetime64) -> np.datetime64:
@@ -180,4 +180,4 @@ fig.suptitle(
 )
 fig.tight_layout()
 fig.savefig(docs / "dividends.png")
-print("wrote docs/dividends.png")
+print("wrote docs/img/dividends.png")

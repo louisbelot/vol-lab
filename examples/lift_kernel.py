@@ -7,7 +7,7 @@ from matplotlib.ticker import FixedLocator, FormatStrFormatter, NullLocator
 from vollab import calib
 from vollab import rough_heston as rh
 
-docs = Path(__file__).resolve().parent.parent / "docs"
+docs = Path(__file__).resolve().parent.parent / "docs" / "img"
 INK, GRID = "#52514e", "#e3e2de"
 COLORS = ["#2a78d6", "#eb6834", "#2f9e6e"]
 rough = rh.RoughHeston(0.02, 0.3, 0.02, 0.3, -0.7, 0.1)
@@ -122,4 +122,4 @@ for ax in axes:
         ax.spines[side].set_visible(False)
 fig.tight_layout()
 fig.savefig(docs / "lift_kernel.png")
-print("wrote docs/lift_kernel.png")
+print("wrote docs/img/lift_kernel.png")

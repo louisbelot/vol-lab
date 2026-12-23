@@ -7,7 +7,7 @@ from vollab import chains, rates, rnd, surface, svi
 
 BLUE, ORANGE, GREY = "#2a78d6", "#eb6834", "#8a8984"
 BAND, GRID, INK = "#d9d8d3", "#e3e2de", "#52514e"
-docs = Path(__file__).resolve().parent.parent / "docs"
+docs = Path(__file__).resolve().parent.parent / "docs" / "img"
 CUT = 8.0
 
 chain = chains.fetch_cboe("SPY", max_age=np.inf)
@@ -95,4 +95,4 @@ fig.suptitle(
 )
 fig.tight_layout()
 fig.savefig(docs / "spy_density.png")
-print("wrote docs/spy_density.png")
+print("wrote docs/img/spy_density.png")

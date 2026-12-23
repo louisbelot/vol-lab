@@ -10,7 +10,7 @@ from vollab.sabr import SABR
 
 BLUE, ORANGE, GREEN, INK = "#2a78d6", "#eb6834", "#3a9a5b", "#52514e"
 GRID = "#e3e2de"
-docs = Path(__file__).resolve().parent.parent / "docs"
+docs = Path(__file__).resolve().parent.parent / "docs" / "img"
 
 
 def simulate(p, f, T, n_paths=200_000, n_steps=2000, seed=1):
@@ -97,4 +97,4 @@ fig.suptitle(
 )
 fig.tight_layout()
 fig.savefig(docs / "sabr_arbfree.png")
-print("wrote docs/sabr_arbfree.png")
+print("wrote docs/img/sabr_arbfree.png")

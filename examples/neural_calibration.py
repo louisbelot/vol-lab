@@ -11,7 +11,7 @@ from vollab import rbergomi as rb
 from vollab.rbergomi import RoughBergomi
 
 root = Path(__file__).resolve().parent.parent
-docs, data = root / "docs", root / "data"
+docs, data = root / "docs" / "img", root / "data"
 BLUE, ORANGE, GREEN, INK = "#2a78d6", "#eb6834", "#2f9e6e", "#52514e"
 NAMES = ("xi", "eta", "rho", "H")
 

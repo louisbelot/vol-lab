@@ -11,7 +11,7 @@ from vollab.chains import NEW_YORK
 BLUE, ORANGE, GREEN, GREY = "#2a78d6", "#eb6834", "#2e9e6a", "#8a8984"
 BAND, GRID, INK = "#d9d8d3", "#e3e2de", "#52514e"
 QUOTE_URL = "https://cdn-api.cboe.com/api/global/delayed_quotes/quotes/_{}.json"
-docs = Path(__file__).resolve().parent.parent / "docs"
+docs = Path(__file__).resolve().parent.parent / "docs" / "img"
 
 published = {n: json.loads(chains.http_get(QUOTE_URL.format(n)))["data"] for n in vix.INDICES}
 close = datetime.fromisoformat(published["VIX"]["last_trade_time"]).replace(

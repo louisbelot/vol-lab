@@ -27,7 +27,7 @@ BLUE, ORANGE, GREEN, RED, GRID, INK = (
     "#52514e",
 )
 COLORS = ["#2a78d6", "#eb6834", "#3a9a5b", "#c0392b", "#8e5bb5", "#b0892b", "#2fa3a3", "#777777"]
-docs = Path(__file__).resolve().parent.parent / "docs"
+docs = Path(__file__).resolve().parent.parent / "docs" / "img"
 
 
 def snapshot(pattern):
@@ -270,4 +270,4 @@ for ax in axes.ravel():
         ax.spines[side].set_visible(False)
 fig.tight_layout()
 fig.savefig(docs / "carry.png")
-print("wrote docs/carry.png")
+print("wrote docs/img/carry.png")

@@ -8,7 +8,7 @@ from vollab import alo, american, bs
 
 BLUE, ORANGE, GREY, GRID, INK = "#2a78d6", "#eb6834", "#8a8984", "#e3e2de", "#52514e"
 SHADES = ["#9ec5f0", "#5f9fe3", "#2a78d6", "#174f94"]
-docs = Path(__file__).resolve().parent.parent / "docs"
+docs = Path(__file__).resolve().parent.parent / "docs" / "img"
 
 rng = np.random.default_rng(7)
 n_opt = 400
@@ -127,4 +127,4 @@ for ax in axes:
         ax.spines[side].set_visible(False)
 fig.tight_layout()
 fig.savefig(docs / "american_alo.png")
-print("wrote docs/american_alo.png")
+print("wrote docs/img/american_alo.png")

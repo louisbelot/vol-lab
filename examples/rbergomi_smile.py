@@ -57,4 +57,4 @@ ax.grid(alpha=0.3)
 
 fig.suptitle(r"rough Bergomi, $\xi = 0.235^2$, $\eta = 1.9$, $H = 0.07$, $\rho = -0.9$")
 fig.tight_layout()
-fig.savefig(Path(__file__).parents[1] / "docs" / "rbergomi.png", dpi=150)
+fig.savefig(Path(__file__).parents[1] / "docs" / "img" / "rbergomi.png", dpi=150)

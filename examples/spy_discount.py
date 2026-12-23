@@ -14,7 +14,7 @@ from vollab.rates import bill_curve
 TURN = (date(2026, 12, 23), date(2026, 12, 31))
 BACKEND = "cpp" if core.available() else "numpy"
 BLUE, ORANGE, GREEN, GRID, INK = "#2a78d6", "#eb6834", "#3a9a5b", "#e3e2de", "#52514e"
-docs = Path(__file__).resolve().parent.parent / "docs"
+docs = Path(__file__).resolve().parent.parent / "docs" / "img"
 
 
 def snapshot(pattern):

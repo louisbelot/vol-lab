@@ -18,7 +18,7 @@ BLUE, ORANGE, PURPLE, GREEN, GRID, INK = (
     "#e3e2de",
     "#52514e",
 )
-docs = Path(__file__).resolve().parent.parent / "docs"
+docs = Path(__file__).resolve().parent.parent / "docs" / "img"
 
 DELTA = (0.1, 0.9)
 X0 = [0.02, 1.0, 0.04, 0.6, -0.7]

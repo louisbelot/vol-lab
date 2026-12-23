@@ -22,7 +22,7 @@ LV, BS, WYS, MKT, FIT, TIED, GRID, INK = (
     "#e3e2de",
     "#52514e",
 )
-docs = Path(__file__).resolve().parent.parent / "docs"
+docs = Path(__file__).resolve().parent.parent / "docs" / "img"
 XS = (0.02, 0.03, 0.04, 0.05, 0.06, 0.08, 0.10)
 WIDTHS = (0.03, 0.04, 0.05, 0.06, 0.08, 0.10)
 UPS = (0.03, 0.05, 0.08, 0.10)
@@ -293,4 +293,4 @@ fig.suptitle(
 )
 fig.tight_layout()
 fig.savefig(docs / "spy_vv_weights.png")
-print("wrote docs/spy_vv_weights.png")
+print("wrote docs/img/spy_vv_weights.png")

@@ -11,7 +11,7 @@ from vollab import rbergomi as rb
 from vollab import rough_heston as rh
 
 warnings.simplefilter("ignore", RuntimeWarning)
-docs = Path(__file__).resolve().parent.parent / "docs"
+docs = Path(__file__).resolve().parent.parent / "docs" / "img"
 INK, GRID = "#52514e", "#e3e2de"
 COLORS = {"l1": "#2a78d6", "l2": "#eb6834"}
 NS = list(range(1, 11))
@@ -144,4 +144,4 @@ for ax in axes:
         ax.spines[side].set_visible(False)
 fig.tight_layout()
 fig.savefig(docs / "lift_norms.png")
-print("wrote docs/lift_norms.png")
+print("wrote docs/img/lift_norms.png")

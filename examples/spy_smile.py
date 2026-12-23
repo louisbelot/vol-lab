@@ -35,7 +35,7 @@ for side in ("top", "right"):
 ax.legend(frameon=False, title="expiry", alignment="left")
 fig.tight_layout()
 
-out = Path(__file__).resolve().parent.parent / "docs" / "spy_smile.png"
+out = Path(__file__).resolve().parent.parent / "docs" / "img" / "spy_smile.png"
 fig.savefig(out)
 print(f"wrote {out}")
 print(f"spot {chain.spot}, {len(chain)} quotes, {len(smiles)} expiries over 7 days")

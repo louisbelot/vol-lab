@@ -19,7 +19,7 @@ BLUE, ORANGE, PURPLE, GREEN, RED, GRID, INK = (
     "#e3e2de",
     "#52514e",
 )
-docs = Path(__file__).resolve().parent.parent / "docs"
+docs = Path(__file__).resolve().parent.parent / "docs" / "img"
 
 HES = Heston(0.04, 1.5, 0.04, 0.8, -0.7)
 T, N_FIX, SUB = 1.0, 252, 4
@@ -203,4 +203,4 @@ fig.suptitle(
 )
 fig.tight_layout()
 fig.savefig(docs / "lsv_mixing.png")
-print("wrote docs/lsv_mixing.png")
+print("wrote docs/img/lsv_mixing.png")

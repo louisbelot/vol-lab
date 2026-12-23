@@ -10,7 +10,7 @@ from vollab.hhw import HHW, HullWhite
 from vollab.iv import implied_vol
 
 BLUE, ORANGE, GRID, INK, SHADE = "#2a78d6", "#eb6834", "#e3e2de", "#52514e", "#d9d7d2"
-docs = Path(__file__).resolve().parent.parent / "docs"
+docs = Path(__file__).resolve().parent.parent / "docs" / "img"
 
 GO = Heston(v0=0.05, kappa=0.3, theta=0.05, xi=0.6, rho=-0.3)
 HW = HullWhite(lam=0.01, eta=0.01)

@@ -9,7 +9,7 @@ from vollab.heston import Heston
 from vollab.mc import estimate
 
 BLUE, ORANGE, GREY, GRID, INK = "#2a78d6", "#eb6834", "#8a8984", "#e3e2de", "#52514e"
-docs = Path(__file__).resolve().parent.parent / "docs"
+docs = Path(__file__).resolve().parent.parent / "docs" / "img"
 
 h, T, K = Heston(v0=0.04, kappa=0.5, theta=0.04, xi=1.0, rho=-0.9), 10.0, 100.0
 exact = h.price(100.0, K, T, N=4096)[0]
@@ -65,4 +65,4 @@ fig.suptitle(
 )
 fig.tight_layout()
 fig.savefig(docs / "heston_qe.png")
-print("wrote docs/heston_qe.png")
+print("wrote docs/img/heston_qe.png")

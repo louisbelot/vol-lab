@@ -7,7 +7,7 @@ from matplotlib.ticker import FormatStrFormatter, NullFormatter
 from vollab import chains, essvi, rates, ssvi, surface, svi
 
 BLUE, ORANGE, BAND, GRID, INK = "#2a78d6", "#eb6834", "#d9d8d3", "#e3e2de", "#52514e"
-docs = Path(__file__).resolve().parent.parent / "docs"
+docs = Path(__file__).resolve().parent.parent / "docs" / "img"
 
 chain = chains.fetch_cboe("SPY")
 curve = rates.bill_curve(chain.time.date())
@@ -101,4 +101,4 @@ for ax in top + bottom:
 fig.suptitle(f"SPY: SSVI against eSSVI ({stamp})", x=0.01, ha="left", fontsize=11, color=INK)
 fig.tight_layout()
 fig.savefig(docs / "spy_essvi.png")
-print("wrote docs/spy_essvi.png")
+print("wrote docs/img/spy_essvi.png")

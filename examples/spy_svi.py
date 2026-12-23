@@ -6,7 +6,7 @@ import numpy as np
 from vollab import american, chains, iv, rates, ssvi, surface, svi
 
 BLUE, ORANGE, BAND, GRID, INK = "#2a78d6", "#eb6834", "#d9d8d3", "#e3e2de", "#52514e"
-docs = Path(__file__).resolve().parent.parent / "docs"
+docs = Path(__file__).resolve().parent.parent / "docs" / "img"
 
 chain = chains.fetch_cboe("SPY")
 curve = rates.bill_curve(chain.time.date())
@@ -115,4 +115,4 @@ fig.suptitle(
 )
 fig.tight_layout()
 fig.savefig(docs / "spy_svi.png")
-print("wrote docs/deamerican.png and docs/spy_svi.png")
+print("wrote docs/img/deamerican.png and docs/img/spy_svi.png")

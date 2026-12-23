@@ -10,7 +10,7 @@ from vollab import core
 from vollab import heston_mc as hm
 from vollab.heston import Heston, HestonTerm
 
-docs = Path(__file__).resolve().parent.parent / "docs"
+docs = Path(__file__).resolve().parent.parent / "docs" / "img"
 INK, GRID = "#52514e", "#e3e2de"
 COLORS = {"aad": "#2a78d6", "preacc": "#7d4fc4", "forward": "#2f9e6e", "bump": "#eb6834"}
 F, T, STEPS = 100.0, 1.0, 64
@@ -151,4 +151,4 @@ for ax in axes:
         ax.spines[side].set_visible(False)
 fig.tight_layout()
 fig.savefig(docs / "aad_greeks.png")
-print("wrote docs/aad_greeks.png")
+print("wrote docs/img/aad_greeks.png")

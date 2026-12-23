@@ -16,7 +16,7 @@ BLUE, ORANGE, GREEN, BAND, GRID, INK = (
     "#e3e2de",
     "#52514e",
 )
-docs = Path(__file__).resolve().parent.parent / "docs"
+docs = Path(__file__).resolve().parent.parent / "docs" / "img"
 DELTA = (0.05, 0.95)
 MC = dict(n_steps=128, n_paths=40_000, seed=0, backend="cpp")
 
@@ -149,4 +149,4 @@ fig.suptitle(
 )
 fig.tight_layout()
 fig.savefig(docs / "spy_rbergomi.png")
-print("wrote docs/spy_rbergomi.png")
+print("wrote docs/img/spy_rbergomi.png")

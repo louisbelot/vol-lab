@@ -10,7 +10,7 @@ from vollab import rbergomi as rb
 from vollab.iv import implied_vol
 
 BLUE, ORANGE, GRID, INK = "#2a78d6", "#eb6834", "#e3e2de", "#52514e"
-docs = Path(__file__).resolve().parent.parent / "docs"
+docs = Path(__file__).resolve().parent.parent / "docs" / "img"
 
 chain = chains.load_snapshot(next(p for p in chains.snapshots("SPY") if "20261107" in p.name))
 curve = rates.bill_curve(chain.time.date())

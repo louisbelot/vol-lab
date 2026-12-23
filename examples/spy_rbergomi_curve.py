@@ -8,7 +8,7 @@ from vollab import backtest, chains, essvi, rates, surface, svi, varswap
 from vollab import rbergomi as rb
 
 BLUE, ORANGE, GRID, INK = "#2a78d6", "#eb6834", "#e3e2de", "#52514e"
-docs = Path(__file__).resolve().parent.parent / "docs"
+docs = Path(__file__).resolve().parent.parent / "docs" / "img"
 DELTA = (0.05, 0.95)
 MC = dict(n_steps=128, n_paths=40_000, seed=0)
 
@@ -129,4 +129,4 @@ fig.suptitle(
 )
 fig.tight_layout()
 fig.savefig(docs / "spy_rbergomi_curve.png")
-print("wrote docs/spy_rbergomi_curve.png")
+print("wrote docs/img/spy_rbergomi_curve.png")

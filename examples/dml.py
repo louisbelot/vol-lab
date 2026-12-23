@@ -5,7 +5,7 @@ import numpy as np
 
 from vollab import bs, dml, dmldata
 
-docs = Path(__file__).resolve().parent.parent / "docs"
+docs = Path(__file__).resolve().parent.parent / "docs" / "img"
 K, sigma = 1.1, 0.2
 grid = np.linspace(0.5, 1.6, 100)
 true_p = bs.price(grid, K, 1.0, 0.0, sigma)

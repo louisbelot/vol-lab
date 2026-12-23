@@ -101,4 +101,4 @@ ax.set_xlabel("efficiency gain over plain Monte Carlo (variance x time, same pat
 handles = [plt.Rectangle((0, 0), 1, 1, color=colors[c]) for c in CASES]
 ax.legend(handles, list(CASES), fontsize=8, loc="lower right")
 fig.tight_layout()
-fig.savefig("docs/variance_reduction.png", dpi=130)
+fig.savefig("docs/img/variance_reduction.png", dpi=130)

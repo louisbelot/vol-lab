@@ -16,7 +16,7 @@ COLORS = {
     "two-factor, own H2": "#1f9e6e",
 }
 STYLE = {"two-factor, own H2": (0, (4, 2))}
-docs = Path(__file__).resolve().parent.parent / "docs"
+docs = Path(__file__).resolve().parent.parent / "docs" / "img"
 DELTA = (0.05, 0.95)
 BAND_VIX = (0.8, 2.5)
 MC = dict(n_steps=96, n_paths=20_000, seed=0)

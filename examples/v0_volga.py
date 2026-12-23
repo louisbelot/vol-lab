@@ -9,7 +9,7 @@ from matplotlib.ticker import NullLocator
 from vollab import heston_mc as hm
 from vollab.heston import Heston
 
-docs = Path(__file__).resolve().parent.parent / "docs"
+docs = Path(__file__).resolve().parent.parent / "docs" / "img"
 INK, GRID = "#52514e", "#e3e2de"
 PATHWISE, KINK, LR = "#eb6834", "#2a78d6", "#2f9e6e"
 F, T, STEPS = 100.0, 1.0, 64
@@ -92,4 +92,4 @@ for side in ("top", "right"):
     ax.spines[side].set_visible(False)
 fig.tight_layout()
 fig.savefig(docs / "v0_volga.png")
-print("wrote docs/v0_volga.png")
+print("wrote docs/img/v0_volga.png")

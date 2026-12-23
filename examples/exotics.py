@@ -7,7 +7,7 @@ import numpy as np
 from vollab import asian, barrier, core
 
 BLUE, ORANGE, GREY, GRID, INK = "#2a78d6", "#eb6834", "#8a8984", "#e3e2de", "#52514e"
-docs = Path(__file__).resolve().parent.parent / "docs"
+docs = Path(__file__).resolve().parent.parent / "docs" / "img"
 backend = "cpp" if core.available() else "numpy"
 
 kw = dict(S=100.0, K=100.0, H=95.0, T=0.5, r=0.05, sigma=0.3, q=0.02, kind="call")
@@ -107,4 +107,4 @@ fig.suptitle(
 )
 fig.tight_layout()
 fig.savefig(docs / "barrier.png")
-print("wrote docs/barrier.png")
+print("wrote docs/img/barrier.png")

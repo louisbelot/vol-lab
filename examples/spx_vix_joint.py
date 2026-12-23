@@ -20,7 +20,7 @@ COLORS = {
     "two-factor Bergomi": "#2a78d6",
     "quintic OU, joint": "#2f9e6e",
 }
-docs = Path(__file__).resolve().parent.parent / "docs"
+docs = Path(__file__).resolve().parent.parent / "docs" / "img"
 DELTA = (0.05, 0.95)
 BAND_VIX = (0.8, 2.5)
 MC = dict(n_steps=128, n_paths=40_000, seed=0)

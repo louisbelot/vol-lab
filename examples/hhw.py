@@ -16,7 +16,7 @@ BLUE, ORANGE, PURPLE, GREEN, GRID, INK = (
     "#e3e2de",
     "#52514e",
 )
-docs = Path(__file__).resolve().parent.parent / "docs"
+docs = Path(__file__).resolve().parent.parent / "docs" / "img"
 
 GO = Heston(v0=0.05, kappa=0.3, theta=0.05, xi=0.6, rho=-0.3)
 GO_RATES = HullWhite(lam=0.01, eta=0.01)

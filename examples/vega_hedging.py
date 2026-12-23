@@ -10,7 +10,7 @@ from vollab.heston import Heston
 
 BLUE, ORANGE, GREEN, RED, PURPLE = "#2a78d6", "#eb6834", "#3a9a5b", "#c8463d", "#7d5ba6"
 GREY, GRID, INK = "#8a8984", "#e3e2de", "#52514e"
-docs = Path(__file__).resolve().parent.parent / "docs"
+docs = Path(__file__).resolve().parent.parent / "docs" / "img"
 
 h = Heston(v0=0.0276, kappa=3.55, theta=0.0505, xi=1.48, rho=-0.67)
 S0, T, n_fine, n_paths = 100.0, 0.25, 252, 2000
@@ -96,4 +96,4 @@ for a in axes:
         a.spines[side].set_visible(False)
 fig.tight_layout()
 fig.savefig(docs / "vega_hedging.png")
-print("wrote docs/vega_hedging.png")
+print("wrote docs/img/vega_hedging.png")

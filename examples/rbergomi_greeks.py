@@ -7,7 +7,7 @@ import numpy as np
 
 from vollab import rbergomi as rb
 
-docs = Path(__file__).resolve().parent.parent / "docs"
+docs = Path(__file__).resolve().parent.parent / "docs" / "img"
 INK, GRID = "#52514e", "#e3e2de"
 COLORS = ("#2a78d6", "#2f9e6e", "#eb6834", "#8c4fb8")
 m = rb.RoughBergomi(0.235**2, eta=1.9, H=0.07, rho=-0.9)
@@ -77,4 +77,4 @@ for side in ("top", "right"):
     ax.spines[side].set_visible(False)
 fig.tight_layout()
 fig.savefig(docs / "rbergomi_xi_profile.png")
-print("wrote docs/rbergomi_xi_profile.png")
+print("wrote docs/img/rbergomi_xi_profile.png")

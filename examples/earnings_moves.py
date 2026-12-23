@@ -10,7 +10,7 @@ from vollab import chains, correlation, earnings, rates, realized, vix
 from vollab.chains import NEW_YORK
 
 BLUE, ORANGE, GREY, INK, GRID = "#2a78d6", "#eb6834", "#a8a7a2", "#52514e", "#e3e2de"
-docs = Path(__file__).resolve().parent.parent / "docs"
+docs = Path(__file__).resolve().parent.parent / "docs" / "img"
 R2_MIN = 0.8
 
 holdings = correlation.fetch_holdings().top(50)

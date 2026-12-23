@@ -12,7 +12,7 @@ from vollab.chains import NEW_YORK
 
 INK, BAND, GRID = "#52514e", "#d9d8d3", "#e3e2de"
 P_COLOR, Q_COLOR, T_COLOR = "#2a78d6", "#eb6834", "#2f9e6e"
-docs = Path(__file__).resolve().parent.parent / "docs"
+docs = Path(__file__).resolve().parent.parent / "docs" / "img"
 DELTA = (0.05, 0.95)
 BAND_VIX = (0.8, 2.5)
 TRAIN = ("2000-01-01", "2018-12-31")

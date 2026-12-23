@@ -18,7 +18,7 @@ COLORS = {
     "rough xi + jumps": "#2f9e6e",
 }
 BAND, GRID, INK = "#c9c8c2", "#e3e2de", "#52514e"
-docs = Path(__file__).resolve().parent.parent / "docs"
+docs = Path(__file__).resolve().parent.parent / "docs" / "img"
 DELTA = (0.05, 0.95)
 
 chain = chains.load_snapshot(chains.snapshots("SPY")[-1])
@@ -215,4 +215,4 @@ fig.suptitle(
 )
 fig.tight_layout()
 fig.savefig(docs / "spy_rough_xi.png")
-print("wrote docs/spy_rough_xi.png")
+print("wrote docs/img/spy_rough_xi.png")

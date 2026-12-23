@@ -17,7 +17,7 @@ ESSVI, SLICES, BS, INK, GRID, BAND = (
     "#e3e2de",
     "#c9c8c2",
 )
-docs = Path(__file__).resolve().parent.parent / "docs"
+docs = Path(__file__).resolve().parent.parent / "docs" / "img"
 
 chain = chains.load_snapshot(chains.snapshots("SPY")[-1])
 curve = rates.bill_curve(chain.time.date(), max_age=np.inf)
@@ -194,4 +194,4 @@ fig.suptitle(
 )
 fig.tight_layout()
 fig.savefig(docs / "spy_slice_barriers.png")
-print("wrote docs/spy_slice_barriers.png")
+print("wrote docs/img/spy_slice_barriers.png")

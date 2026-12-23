@@ -16,7 +16,7 @@ COLORS = {
     "OU mixture, rates 8 and 0.35": "#1f9e6e",
     "OU mixture + fast factor (k0 = 50)": "#2a78d6",
 }
-docs = Path(__file__).resolve().parent.parent / "docs"
+docs = Path(__file__).resolve().parent.parent / "docs" / "img"
 DELTA = (0.05, 0.95)
 BAND_VIX = (0.8, 2.5)
 MC = dict(n_steps=96, n_paths=20_000, seed=0)

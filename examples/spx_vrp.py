@@ -10,7 +10,7 @@ from vollab.heston import Heston
 
 BLUE, ORANGE, GREEN = "#2a78d6", "#eb6834", "#3a9a5b"
 GRID, INK, GREY = "#e3e2de", "#52514e", "#a8a7a2"
-docs = Path(__file__).resolve().parent.parent / "docs"
+docs = Path(__file__).resolve().parent.parent / "docs" / "img"
 H, A = 21, 252.0
 F, T = 100.0, 30 / 365
 

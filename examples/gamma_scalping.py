@@ -9,7 +9,7 @@ from vollab.chains import NEW_YORK
 
 BLUE, ORANGE, GREEN = "#2a78d6", "#eb6834", "#3a9a5b"
 BAND, GRID, INK = "#d9d8d3", "#e3e2de", "#52514e"
-docs = Path(__file__).resolve().parent.parent / "docs"
+docs = Path(__file__).resolve().parent.parent / "docs" / "img"
 N, COST = 21, 0.0002
 
 dates, spx, vix = history.align(history.fetch_history("SPX"), history.fetch_history("VIX"))

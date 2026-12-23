@@ -7,7 +7,7 @@ from vollab import bs, hedging
 
 BLUE, ORANGE, GREEN, INK = "#2a78d6", "#eb6834", "#3a9a5b", "#52514e"
 GRID = "#e3e2de"
-docs = Path(__file__).resolve().parent.parent / "docs"
+docs = Path(__file__).resolve().parent.parent / "docs" / "img"
 
 S0, K, T, sigma = 100.0, 100.0, 1.0, 0.2
 vega = float(bs.greeks(S0, K, T, 0.0, sigma).vega)
@@ -95,4 +95,4 @@ fig.suptitle(
 )
 fig.tight_layout()
 fig.savefig(docs / "delta_hedging.png")
-print("wrote docs/delta_hedging.png")
+print("wrote docs/img/delta_hedging.png")

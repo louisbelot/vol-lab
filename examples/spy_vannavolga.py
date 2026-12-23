@@ -15,7 +15,7 @@ BLUE, ORANGE, PURPLE, BAND, GRID, INK = (
     "#e3e2de",
     "#52514e",
 )
-docs = Path(__file__).resolve().parent.parent / "docs"
+docs = Path(__file__).resolve().parent.parent / "docs" / "img"
 
 chain = chains.fetch_cboe("SPY")
 curve = rates.bill_curve(chain.time.date())
@@ -93,4 +93,4 @@ fig.suptitle(
 )
 fig.tight_layout()
 fig.savefig(docs / "spy_vannavolga.png")
-print("wrote docs/spy_vannavolga.png")
+print("wrote docs/img/spy_vannavolga.png")

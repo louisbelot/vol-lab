@@ -13,7 +13,7 @@ from vollab.varswap import ForwardVariance
 
 INK, BAND, GRID = "#52514e", "#d9d8d3", "#e3e2de"
 BLUE, GREEN, ORANGE = "#2a78d6", "#1f9e6e", "#eb6834"
-docs = Path(__file__).resolve().parent.parent / "docs"
+docs = Path(__file__).resolve().parent.parent / "docs" / "img"
 INDICES = {"VIX9D": 9, "VIX": 30, "VIX3M": 93, "VIX6M": 184, "VIX1Y": 365}
 PICK = (9, 16, 30, 45, 63, 93, 128, 184, 270, 365)
 DAYS = np.array([2, 5, 9, 14, 21, 30, 45, 60, 93, 135, 184, 270, 365])

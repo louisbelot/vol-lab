@@ -16,7 +16,7 @@ COLORS = {
     "two-factor": "#2f9e6e",
     "path-dependent": "#8a5cc2",
 }
-docs = Path(__file__).resolve().parent.parent / "docs"
+docs = Path(__file__).resolve().parent.parent / "docs" / "img"
 DELTA = (0.05, 0.95)
 MC = dict(n_steps=128, n_paths=40_000, seed=0)
 PRICE = dict(n_steps=128, n_paths=200_000, seed=1)
@@ -150,4 +150,4 @@ fig.suptitle(
 )
 fig.tight_layout()
 fig.savefig(docs / "spy_bergomi.png")
-print("wrote docs/spy_bergomi.png")
+print("wrote docs/img/spy_bergomi.png")

@@ -8,7 +8,7 @@ from vollab import vegahedge as vh
 
 BLUE, ORANGE, GREEN, RED, PURPLE = "#2a78d6", "#eb6834", "#3a9a5b", "#c8463d", "#7d5ba6"
 GREY, GRID, INK = "#8a8984", "#e3e2de", "#52514e"
-docs = Path(__file__).resolve().parent.parent / "docs"
+docs = Path(__file__).resolve().parent.parent / "docs" / "img"
 
 p = sabr.SABR(alpha=0.2, beta=1.0, rho=-0.6, nu=1.0)
 F0, T, n_fine, n_paths = 100.0, 0.25, 252, 4000

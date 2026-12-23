@@ -7,7 +7,7 @@ from vollab import bs
 from vollab import deephedge as dh
 from vollab.scalp import ww_band
 
-docs = Path(__file__).resolve().parent.parent / "docs"
+docs = Path(__file__).resolve().parent.parent / "docs" / "img"
 lam = 1.0
 costs = [0.0005, 0.002, 0.005]
 base = dh.Market()

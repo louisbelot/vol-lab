@@ -10,7 +10,7 @@ from vollab.chains import NEW_YORK
 
 BLUE, ORANGE, GREEN, GREY = "#2a78d6", "#eb6834", "#3a9a5b", "#a8a7a2"
 GRID, INK = "#e3e2de", "#52514e"
-docs = Path(__file__).resolve().parent.parent / "docs"
+docs = Path(__file__).resolve().parent.parent / "docs" / "img"
 DAYS, H, R2_MIN = 91, 63, 0.8
 RECENT = np.datetime64("2021-01-04")
 TARGET = DAYS / 365.0

@@ -12,7 +12,7 @@ from vollab import rbergomi as rb
 from vollab import vixmodel as vm
 
 ORANGE, BLUE, BAND, GRID, INK = "#eb6834", "#2a78d6", "#d9d8d3", "#e3e2de", "#52514e"
-docs = Path(__file__).resolve().parent.parent / "docs"
+docs = Path(__file__).resolve().parent.parent / "docs" / "img"
 DELTA = (0.05, 0.95)
 BAND_VIX = (0.8, 2.5)
 MC = dict(n_steps=128, n_paths=40_000, seed=0)

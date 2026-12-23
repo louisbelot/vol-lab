@@ -11,7 +11,7 @@ from vollab import nfactor as nf
 
 INK, BAND, GRID = "#52514e", "#d9d8d3", "#e3e2de"
 COLORS = {"fast factor (k0 = 50)": "#2a78d6", "two factors (8, 0.35)": "#1f9e6e"}
-docs = Path(__file__).resolve().parent.parent / "docs"
+docs = Path(__file__).resolve().parent.parent / "docs" / "img"
 INDICES = {"VIX9D": 9, "VIX": 30, "VIX3M": 93, "VIX6M": 184, "VIX1Y": 365}
 WINDOWS = (1, 2, 5)
 DAYS = np.array([2, 5, 9, 14, 21, 30, 45, 60, 93, 135, 184, 270, 365])

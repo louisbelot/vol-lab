@@ -35,7 +35,7 @@ for side in ("top", "right"):
 ax.legend(frameon=False, loc="lower left")
 fig.tight_layout()
 
-out = Path(__file__).resolve().parent.parent / "docs" / "convergence.png"
+out = Path(__file__).resolve().parent.parent / "docs" / "img" / "convergence.png"
 out.parent.mkdir(exist_ok=True)
 fig.savefig(out)
 print(f"wrote {out}")

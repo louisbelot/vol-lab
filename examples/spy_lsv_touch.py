@@ -13,7 +13,7 @@ from vollab import rbergomi as rb
 from vollab import vannavolga as vv
 
 BLUE, ORANGE, INK, GRID, MUTED = "#2a78d6", "#eb6834", "#52514e", "#e3e2de", "#9b9a95"
-docs = Path(__file__).resolve().parent.parent / "docs"
+docs = Path(__file__).resolve().parent.parent / "docs" / "img"
 
 chain = chains.load_snapshot(next(p for p in chains.snapshots("SPY") if "20261107" in p.name))
 curve = rates.bill_curve(chain.time.date())
@@ -219,4 +219,4 @@ fig.suptitle(
 )
 fig.tight_layout()
 fig.savefig(docs / "spy_lsv_touch.png", dpi=130)
-print("wrote docs/spy_lsv_touch.png")
+print("wrote docs/img/spy_lsv_touch.png")
