@@ -687,7 +687,7 @@ Built:
   hedges every column at once. It takes a constant, per-entry or per-date hedge vol, a
   calendar step, a fixed band, a Whalley-Wilmott band and a proportional cost, and returns
   the P&L, the gamma-formula P&L, premium, entry vega, cost and trade count.
-- `examples/gamma_scalping.py` and `docs/gamma_scalping.png`.
+- `examples/gamma_scalping.py` and `docs/img/gamma_scalping.png`.
 
 Checks:
 
@@ -902,7 +902,7 @@ Built:
 - `localvol.spot_vol`: Dupire local vol in spot terms from any w(k, T).
 - `vannavolga.exposure` and `vannavolga.exotic`: bumped vega, vanna and volga of any
   pricer f(S, sigma), hedged with three vanillas, with an optional survival weight.
-- `examples/spy_barriers.py` and `docs/spy_barriers.png`: double no-touch and up-and-out
+- `examples/spy_barriers.py` and `docs/img/spy_barriers.png`: double no-touch and up-and-out
   call on the 27-day SPY expiry under Black-Scholes, vanna-volga, survival-weighted
   vanna-volga, eSSVI local vol and one-expiry Heston.
 
@@ -973,9 +973,9 @@ Built:
   ln E[exp(z x)] on a circle (64 points, radius 0.25).
 - `rnd`: Breeden-Litzenberger densities from a smile or from listed calls, and the first
   four moments of ln(S_T/F) from the Carr-Madan spanning formula on any strike grid.
-- `examples/american_alo.py` and `docs/american_alo.png`: boundaries for four dividend
+- `examples/american_alo.py` and `docs/img/american_alo.png`: boundaries for four dividend
   yields and an error-against-cost comparison with the Leisen-Reimer tree on 394 random
-  puts. `examples/spy_density.py` and `docs/spy_density.png`: the 27-day SPY density and
+  puts. `examples/spy_density.py` and `docs/img/spy_density.png`: the 27-day SPY density and
   the skewness and kurtosis term structures.
 
 Checks:
@@ -1124,7 +1124,7 @@ Built:
   Black-76 smiles for VIX options on the parity forward, the replicated E[VIX_T^2] from
   the VIX option strip with a bid and an ask version, the lognormal-equivalent vol of
   vol, and `forward_vix2`, which reads E[VIX_T^2] off the SPX variance curve.
-- `examples/vix_term.py` and `docs/vix_term.png`.
+- `examples/vix_term.py` and `docs/img/vix_term.png`.
 
 Checks:
 
@@ -1190,7 +1190,7 @@ Built:
   variance knot under the VIX windows to SPX smiles, VIX smiles and VIX futures at once,
   both smile blocks weighted by their bid-ask spreads. `vix_fit` prices any model's VIX
   future and smile on market strikes.
-- `ForwardVariance.scaled`, `examples/spx_vix_joint.py` and `docs/spx_vix_joint.png`.
+- `ForwardVariance.scaled`, `examples/spx_vix_joint.py` and `docs/img/spx_vix_joint.png`.
 
 Checks:
 
@@ -1254,7 +1254,7 @@ Built:
 - `rough_heston.py`: the fractional Riccati equation by Adams weights with an implicit
   corrector solved as a quadratic, Mittag-Leffler means, Abi Jaber's lifted Heston (ETD2RK
   for the stiff factors) and its implicit Euler simulator.
-- `examples/spy_jumps.py` and `docs/spy_jumps.png`: Heston, Bates, Kou and rough Heston
+- `examples/spy_jumps.py` and `docs/img/spy_jumps.png`: Heston, Bates, Kou and rough Heston
   fitted to eight SPY expiries from 9 to 104 days, plus the ATM skew term structure.
 
 Checks:
@@ -1396,7 +1396,7 @@ Built:
   thread count. C ABI version 4.
 - `heston.HestonTerm`: Heston with piecewise-constant theta, priced by COS through
   C = kappa sum theta_j (J(T - t_j) - J(T - t_(j+1))).
-- `heston_mc.greeks`, `examples/aad_greeks.py` and `docs/aad_greeks.png`.
+- `heston_mc.greeks`, `examples/aad_greeks.py` and `docs/img/aad_greeks.png`.
 
 Checks:
 
@@ -1468,7 +1468,7 @@ Built:
   Diebold-Mariano, Mincer-Zarnowitz.
 - `varswap.strip`, `varswap.otm_strip` and `varswap.log_variance`; `vix.Term.variance` now
   goes through `strip`.
-- `examples/spx_har.py`, `examples/spx_vrp.py`, `docs/spx_har.png`, `docs/spx_vrp.png`.
+- `examples/spx_har.py`, `examples/spx_vrp.py`, `docs/img/spx_har.png`, `docs/img/spx_vrp.png`.
 
 Checks:
 
@@ -1674,7 +1674,7 @@ Built:
   the control.
 - `history.fetch_dividends` and `project_dividends` (Yahoo's chart API; next year's ex-dates
   are last year's plus 52 weeks at the latest amount).
-- `examples/implied_dividends.py` on XOM and KO, `docs/dividends.png`.
+- `examples/implied_dividends.py` on XOM and KO, `docs/img/dividends.png`.
 
 Checks:
 
@@ -1745,7 +1745,7 @@ Built:
   correction), from a characteristic function (cf(-2i) - 1), the log contract from a
   characteristic function, the equity premium lower bound, and realized simple and log
   variance on paths.
-- `examples/hhw.py` with `docs/hhw.png`, `examples/svix_term.py` with `docs/svix_term.png`.
+- `examples/hhw.py` with `docs/img/hhw.png`, `examples/svix_term.py` with `docs/img/svix_term.png`.
 
 Checks:
 
@@ -1811,8 +1811,8 @@ Built:
   denominator, realized equicorrelation against an index, the weighted average pairwise
   correlation, a rolling version that drops names with gaps and renormalizes, constant
   maturity variance, and a small xlsx reader for State Street's SPY holdings file.
-- `examples/earnings_moves.py` with `docs/earnings_term.png`, `examples/dispersion.py` with
-  `docs/dispersion.png`.
+- `examples/earnings_moves.py` with `docs/img/earnings_term.png`, `examples/dispersion.py` with
+  `docs/img/dispersion.png`.
 
 Checks:
 
@@ -1882,7 +1882,7 @@ Built:
   futures and smiles reuse the existing code.
 - `calibrate`: least squares on SPX implied vols over any subset of the betas with common
   random numbers.
-- `examples/spx_pdv.py` with `docs/spx_pdv_fit.png` and `docs/spx_pdv.png`.
+- `examples/spx_pdv.py` with `docs/img/spx_pdv_fit.png` and `docs/img/spx_pdv.png`.
 
 Checks:
 
@@ -1937,7 +1937,7 @@ Built:
   curves.
 - `xicurve.py`: the exponential curve xi_inf + (xi_0 - xi_inf) e^(-kappa t) and Baschetti,
   Bormetti and Rossi's generalized Nelson-Siegel curve, each with its total variance W(T).
-- `examples/spy_rough_pade.py` and `docs/spy_rough_pade.png`: speed against accuracy for
+- `examples/spy_rough_pade.py` and `docs/img/spy_rough_pade.png`: speed against accuracy for
   Adams and the rational forms, and four SPY calibrations.
 - `svi.fit(..., below=...)`: caps a slice by another on |k| <= 3 with a penalty fit
   (least squares plus hinges on the cap and on g, weight raised from 1e-4 to 1e6 times the
@@ -1945,7 +1945,7 @@ Built:
 - `slices.py`: per-expiry SVI slices fitted from the longest expiry down, Gatheral-Jacquier
   interpolation of call prices between them, and Dupire's local variance in closed form
   (slice price differences over the mixture of SVI densities), with an erfcx OTM Black price.
-- `examples/spy_slice_barriers.py` and `docs/spy_slice_barriers.png`: slices against eSSVI on
+- `examples/spy_slice_barriers.py` and `docs/img/spy_slice_barriers.png`: slices against eSSVI on
   20 SPY expiries, the 27-day vanillas through the local vol PDE, and a 5% double no-touch
   and a 95% down one-touch on six expiries.
 
@@ -2011,11 +2011,11 @@ Built:
   pillars), `parts` (the exotic's Black-Scholes value and the three smile terms), Bossens'
   `Weights` with p_vanna = a gamma and p_volga = b + c gamma, the two market conventions,
   `attenuated`, and `fit_weights` (free or a = c, b = 0) by least squares.
-- `examples/spy_vv_weights.py` and `docs/spy_vv_weights.png`: 144 contracts on six SPY
+- `examples/spy_vv_weights.py` and `docs/img/spy_vv_weights.png`: 144 contracts on six SPY
   expiries through the slice local vol PDE, weights fitted to 18 one-touches, scored on other
   barriers, other expiries, double no-touches, up-and-out calls and three earlier dates.
 - `viewer.py` and `examples/spy_surface_page.py`: a self-contained plotly page,
-  `docs/spy_surface.html`, with the implied and local vol surfaces in 3D and a smile slider.
+  `docs/img/spy_surface.html`, with the implied and local vol surfaces in 3D and a smile slider.
 - `slices.SliceSurface.local_variance` returns 0 where the slice density is exactly 0.
 
 Design notes:
@@ -2086,11 +2086,11 @@ Built:
   the payload's session close. `session_close` is public, and `session_day` maps a snapshot
   to its trading session (after the close counts as that day, before the open or on a
   weekend rolls back).
-- `examples/spy_backtest.py` and `docs/spy_backtest.png`: four short strategies from seven
+- `examples/spy_backtest.py` and `docs/img/spy_backtest.png`: four short strategies from seven
   SPY sessions between 19 Oct and 6 Nov, plus two rolling books.
 - `viewer.py`: the page takes a list of session snapshots, adds an eSSVI layer to the grid
   and the smiles, and the template has a session picker and buttons for slices, eSSVI and
-  local vol. `docs/spy_surface.html` now covers the eight cached SPY sessions.
+  local vol. `docs/img/spy_surface.html` now covers the eight cached SPY sessions.
 
 Design notes:
 
@@ -2168,8 +2168,8 @@ Built:
   z = nu R) with the product's Ito dynamics; a QE Monte Carlo for both variance and rate
   with the correlation structure shared with HHW (`shocks`, `check_correlations`).
 - `fourier.cos_terms`, the "scan until |cf| < 1e-15" step that HHW had inline.
-- `examples/hybrid_h2.py` with `docs/hybrid_h2.png`, `examples/spx_leaps.py` with
-  `docs/spx_leaps.png`.
+- `examples/hybrid_h2.py` with `docs/img/hybrid_h2.png`, `examples/spx_leaps.py` with
+  `docs/img/spx_leaps.png`.
 
 Checks:
 
@@ -2257,7 +2257,7 @@ Built:
   `GreeksOut.hess`, C ABI version 6, `heston_mc.greeks(..., second="v0")`.
 - `[[gnu::flatten]]` on both path functions, after the dual change cost the tape 15%.
 - `examples/aad_greeks.py` prints the F row against COS, the v0 row at three xi and three
-  path counts, and the new cost table; `docs/aad_greeks.png` redrawn.
+  path counts, and the new cost table; `docs/img/aad_greeks.png` redrawn.
 
 Checks:
 
@@ -2346,7 +2346,7 @@ Built:
   weights H x', and the incoming v' with weight J_v). The kink probe reads p from the same jet.
 - `validate` and `moments` pulled out of `heston_qe_greeks` for the second entry point. C ABI
   version 7.
-- `examples/v0_volga.py` and `docs/v0_volga.png`; the old v0 table left `aad_greeks.py`.
+- `examples/v0_volga.py` and `docs/img/v0_volga.png`; the old v0 table left `aad_greeks.py`.
 
 Checks:
 
@@ -2424,8 +2424,8 @@ Built:
   covariance and its Cholesky factor, and the scheme variance (`kernel_of`, `variance_of`,
   `pair_cov` are now templates; the double versions give the same numbers as before), and
   each path carries dY/dH by a second convolution. `fwd::Dual` gained `pow`.
-- `examples/qe_lr.py` with `docs/qe_lr.png`, `examples/rbergomi_greeks.py` with
-  `docs/rbergomi_xi_profile.png`.
+- `examples/qe_lr.py` with `docs/img/qe_lr.png`, `examples/rbergomi_greeks.py` with
+  `docs/img/rbergomi_xi_profile.png`.
 
 Checks:
 
@@ -2496,7 +2496,7 @@ Built:
   from the pricer and, on request, the Jacobian from `rbergomi.greeks`: per-step xi gradients
   summed into curve pieces, then divided by Black vega. `jac="fd"` runs the same objective
   through scipy's differences and works with the numpy backend.
-- `examples/spy_rbergomi_curve.py` with `docs/spy_rbergomi_curve.png`; `rbergomi_greeks.py`
+- `examples/spy_rbergomi_curve.py` with `docs/img/spy_rbergomi_curve.png`; `rbergomi_greeks.py`
   times 512 and 1024 steps too.
 
 Checks:
@@ -2968,7 +2968,7 @@ Built:
   vol) and `implied_carry`; `surface.smile` and `american_forward` take a `divs` schedule.
 - `dividends._root` pulls a bracket end back in when no strike inverts there, which used
   to abort KO's 434-day expiry.
-- `examples/carry_term.py`, `docs/carry.png`.
+- `examples/carry_term.py`, `docs/img/carry.png`.
 
 Checks:
 
@@ -3039,7 +3039,7 @@ Built:
   50 bp of the previous borrow. `backend` also goes through `surface.smile`,
   `american_forward` and `de_americanize`.
 - `carry.box_rates(chain)`, moved out of the carry example.
-- `examples/lattice_speed.py`, `examples/spy_discount.py`, `docs/spy_discount.png`.
+- `examples/lattice_speed.py`, `examples/spy_discount.py`, `docs/img/spy_discount.png`.
 
 Checks:
 
@@ -3183,7 +3183,7 @@ Built:
 - `rbergomi.shock` and `rbergomi.ssr`: the exact Monte Carlo SSR. A move in W at time 0
   multiplies xi(u) by exp(e eta sqrt(2H) u^(H - 1/2)); the cell average of the kernel stands in
   for its value on the left-point grid. Same two control variates as `nfactor.ssr`.
-- `examples/spx_ssr_rough.py` and `docs/spx_ssr_rough.png`.
+- `examples/spx_ssr_rough.py` and `docs/img/spx_ssr_rough.png`.
 
 Checks:
 
@@ -3255,7 +3255,7 @@ Built:
   `backend="cpp"` on `calibrate` and `paths`. The cpp path tabulates the local variance at
   every step midpoint on 801 strikes and fills cells where it is not finite (Heston's
   Fourier local variance underflows far out) from the nearest finite strikes.
-- `examples/spy_lsv_fast.py` and `docs/spy_lsv_fast.png`. `examples/spy_lsv.py` now loads the
+- `examples/spy_lsv_fast.py` and `docs/img/spy_lsv_fast.png`. `examples/spy_lsv.py` now loads the
   7 November snapshot by name: the newest cached snapshot (18 November) has an expiry with
   fewer than five usable strikes and the SVI fit raised.
 
@@ -3346,7 +3346,7 @@ Built:
   `rlsv.calibrate(..., lf=..., backend="cpp")`. Python passes drift, weights, decays and the
   covariance root; C++ only marches particles. `lsv.lv_table`, `from_uniform` and
   `to_uniform` came out of the Heston path so both modules share them.
-- `examples/spy_rough_lsv.py` and `docs/spy_rough_lsv.png`; `bench_lsv` times the lifted
+- `examples/spy_rough_lsv.py` and `docs/img/spy_rough_lsv.png`; `bench_lsv` times the lifted
   model at 4 and 8 factors next to Heston.
 
 Checks:
@@ -3514,7 +3514,7 @@ Built:
   interpolated in H by a cubic spline on log c and log x; cached per (n, norm).
 - `rough_pade.calibrate(..., lift=n, norm=...)`: the same 7-parameter fit with the lift as
   the pricer, H capped at 0.4.
-- `examples/lift_norms.py` and `docs/lift_norms.png`; `examples/spy_rough_lift.py`.
+- `examples/lift_norms.py` and `docs/img/lift_norms.png`; `examples/spy_rough_lift.py`.
 
 Checks:
 
@@ -3576,7 +3576,7 @@ Built:
   path stays as the fallback.
 - `kernel_fit(..., x_max=cap)`: L1 or L2 nodes with the speeds bounded (L-BFGS-B in log
   coordinates, same node-growing multistart).
-- `examples/rough_heston_weak.py` with `docs/rough_heston_weak.png`, and
+- `examples/rough_heston_weak.py` with `docs/img/rough_heston_weak.png`, and
   `examples/lift_caps.py`.
 
 Checks:
@@ -3624,3 +3624,9 @@ I could not read in full, so the capped fit stands in for it and is named as my 
 Next: BL2 from the paper's appendix once it is read properly, against the capped fit;
 the rough LSV with a rough Heston base on the weak scheme; the L1 kernel in the affine SSR;
 and finding out where the C++ per-step time goes, with a profile instead of guesses.
+
+## 2026-12-23: a front page and an index
+
+The README had grown to 5,173 lines, so it is now a front page and the write-ups moved,
+unchanged, to 22 pages in `docs/` with an index. Figures moved to `docs/img/` and the
+examples write there.
